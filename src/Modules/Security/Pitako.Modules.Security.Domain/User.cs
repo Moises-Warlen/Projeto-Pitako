@@ -336,6 +336,14 @@ public sealed class User : AggregateRoot<Guid>, IAuditableEntity
         return Result.Success();
     }
 
+    public void Activate(DateTimeOffset utcNow)
+    {
+        IsActive = true;
+        FailedLoginAttempts = 0;
+        LockoutEndUtc = null;
+        UpdatedAtUtc = utcNow;
+    }
+
     public void Deactivate(DateTimeOffset utcNow)
     {
         IsActive = false;

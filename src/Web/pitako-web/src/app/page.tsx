@@ -14,6 +14,13 @@ import {
 
 const PANELS = [
   {
+    href: "/planos",
+    title: "Vitrine Comercial · Módulos & Planos",
+    desc: "Página comercial para apresentar todos os módulos e planos aos clientes (no visual do site PITAKO Delivery, com HTML pronto para Netlify).",
+    badge: "Comercial / Vendas",
+    icon: ShieldCheck
+  },
+  {
     href: "/master",
     title: "Painel Master SaaS",
     desc: "Planos comerciais (incluindo Plano Ilimitado), assinaturas, inadimplência e indicadores globais.",

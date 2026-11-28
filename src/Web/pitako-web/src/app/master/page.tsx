@@ -4,7 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { PitakoBrandShell } from "@/components/PitakoBrandShell";
+import { MasterSaasUsersTab, MasterStoreUsersModal } from "@/components/master/MasterUsersAndStoreAccess";
 import { apiFetch, loadSession } from "@/lib/api";
+import { getStoreRoleDefaultModules, STORE_PERMISSION_MODULES, STORE_ROLES } from "@/lib/permissionsCatalog";
 
 const MASTER_TOAST_KEY = "pitako_master_toast";
 const MASTER_TAB_KEY = "pitako_master_active_tab";
@@ -117,7 +119,10 @@ export default function MasterPanelPage() {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [quickToast, setQuickToast] = useState<FloatingToast | null>(null);
   const [portalCreatedSlug, setPortalCreatedSlug] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<"stores" | "segments" | "customers" | "plans" | "emails">("stores");
+  const [activeTab, setActiveTab] = useState<"stores" | "segments" | "customers" | "plans" | "emails" | "users">("stores");
+  const [saasToken, setSaasToken] = useState("");
+  const [saasAllowedModules, setSaasAllowedModules] = useState<string[] | null>(null);
+  const [managingUsersStore, setManagingUsersStore] = useState<EstablishmentRow | null>(null);
 
   // 5. E-mail & SMTP
   const [smtpHost, setSmtpHost] = useState("");
@@ -145,7 +150,7 @@ export default function MasterPanelPage() {
     }
   }
 
-  function changeActiveTab(next: "stores" | "segments" | "customers" | "plans" | "emails") {
+  function changeActiveTab(next: "stores" | "segments" | "customers" | "plans" | "emails" | "users") {
     setActiveTab(next);
     if (typeof window !== "undefined") {
       try {
@@ -160,7 +165,7 @@ export default function MasterPanelPage() {
     if (typeof window === "undefined") return;
     try {
       const savedTab = window.sessionStorage.getItem(MASTER_TAB_KEY);
-      if (savedTab === "stores" || savedTab === "segments" || savedTab === "customers" || savedTab === "plans" || savedTab === "emails") {
+      if (savedTab === "stores" || savedTab === "segments" || savedTab === "customers" || savedTab === "plans" || savedTab === "emails" || savedTab === "users") {
         setActiveTab(savedTab);
       }
       const rawToast = window.sessionStorage.getItem(MASTER_TOAST_KEY);
@@ -221,6 +226,9 @@ export default function MasterPanelPage() {
   const [storeAdminName, setStoreAdminName] = useState("");
   const [storeAdminEmail, setStoreAdminEmail] = useState("");
   const [storeAdminPassword, setStoreAdminPassword] = useState("Loja@12345");
+  const [storeAdminRole, setStoreAdminRole] = useState("1");
+  const [storeAdminModules, setStoreAdminModules] = useState<string[]>(getStoreRoleDefaultModules(1));
+  const [showStoreAdminPerms, setShowStoreAdminPerms] = useState(false);
 
   // 2. Modalidades (Criar / Editar)
   const [editingSegCode, setEditingSegCode] = useState<string | null>(null);
@@ -263,8 +271,10 @@ export default function MasterPanelPage() {
       setFeedback("Entre como Administrador Master SaaS em /login para criar, editar e excluir lojas, modalidades, clientes e planos.");
       return;
     }
+    setSaasToken(session.accessToken);
 
-    const [plansRes, custRes, indRes, smtpRes, outboxRes, aiRes] = await Promise.all([
+    const [meRes, plansRes, custRes, indRes, smtpRes, outboxRes, aiRes] = await Promise.all([
+      apiFetch<{ effectiveModules?: string[] }>("/api/v1/auth/me", {}, session.accessToken),
       apiFetch<PlanItem[]>("/api/v1/master/plans", {}, session.accessToken),
       apiFetch<MasterOverviewResponse>("/api/v1/master/customers", {}, session.accessToken),
       apiFetch<MasterIndicatorsDto>("/api/v1/master/overview-indicators", {}, session.accessToken),
@@ -272,6 +282,10 @@ export default function MasterPanelPage() {
       apiFetch<Array<{ id: string; sentAtUtc: string; toEmail: string; subject: string; bodyText: string; kind: string; deliveryStatus: string }>>("/api/v1/master/email-outbox", {}, session.accessToken),
       apiFetch<{ hasGlobalAiKey: boolean; maskedKey?: string | null }>("/api/v1/master/ai-settings", {}, session.accessToken)
     ]);
+
+    if (meRes.ok && Array.isArray(meRes.data?.effectiveModules)) {
+      setSaasAllowedModules(meRes.data.effectiveModules);
+    }
 
     if (aiRes.ok && aiRes.data) {
       setGlobalAiMasked(aiRes.data.maskedKey || null);
@@ -413,14 +427,15 @@ export default function MasterPanelPage() {
 
       if (storeAdminEmail.trim() && storeAdminPassword.trim()) {
         const adminRes = await apiFetch(
-          `/api/v1/master/establishments/${editingStoreId}/admin-user`,
+          `/api/v1/master/establishments/${editingStoreId}/users`,
           {
             method: "POST",
             body: JSON.stringify({
               fullName: storeAdminName || `Admin ${storeTradeName}`,
               email: storeAdminEmail.trim(),
               password: storeAdminPassword,
-              role: 1
+              role: Number(storeAdminRole),
+              allowedModules: storeAdminModules
             })
           },
           session.accessToken
@@ -482,14 +497,15 @@ export default function MasterPanelPage() {
 
     if (storeAdminEmail && storeAdminPassword) {
       const adminRes = await apiFetch(
-        `/api/v1/master/establishments/${estRes.data.tenant.id}/admin-user`,
+        `/api/v1/master/establishments/${estRes.data.tenant.id}/users`,
         {
           method: "POST",
           body: JSON.stringify({
             fullName: storeAdminName || `Admin ${storeTradeName}`,
             email: storeAdminEmail,
             password: storeAdminPassword,
-            role: 1
+            role: Number(storeAdminRole),
+            allowedModules: storeAdminModules
           })
         },
         session.accessToken
@@ -958,12 +974,15 @@ export default function MasterPanelPage() {
 
       <div className="mb-6 flex flex-wrap gap-2">
         {[
-          { key: "stores", label: `1. Lojas (${overview.establishments.length})` },
-          { key: "segments", label: `2. Modalidades (${overview.segments.length})` },
-          { key: "customers", label: `3. Clientes / Donos (${overview.customers.length})` },
-          { key: "plans", label: `4. Planos & Módulos (${plans.length})` },
-          { key: "emails", label: `5. E-mail & IA Global (${emailOutbox.length})` }
-        ].map((t) => (
+          { key: "stores", label: `1. Lojas (${overview.establishments.length})`, moduleCode: "tenants" },
+          { key: "segments", label: `2. Modalidades (${overview.segments.length})`, moduleCode: "tenants" },
+          { key: "customers", label: `3. Clientes / Donos (${overview.customers.length})`, moduleCode: "finance" },
+          { key: "plans", label: `4. Planos & Módulos (${plans.length})`, moduleCode: "finance" },
+          { key: "emails", label: `5. E-mail & IA Global (${emailOutbox.length})`, moduleCode: "whatsapp" },
+          { key: "users", label: "6. Usuários & Permissões SaaS", moduleCode: "security" }
+        ]
+          .filter((t) => !saasAllowedModules || saasAllowedModules.includes("master_panel") || saasAllowedModules.includes(t.moduleCode))
+          .map((t) => (
           <button
             key={t.key}
             type="button"
@@ -1018,6 +1037,13 @@ export default function MasterPanelPage() {
                       >
                         Abrir Cardápio
                       </Link>
+                      <button
+                        type="button"
+                        onClick={() => setManagingUsersStore(est)}
+                        className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+                      >
+                        Usuários & Permissões
+                      </button>
                       <button
                         type="button"
                         onClick={() => startEditStore(est)}
@@ -1098,12 +1124,52 @@ export default function MasterPanelPage() {
               <div className="border-t border-zinc-800 pt-3">
                 <p className="mb-2 text-xs font-semibold text-zinc-300">
                   {editingStoreId
-                    ? "Adicionar Novo Login do Dono/Admin (opcional)"
-                    : "Login Inicial do Dono da Loja (usará no Portal da Loja)"}
+                    ? "Adicionar Novo Usuário / Admin na Loja (opcional)"
+                    : "Login Inicial do Usuário da Loja (usará no Portal da Loja)"}
                 </p>
-                <input value={storeAdminName} onChange={(e) => setStoreAdminName(e.target.value)} placeholder="Nome do Administrador" className="mb-2 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
+                <input value={storeAdminName} onChange={(e) => setStoreAdminName(e.target.value)} placeholder="Nome do Administrador / Usuário" className="mb-2 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
                 <input type="email" value={storeAdminEmail} onChange={(e) => setStoreAdminEmail(e.target.value)} required={!editingStoreId} placeholder="E-mail de acesso" className="mb-2 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
-                <input type="text" value={storeAdminPassword} onChange={(e) => setStoreAdminPassword(e.target.value)} required={!editingStoreId} placeholder="Senha forte (ex: Loja@12345)" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
+                <input type="text" value={storeAdminPassword} onChange={(e) => setStoreAdminPassword(e.target.value)} required={!editingStoreId} placeholder="Senha forte (ex: Loja@12345)" className="mb-2 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
+                <select
+                  value={storeAdminRole}
+                  onChange={(e) => {
+                    setStoreAdminRole(e.target.value);
+                    setStoreAdminModules(getStoreRoleDefaultModules(Number(e.target.value)));
+                  }}
+                  className="mb-2 w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white"
+                >
+                  {STORE_ROLES.map((r) => (
+                    <option key={r.code} value={String(r.code)}>
+                      {r.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={() => setShowStoreAdminPerms((prev) => !prev)}
+                  className="text-xs font-semibold text-red-400 underline"
+                >
+                  {showStoreAdminPerms ? "Ocultar escolha de permissões" : `Escolher permissões (${storeAdminModules.length} módulos)`}
+                </button>
+                {showStoreAdminPerms && (
+                  <div className="mt-2 max-h-48 space-y-1 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 text-[11px]">
+                    {STORE_PERMISSION_MODULES.map((m) => (
+                      <label key={m.code} className="flex items-start gap-2 rounded bg-zinc-900 px-2 py-1 text-zinc-200">
+                        <input
+                          type="checkbox"
+                          checked={storeAdminModules.includes(m.code)}
+                          onChange={() =>
+                            setStoreAdminModules((prev) =>
+                              prev.includes(m.code) ? prev.filter((c) => c !== m.code) : [...prev, m.code]
+                            )
+                          }
+                          className="mt-0.5"
+                        />
+                        <span>{m.label}</span>
+                      </label>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <button type="submit" disabled={submittingForm} className="w-full rounded-lg bg-red-600 py-2.5 font-semibold text-white hover:bg-red-700 disabled:opacity-50">
@@ -1551,6 +1617,19 @@ export default function MasterPanelPage() {
             </div>
           </section>
         </div>
+      )}
+
+      {activeTab === "users" && (
+        <MasterSaasUsersTab accessToken={saasToken} onNotify={notifyAction} />
+      )}
+
+      {managingUsersStore && (
+        <MasterStoreUsersModal
+          store={managingUsersStore}
+          accessToken={saasToken}
+          onClose={() => setManagingUsersStore(null)}
+          onNotify={notifyAction}
+        />
       )}
 
       {quickToast && (

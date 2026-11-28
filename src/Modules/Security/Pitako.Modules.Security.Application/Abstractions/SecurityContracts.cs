@@ -62,6 +62,7 @@ public interface IUserRepository
     Task<User?> FindByPasswordResetTokenHashAsync(string tokenHash, CancellationToken cancellationToken = default);
     Task<User?> FindBySessionIdAsync(Guid sessionId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<User>> ListByTenantAsync(Guid tenantId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<User>> ListSaasUsersAsync(CancellationToken cancellationToken = default);
     Task AddAsync(User user, CancellationToken cancellationToken = default);
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
 }

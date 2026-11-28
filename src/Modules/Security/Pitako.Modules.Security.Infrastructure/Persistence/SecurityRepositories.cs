@@ -43,6 +43,12 @@ public sealed class EfUserRepository : IUserRepository
             .OrderBy(u => u.FullName)
             .ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<User>> ListSaasUsersAsync(CancellationToken cancellationToken = default) =>
+        await AggregateQuery()
+            .Where(u => u.Scope == UserScope.Saas)
+            .OrderBy(u => u.FullName)
+            .ToListAsync(cancellationToken);
+
     public async Task AddAsync(User user, CancellationToken cancellationToken = default) =>
         await _dbContext.Users.AddAsync(user, cancellationToken);
 

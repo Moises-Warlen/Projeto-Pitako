@@ -191,13 +191,15 @@ public static class PitakoOperationsEndpoints
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
 
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
-            var res = await svc.ConfirmCheckoutAsync(sessionToken, req.PaymentChoice, req.IdempotencyKey, ct);
+            var clampedInstallments = Math.Clamp(req.Installments, 1, 12);
+            var res = await svc.ConfirmCheckoutAsync(sessionToken, req.PaymentChoice, req.IdempotencyKey, ct, clampedInstallments, req.CardLast4, req.CardBrand);
             if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
 
             var r = res.Value;
             var pixCode = req.PaymentChoice == TotemPaymentChoice.PixOnTotem
                 ? PitakoPixPayloadGenerator.BuildBrCode(tenant, r.DispatchedOrderNumber, r.Session.ItemsSubtotal.Amount)
                 : null;
+            var isPaymentConfirmed = req.PaymentChoice is TotemPaymentChoice.OnlineCreditCard or TotemPaymentChoice.OnlineDebitCard;
 
             return Results.Ok(new
             {
@@ -205,6 +207,8 @@ public static class PitakoOperationsEndpoints
                 r.DispatchedOrderNumber,
                 itemsSubtotal = r.Session.ItemsSubtotal.Amount,
                 paymentChoice = r.Session.PaymentChoice?.ToString(),
+                isPaymentConfirmed,
+                installments = clampedInstallments,
                 pixBrCode = pixCode,
                 storeBranding = r.StoreBranding
             });
@@ -623,6 +627,40 @@ public static class PitakoOperationsEndpoints
             }
 
             return Results.Ok(new { order.OrderNumber, isPaymentConfirmed = true, status = "Pagamento PIX Confirmado" });
+        });
+
+        v1.MapPost("/public/store/{slug}/orders/{orderNumber}/pay-online-card", async (
+            string slug,
+            string orderNumber,
+            PayOnlineCardPublicReq req,
+            ITenantRepository tenantRepo,
+            ITenantContextSetter setter,
+            IOrderRepository orderRepo,
+            OrderManagementService orderSvc,
+            CancellationToken ct) =>
+        {
+            var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
+            if (tenant is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+
+            setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
+            var order = await orderRepo.FindByOrderNumberAsync(orderNumber, ct);
+            if (order is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Order.NotFound", "Pedido não encontrado."));
+
+            var cleanLast4 = new string((req.CardLast4 ?? "").Where(char.IsDigit).ToArray());
+            if (cleanLast4.Length > 4) cleanLast4 = cleanLast4[^4..];
+            var installments = req.PaymentType.Contains("Débito", StringComparison.OrdinalIgnoreCase) ? 1 : Math.Clamp(req.Installments, 1, 12);
+            var brand = string.IsNullOrWhiteSpace(req.CardBrand) ? "Cartão" : req.CardBrand.Trim();
+            var label = $"{req.PaymentType} ({brand} ****{(cleanLast4.Length == 4 ? cleanLast4 : "0000")}{(installments > 1 ? $" · {installments}x" : "")})";
+
+            if (!order.IsPaymentConfirmed)
+            {
+                var actor = User.CreateEstablishmentUser(tenant.Id, "Gateway Cartão Online", $"card@{tenant.Slug}.local", "CardPay!2026", EstablishmentRole.Manager).Value;
+                await orderSvc.ConfirmPaymentAsync(actor, order.Id, $"Pagamento online aprovado ({label})", ct);
+            }
+
+            return Results.Ok(new { order.OrderNumber, isPaymentConfirmed = true, paymentMethod = label, status = "Pagamento Online Aprovado" });
         });
 
         var delivery = v1.MapGroup("/delivery");
@@ -1844,7 +1882,8 @@ internal static class PitakoPixPayloadGenerator
 
 public sealed record RegisterTotemReq(string TerminalCode, string DisplayName, TotemFulfillmentChoice DefaultChoice = TotemFulfillmentChoice.CounterPickup, bool RequireCustomerName = false, bool RequireTableOrPagerNumber = false, int IdleTimeoutSeconds = 120);
 public sealed record StartTotemSessionReq(string? TerminalCode = null, TotemFulfillmentChoice? Choice = null, string? CustomerName = null, string? PagerOrTableTag = null);
-public sealed record ConfirmTotemCheckoutReq(TotemPaymentChoice PaymentChoice, string? IdempotencyKey = null);
+public sealed record ConfirmTotemCheckoutReq(TotemPaymentChoice PaymentChoice, string? IdempotencyKey = null, int Installments = 1, string? CardLast4 = null, string? CardBrand = null);
+public sealed record PayOnlineCardPublicReq(string PaymentType, int Installments = 1, string? CardLast4 = null, string? CardBrand = null);
 
 public sealed record CreateReservationReq(Guid TableId, string CustomerName, string CustomerPhone, int PartySize, DateTimeOffset ReservedForUtc, int DurationMinutes = 90, string? Notes = null);
 public sealed record OpenTabReq(string CustomerName, int GuestCount = 1, Guid? DiningTableId = null, decimal ServiceChargePercent = 10m);

@@ -23,6 +23,7 @@ import { AdminSegmentBuilderTab } from "@/components/admin/AdminSegmentBuilderTa
 import { AdminStoreDataImportCleanupPanel } from "@/components/admin/AdminStoreDataImportCleanupPanel";
 import { AdminTechSheetPdfModal, TechnicalSheetSummaryItem } from "@/components/admin/AdminTechSheetPdfModal";
 import { apiFetch, loadSession } from "@/lib/api";
+import { ManagedUserDto } from "@/lib/permissionsCatalog";
 import { StoreBannerSnapshot, StoreOperatingHoursEntry } from "@/types/menu";
 
 const DEFAULT_HOURS: StoreOperatingHoursEntry[] = [
@@ -172,7 +173,8 @@ export default function AdminStorePage() {
   const [chatPrefill, setChatPrefill] = useState<string | null>(null);
   const [chatConvId, setChatConvId] = useState<string | null>(null);
   const [coupons, setCoupons] = useState<AdminCouponDto[]>([]);
-  const [team, setTeam] = useState<Array<{ id: string; fullName: string; normalizedEmail: string; role: string }>>([]);
+  const [team, setTeam] = useState<ManagedUserDto[]>([]);
+  const [userAllowedModules, setUserAllowedModules] = useState<string[] | null>(null);
   const [segmentProfiles, setSegmentProfiles] = useState<AdminSegmentProfileDto[]>([]);
 
   const [storeProfile, setStoreProfile] = useState({
@@ -205,7 +207,8 @@ export default function AdminStorePage() {
     setToken(session.accessToken);
     if (session.storeSlug) setSlug(session.storeSlug);
 
-    const [brandRes, catRes, acaiRes, supRes, sheetSummaryRes, couponRes, userRes, comboRes, segRes] = await Promise.all([
+    const [meRes, brandRes, catRes, acaiRes, supRes, sheetSummaryRes, couponRes, userRes, comboRes, segRes] = await Promise.all([
+      apiFetch<{ effectiveModules?: string[] }>("/api/v1/auth/me", {}, session.accessToken),
       apiFetch<{
         legalName?: string;
         tradeName?: string;
@@ -239,10 +242,14 @@ export default function AdminStorePage() {
       apiFetch<AdminSupplyDto[]>("/api/v1/inventory/supplies", {}, session.accessToken),
       apiFetch<TechnicalSheetSummaryItem[]>("/api/v1/inventory/technical-sheets/summary", {}, session.accessToken),
       apiFetch<AdminCouponDto[]>("/api/v1/coupons", {}, session.accessToken),
-      apiFetch<Array<{ id: string; fullName: string; normalizedEmail: string; role: string }>>("/api/v1/store/users", {}, session.accessToken),
+      apiFetch<ManagedUserDto[]>("/api/v1/store/users", {}, session.accessToken),
       apiFetch<AdminComboExportDto[]>("/api/v1/catalog/combos", {}, session.accessToken),
       apiFetch<AdminSegmentProfileDto[]>("/api/v1/store/segments", {}, session.accessToken)
     ]);
+
+    if (meRes.ok && Array.isArray(meRes.data?.effectiveModules)) {
+      setUserAllowedModules(meRes.data.effectiveModules);
+    }
 
     if (brandRes.ok && brandRes.data) {
       const d = brandRes.data.draft;
@@ -351,21 +358,31 @@ export default function AdminStorePage() {
     else if (tab === "builder" && !(supportsPizza || supportsBurger || supportsSnack)) setTab("catalog");
   }, [tab, supportsAcai, supportsPizza, supportsBurger, supportsSnack]);
 
-  const adminTabs: Array<{ key: AdminTabKey; label: string }> = [
-    { key: "catalog", label: "Cardápio" },
-    { key: "chat", label: "Chat de Clientes" },
-    { key: "whatsapp", label: "Bot WhatsApp & IA" },
-    { key: "reports", label: "Relatórios & Motoboys" },
-    { key: "modifiers", label: "Grupos & Adicionais" },
-    ...(modalityBuilderTab ? [modalityBuilderTab] : []),
-    { key: "coupons", label: "Cupons" },
-    { key: "printers", label: "Impressoras" },
-    { key: "settings", label: "Configurações & PIX" },
-    { key: "branding", label: "Visual & Vitrine" },
-    { key: "data", label: "Importação & Limpeza" },
-    { key: "security", label: "Segurança / Firewall" },
-    { key: "team", label: "Equipe" }
+  const allAdminTabs: Array<{ key: AdminTabKey; label: string; moduleCode: string }> = [
+    { key: "catalog", label: "Cardápio", moduleCode: "catalog" },
+    { key: "chat", label: "Chat de Clientes", moduleCode: "whatsapp" },
+    { key: "whatsapp", label: "Bot WhatsApp & IA", moduleCode: "whatsapp" },
+    { key: "reports", label: "Relatórios & Motoboys", moduleCode: "reports" },
+    { key: "modifiers", label: "Grupos & Adicionais", moduleCode: "catalog" },
+    ...(modalityBuilderTab ? [{ ...modalityBuilderTab, moduleCode: modalityBuilderTab.key === "acai" ? "acai" : "catalog" }] : []),
+    { key: "coupons", label: "Cupons", moduleCode: "coupons" },
+    { key: "printers", label: "Impressoras", moduleCode: "printing" },
+    { key: "settings", label: "Configurações & PIX", moduleCode: "tenants" },
+    { key: "branding", label: "Visual & Vitrine", moduleCode: "tenants" },
+    { key: "data", label: "Importação & Limpeza", moduleCode: "data_lifecycle" },
+    { key: "security", label: "Segurança / Firewall", moduleCode: "security" },
+    { key: "team", label: "Equipe & Permissões", moduleCode: "security" }
   ];
+
+  const adminTabs = userAllowedModules
+    ? allAdminTabs.filter((t) => userAllowedModules.includes(t.moduleCode))
+    : allAdminTabs;
+
+  useEffect(() => {
+    if (adminTabs.length > 0 && !adminTabs.some((t) => t.key === tab)) {
+      setTab(adminTabs[0].key);
+    }
+  }, [tab, adminTabs]);
 
   return (
     <StoreBrandShell

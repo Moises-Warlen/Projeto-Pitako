@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, CheckCircle2, Clock, Copy, MessageCircle, PackageCheck, QrCode, Search, Truck, X } from "lucide-react";
+import { Check, CheckCircle2, Clock, Copy, CreditCard, MessageCircle, PackageCheck, QrCode, Search, Truck, X } from "lucide-react";
 import { useState } from "react";
 import { QrCodeMatrix } from "@/components/QrCodeMatrix";
 import { OrderTrackingResponse, StoreOperatingStatus } from "@/types/menu";
@@ -247,6 +247,32 @@ export function OrderTrackingModal({
                 })}
               </div>
             </div>
+
+            {/* Online Card / Payment Status Card */}
+            {!isPixOrder && initialOrder.paymentMethod && (
+              <div
+                className={`rounded-2xl border p-4 text-center ${
+                  initialOrder.isPaymentConfirmed
+                    ? "border-emerald-200 bg-emerald-50/70 text-emerald-900"
+                    : "border-slate-200 bg-slate-50 text-slate-800"
+                }`}
+              >
+                <div className="flex flex-col items-center gap-1">
+                  {initialOrder.isPaymentConfirmed ? (
+                    <>
+                      <CheckCircle2 className="h-6 w-6 text-emerald-600" />
+                      <p className="text-sm font-extrabold">Pagamento Online Aprovado!</p>
+                    </>
+                  ) : (
+                    <>
+                      <CreditCard className="h-5 w-5 text-slate-600" />
+                      <p className="text-xs font-extrabold">Forma de Pagamento Selecionada</p>
+                    </>
+                  )}
+                  <p className="text-xs font-semibold">{initialOrder.paymentMethod}</p>
+                </div>
+              </div>
+            )}
 
             {/* PIX Payment Card */}
             {isPixOrder && (

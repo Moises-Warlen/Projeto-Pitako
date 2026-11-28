@@ -41,13 +41,16 @@ public sealed class UserAuthorizationService
         string initialPassword,
         SaasRole role,
         string? ipAddress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IEnumerable<ModulePermissionGrant>? customGrants = null)
     {
         var utcNow = _clock.UtcNow;
 
         if (actor is not null)
         {
-            if (actor.Scope != UserScope.Saas || !actor.HasPermission(SystemModules.MasterPanel, PermissionAction.Administer))
+            if (actor.Scope != UserScope.Saas ||
+                (!actor.HasPermission(SystemModules.MasterPanel, PermissionAction.Administer) &&
+                 !actor.HasPermission(SystemModules.Security, PermissionAction.Create)))
             {
                 await _auditRepository.AddAsync(new SecurityAuditLog(
                     Guid.NewGuid(), SecurityEventType.UnauthorizedMasterAccessAttempt, actor.Scope, actor.TenantId,
@@ -55,7 +58,7 @@ public sealed class UserAuthorizationService
                     "Tentativa não autorizada de criar usuário SaaS.", utcNow), cancellationToken);
                 await _userRepository.SaveChangesAsync(cancellationToken);
 
-                return Result.Failure<User>(Error.Forbidden("Security.MasterAccessDenied", "Somente administradores Master podem administrar usuários SaaS."));
+                return Result.Failure<User>(Error.Forbidden("Security.MasterAccessDenied", "Somente administradores autorizados podem administrar usuários SaaS."));
             }
         }
 
@@ -73,6 +76,13 @@ public sealed class UserAuthorizationService
             return userResult;
 
         var user = userResult.Value;
+        if (customGrants is not null)
+        {
+            var grantsResult = user.SetCustomModulePermissions(customGrants, utcNow);
+            if (grantsResult.IsFailure)
+                return Result.Failure<User>(grantsResult.Error);
+        }
+
         await _userRepository.AddAsync(user, cancellationToken);
         await _auditRepository.AddAsync(new SecurityAuditLog(
             Guid.NewGuid(), SecurityEventType.UserCreated, UserScope.Saas, null, actor?.Id, user.Id,
@@ -90,7 +100,8 @@ public sealed class UserAuthorizationService
         string initialPassword,
         EstablishmentRole role,
         string? ipAddress = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IEnumerable<ModulePermissionGrant>? customGrants = null)
     {
         ArgumentNullException.ThrowIfNull(actor);
         var utcNow = _clock.UtcNow;
@@ -122,6 +133,13 @@ public sealed class UserAuthorizationService
             return userResult;
 
         var user = userResult.Value;
+        if (customGrants is not null)
+        {
+            var grantsResult = user.SetCustomModulePermissions(customGrants, utcNow);
+            if (grantsResult.IsFailure)
+                return Result.Failure<User>(grantsResult.Error);
+        }
+
         await _userRepository.AddAsync(user, cancellationToken);
         await _auditRepository.AddAsync(new SecurityAuditLog(
             Guid.NewGuid(), SecurityEventType.UserCreated, UserScope.Establishment, targetTenantId, actor.Id, user.Id,
@@ -129,6 +147,96 @@ public sealed class UserAuthorizationService
         await _userRepository.SaveChangesAsync(cancellationToken);
 
         return Result.Success(user);
+    }
+
+    public async Task<Result> UpdateSaasUserPermissionsAsync(
+        User actor,
+        Guid targetUserId,
+        IEnumerable<ModulePermissionGrant> grants,
+        bool? isActive = null,
+        string? ipAddress = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        var utcNow = _clock.UtcNow;
+
+        if (actor.Scope != UserScope.Saas ||
+            (!actor.HasPermission(SystemModules.MasterPanel, PermissionAction.Administer) &&
+             !actor.HasPermission(SystemModules.Security, PermissionAction.Edit)))
+        {
+            return Result.Failure(Error.Forbidden("Security.MasterAccessDenied", "Permissão insuficiente para editar usuários SaaS."));
+        }
+
+        var targetUser = await _userRepository.FindByIdAsync(targetUserId, cancellationToken);
+        if (targetUser is null || targetUser.Scope != UserScope.Saas)
+            return Result.Failure(Error.NotFound("User.NotFound", "Usuário SaaS alvo não encontrado."));
+
+        var result = targetUser.SetCustomModulePermissions(grants, utcNow);
+        if (result.IsFailure)
+            return result;
+
+        if (isActive.HasValue)
+        {
+            if (!isActive.Value && targetUser.Id == actor.Id)
+                return Result.Failure(Error.Validation("User.SelfDeactivateForbidden", "Você não pode desativar sua própria conta."));
+            if (isActive.Value)
+                targetUser.Activate(utcNow);
+            else
+                targetUser.Deactivate(utcNow);
+        }
+
+        await _auditRepository.AddAsync(new SecurityAuditLog(
+            Guid.NewGuid(), SecurityEventType.PermissionsUpdated, UserScope.Saas, null,
+            actor.Id, targetUser.Id, targetUser.NormalizedEmail, ipAddress, true,
+            "Permissões de usuário SaaS atualizadas.", utcNow), cancellationToken);
+        await _userRepository.SaveChangesAsync(cancellationToken);
+        return Result.Success();
+    }
+
+    public async Task<Result> SetEstablishmentUserActiveStateAsync(
+        User actor,
+        Guid targetUserId,
+        bool isActive,
+        string? ipAddress = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        var utcNow = _clock.UtcNow;
+
+        var targetUser = await _userRepository.FindByIdAsync(targetUserId, cancellationToken);
+        if (targetUser is null || targetUser.Scope != UserScope.Establishment || targetUser.TenantId is null)
+            return Result.Failure(Error.NotFound("User.NotFound", "Usuário da loja não encontrado."));
+
+        if (actor.Scope == UserScope.Establishment)
+        {
+            TenantGuard.EnsureOwnership(_tenantContext, targetUser.TenantId.Value);
+            if (actor.TenantId != targetUser.TenantId)
+            {
+                await RecordCrossTenantAttemptAsync(actor, targetUser.TenantId.Value, "Tentativa de alterar status de usuário de outro estabelecimento.", ipAddress, utcNow, cancellationToken);
+                throw new CrossTenantAccessException(actor.TenantId, targetUser.TenantId, "Administrador de uma loja não pode administrar usuários de outra loja.");
+            }
+        }
+
+        if (!actor.HasPermission(SystemModules.Security, PermissionAction.Administer) &&
+            !actor.HasPermission(SystemModules.Security, PermissionAction.Edit))
+        {
+            return Result.Failure(Error.Forbidden("Security.PermissionEditForbidden", "Permissão insuficiente para ativar/desativar usuários."));
+        }
+
+        if (!isActive && targetUser.Id == actor.Id)
+            return Result.Failure(Error.Validation("User.SelfDeactivateForbidden", "Você não pode desativar seu próprio usuário."));
+
+        if (isActive)
+            targetUser.Activate(utcNow);
+        else
+            targetUser.Deactivate(utcNow);
+
+        await _auditRepository.AddAsync(new SecurityAuditLog(
+            Guid.NewGuid(), SecurityEventType.PermissionsUpdated, UserScope.Establishment, targetUser.TenantId,
+            actor.Id, targetUser.Id, targetUser.NormalizedEmail, ipAddress, true,
+            isActive ? "Usuário da loja reativado." : "Usuário da loja desativado.", utcNow), cancellationToken);
+        await _userRepository.SaveChangesAsync(cancellationToken);
+        return Result.Success();
     }
 
     public async Task<Result> UpdateEstablishmentUserPermissionsAsync(

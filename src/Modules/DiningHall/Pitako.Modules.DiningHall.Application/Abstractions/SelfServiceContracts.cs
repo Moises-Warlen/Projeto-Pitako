@@ -91,7 +91,9 @@ public sealed record SelfServiceOrderDispatchRequest(
     string? PickupCallCode,
     Guid? StoreUnitId,
     IReadOnlyList<SelfServiceDispatchedLine> Lines,
-    Money ItemsSubtotal);
+    Money ItemsSubtotal,
+    string? PaymentMethodLabel = null,
+    bool ConfirmPaymentImmediately = false);
 
 public sealed record SelfServiceDispatchedOrder(Guid OrderId, string OrderNumber);
 

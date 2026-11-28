@@ -87,6 +87,11 @@ public static class SystemModules
         Finance, Security, DataLifecycle
     ];
 
+    public static readonly IReadOnlyList<string> SaasSelectableModules =
+    [
+        MasterPanel, Tenants, Finance, Reports, WhatsApp, Security, DataLifecycle
+    ];
+
     public static bool IsSaasOnlyModule(string moduleCode) =>
         string.Equals(Normalize(moduleCode), MasterPanel, StringComparison.Ordinal);
 

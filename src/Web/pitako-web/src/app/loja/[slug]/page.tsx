@@ -439,6 +439,10 @@ export default function PublicStorefrontPage() {
     neighborhood?: string;
     zipCode?: string;
     paymentMethod: string;
+    installments?: number;
+    changeForAmount?: number;
+    cardLast4?: string;
+    cardBrand?: string;
     lgpdConsentAccepted: boolean;
   }) {
     if (!sessionKey) return "Sessão inválida.";
@@ -457,6 +461,10 @@ export default function PublicStorefrontPage() {
           cartSessionKey: sessionKey,
           idempotencyKey,
           paymentMethod: payload.paymentMethod,
+          installments: payload.installments,
+          changeForAmount: payload.changeForAmount,
+          cardLast4: payload.cardLast4,
+          cardBrand: payload.cardBrand,
           lgpdConsentAccepted: payload.lgpdConsentAccepted,
           clearCartAfterCheckout: true
         })

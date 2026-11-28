@@ -9,6 +9,7 @@ import { apiFetch } from "@/lib/api";
 function ResetPasswordInner() {
   const router = useRouter();
   const searchParams = useSearchParams();
+  const lojaSlug = searchParams.get("loja")?.trim().toLowerCase() || "";
   const [token, setToken] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -41,7 +42,7 @@ function ResetPasswordInner() {
 
     if (res.ok) {
       setMsg({ type: "ok", text: "Senha redefinida com sucesso! Redirecionando para o login..." });
-      setTimeout(() => router.push("/login"), 2000);
+      setTimeout(() => router.push(lojaSlug ? `/portal/${encodeURIComponent(lojaSlug)}` : "/login"), 2000);
     } else {
       setMsg({ type: "err", text: res.errorMessage || "Token inválido ou senha fora do padrão de segurança." });
     }
@@ -109,8 +110,8 @@ function ResetPasswordInner() {
         </button>
 
         <div className="pt-2 text-center">
-          <Link href="/login" className="text-xs text-zinc-400 hover:text-white underline">
-            Voltar para o Login
+          <Link href={lojaSlug ? `/portal/${encodeURIComponent(lojaSlug)}` : "/login"} className="text-xs text-zinc-400 hover:text-white underline">
+            {lojaSlug ? `Voltar para o Portal da Loja (${lojaSlug})` : "Voltar para o Login"}
           </Link>
         </div>
       </form>

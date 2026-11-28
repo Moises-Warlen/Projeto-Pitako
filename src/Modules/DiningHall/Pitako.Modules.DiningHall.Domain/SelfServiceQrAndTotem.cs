@@ -46,7 +46,9 @@ public enum TotemPaymentChoice
 {
     CardTapOnTotem = 1,
     PixOnTotem = 2,
-    PayAtCashier = 3
+    PayAtCashier = 3,
+    OnlineCreditCard = 4,
+    OnlineDebitCard = 5
 }
 
 public enum TotemSessionStatus

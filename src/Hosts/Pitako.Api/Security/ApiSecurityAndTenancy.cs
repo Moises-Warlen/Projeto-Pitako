@@ -148,6 +148,13 @@ public sealed class ApiSecurityGuard(
 
         if (user.Scope == UserScope.Saas)
         {
+            if (!string.IsNullOrWhiteSpace(requiredModuleCode) &&
+                !user.HasPermission(requiredModuleCode, PermissionAction.View))
+            {
+                return (null, ProblemFromError(Error.Forbidden(
+                    "Auth.ModulePermissionDenied",
+                    "Seu usuário SaaS não possui permissão para acessar este módulo.")));
+            }
             tenantContextSetter.SetMasterScope();
             return (user, null);
         }
@@ -175,6 +182,14 @@ public sealed class ApiSecurityGuard(
                 : await planEnforcement.EnsureSubscriptionOperationalAsync(tenant.CustomerAccountId.Value, ct);
             if (accessRes.IsFailure)
                 return (null, ProblemFromError(accessRes.Error));
+        }
+
+        if (!string.IsNullOrWhiteSpace(requiredModuleCode) &&
+            !user.HasPermission(requiredModuleCode, PermissionAction.View))
+        {
+            return (null, ProblemFromError(Error.Forbidden(
+                "Auth.ModulePermissionDenied",
+                "Seu usuário não possui permissão para acessar este módulo da loja.")));
         }
 
         return (user, null);

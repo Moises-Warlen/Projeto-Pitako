@@ -1,12 +1,19 @@
 "use client";
 
-import { CheckCircle2, CreditCard, Menu, QrCode, RefreshCw, ShoppingBag, Trash2, UtensilsCrossed, X } from "lucide-react";
+import { CheckCircle2, CreditCard, Lock, Menu, QrCode, RefreshCw, ShoppingBag, Trash2, UtensilsCrossed, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { QrCodeMatrix } from "@/components/QrCodeMatrix";
 import { StoreBrandShell, StoreBrandTheme } from "@/components/StoreBrandShell";
 import { ModifierSelectionPayload, ProductCustomizationModal } from "@/components/storefront/ProductCustomizationModal";
 import { formatBrl, ProductMediaFrame } from "@/components/storefront/ProductMediaFrame";
 import { apiFetch, loadSession } from "@/lib/api";
+import {
+  buildInstallmentOptions,
+  detectCardBrand,
+  formatCardExpiry,
+  formatCardNumberMask,
+  validateOnlineCardFields
+} from "@/lib/onlinePayment";
 import { MenuProduct, PublicMenuResponse } from "@/types/menu";
 
 const TOTEM_IDLE_SECONDS = 128;
@@ -34,6 +41,8 @@ interface TotemReceiptDto {
   dispatchedOrderNumber: string;
   itemsSubtotal: number;
   paymentChoice?: string | null;
+  isPaymentConfirmed?: boolean;
+  installments?: number;
   pixBrCode?: string | null;
 }
 
@@ -53,7 +62,12 @@ export default function SelfServiceTotemPage() {
   const [activeCatId, setActiveCatId] = useState("all");
   const [catDrawerOpen, setCatDrawerOpen] = useState(false);
   const [modalProduct, setModalProduct] = useState<MenuProduct | null>(null);
-  const [paymentChoice, setPaymentChoice] = useState<1 | 2 | 3>(2);
+  const [paymentChoice, setPaymentChoice] = useState<1 | 2 | 3 | 4 | 5>(2);
+  const [installments, setInstallments] = useState(1);
+  const [cardHolder, setCardHolder] = useState("");
+  const [cardNumber, setCardNumber] = useState("");
+  const [cardExpiry, setCardExpiry] = useState("");
+  const [cardCvv, setCardCvv] = useState("");
   const [idleSeconds, setIdleSeconds] = useState(TOTEM_IDLE_SECONDS);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -171,18 +185,49 @@ export default function SelfServiceTotemPage() {
     if (res.ok && res.data) setTotemSession(res.data);
   }
 
+  const isOnlineCardChoice = paymentChoice === 4 || paymentChoice === 5;
+  const isCreditSplitChoice = paymentChoice === 4 || paymentChoice === 1;
+  const totemInstallmentOptions = buildInstallmentOptions(totemSession?.itemsSubtotal ?? 0, formatBrl);
+  const totemCardBrand = detectCardBrand(cardNumber);
+
   async function handleConfirmOrder() {
     if (!totemSession || totemSession.lines.length === 0) return;
+
+    let cardLast4: string | undefined;
+    let cardBrand: string | undefined;
+
+    if (isOnlineCardChoice) {
+      const cardValidation = validateOnlineCardFields({
+        holder: cardHolder,
+        number: cardNumber,
+        expiry: cardExpiry,
+        cvv: cardCvv
+      });
+      if (cardValidation.error) {
+        setErrorMsg(cardValidation.error);
+        return;
+      }
+      cardLast4 = cardValidation.last4;
+      cardBrand = cardValidation.brand;
+    }
+
     setBusy(true);
     setErrorMsg(null);
     const res = await apiFetch<TotemReceiptDto>(`/api/v1/public/totem/${slug}/sessions/${totemSession.sessionToken}/checkout`, {
       method: "POST",
-      body: JSON.stringify({ paymentChoice, idempotencyKey: `totem-${totemSession.sessionToken}` })
+      body: JSON.stringify({
+        paymentChoice,
+        installments: isCreditSplitChoice ? installments : 1,
+        cardLast4,
+        cardBrand,
+        idempotencyKey: `totem-${totemSession.sessionToken}`
+      })
     });
     setBusy(false);
     if (res.ok && res.data) {
       setReceipt(res.data);
       setTotemSession(null);
+      setCardCvv("");
     } else {
       setErrorMsg(res.errorMessage || "Erro ao finalizar pedido no totem.");
     }
@@ -223,6 +268,22 @@ export default function SelfServiceTotemPage() {
               <p className="text-xs uppercase tracking-widest text-slate-300">Sua Senha no Painel</p>
               <p className="mt-1 font-mono text-4xl font-black tracking-wider">{receipt.pickupCallCode}</p>
             </div>
+
+            {receipt.isPaymentConfirmed && (
+              <div className="mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-900">
+                <p className="text-sm font-extrabold">Pagamento Online Aprovado ✓</p>
+                <p className="mt-0.5 text-xs font-semibold">
+                  {receipt.paymentChoice === "OnlineCreditCard" ? "Crédito Online" : "Débito Online"}
+                  {receipt.installments && receipt.installments > 1 ? ` · Parcelado em ${receipt.installments}x` : ""}
+                </p>
+              </div>
+            )}
+
+            {!receipt.isPaymentConfirmed && receipt.installments && receipt.installments > 1 && (
+              <div className="mt-4 rounded-xl bg-slate-100 px-3 py-2 text-xs font-bold text-slate-700">
+                Parcelamento no crédito escolhido: {receipt.installments}x de {formatBrl(receipt.itemsSubtotal / receipt.installments)}
+              </div>
+            )}
 
             {receipt.pixBrCode && (
               <div className="mt-6 rounded-2xl border border-slate-200 bg-slate-50 p-5">
@@ -394,23 +455,101 @@ export default function SelfServiceTotemPage() {
                   </div>
 
                   <div>
-                    <p className="mb-2 flex items-center gap-1.5 text-xs font-bold text-slate-700"><CreditCard className="h-3.5 w-3.5" /> Forma de Pagamento</p>
-                    <div className="grid grid-cols-3 gap-1.5 text-[11px] font-bold">
+                    <p className="mb-2 flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                      <CreditCard className="h-3.5 w-3.5" /> Forma de Pagamento
+                    </p>
+                    <div className="grid grid-cols-2 gap-1.5 text-[11px] font-bold">
                       {[
                         { code: 2 as const, label: "PIX na Tela" },
-                        { code: 1 as const, label: "Cartão Totem" },
-                        { code: 3 as const, label: "Pagar Caixa" }
+                        { code: 4 as const, label: "Crédito Online (12x)" },
+                        { code: 5 as const, label: "Débito Online" },
+                        { code: 1 as const, label: "Maquininha Totem" },
+                        { code: 3 as const, label: "Pagar no Caixa" }
                       ].map((opt) => (
                         <button
                           key={opt.code}
                           type="button"
-                          onClick={() => setPaymentChoice(opt.code)}
-                          className={`rounded-xl border py-2 ${paymentChoice === opt.code ? "border-slate-900 bg-slate-900 text-white" : "border-slate-200"}`}
+                          onClick={() => {
+                            setPaymentChoice(opt.code);
+                            setErrorMsg(null);
+                          }}
+                          className={`rounded-xl border px-2 py-2 text-center transition ${
+                            paymentChoice === opt.code
+                              ? "border-slate-900 bg-slate-900 text-white"
+                              : "border-slate-200 text-slate-700 hover:border-slate-300"
+                          } ${opt.code === 3 ? "col-span-2" : ""}`}
                         >
                           {opt.label}
                         </button>
                       ))}
                     </div>
+
+                    {isCreditSplitChoice && (
+                      <div className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                        <label htmlFor="totem-installments" className="mb-1 block text-[11px] font-bold text-slate-700">
+                          {paymentChoice === 4 ? "Dividir no Crédito Online" : "Parcelar Crédito na Maquininha"}
+                        </label>
+                        <select
+                          id="totem-installments"
+                          value={installments}
+                          onChange={(e) => setInstallments(Number(e.target.value))}
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-900"
+                        >
+                          {totemInstallmentOptions.map((opt) => (
+                            <option key={opt.count} value={opt.count}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    {isOnlineCardChoice && (
+                      <div className="mt-2.5 space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                        <div className="flex items-center justify-between text-[11px] font-bold text-slate-800">
+                          <span className="inline-flex items-center gap-1">
+                            <Lock className="h-3 w-3 text-emerald-600" /> Cartão Online
+                          </span>
+                          <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-extrabold text-slate-700 ring-1 ring-slate-200">
+                            {totemCardBrand}
+                          </span>
+                        </div>
+                        <input
+                          type="text"
+                          value={cardHolder}
+                          onChange={(e) => setCardHolder(e.target.value)}
+                          placeholder="Titular do cartão"
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                        />
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={cardNumber}
+                          onChange={(e) => setCardNumber(formatCardNumberMask(e.target.value))}
+                          placeholder="Número do cartão"
+                          className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
+                        />
+                        <div className="grid grid-cols-2 gap-2">
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={cardExpiry}
+                            onChange={(e) => setCardExpiry(formatCardExpiry(e.target.value))}
+                            placeholder="MM/AA"
+                            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
+                          />
+                          <input
+                            type="password"
+                            inputMode="numeric"
+                            maxLength={4}
+                            value={cardCvv}
+                            onChange={(e) => setCardCvv(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                            placeholder="CVV"
+                            className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 font-mono text-xs"
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <button

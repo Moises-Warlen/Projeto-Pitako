@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PITAKO — Módulos e Planos de Assinatura</title>
+  <style>
+    :root {
+      --red: #ed0015;
+      --red-grad-a: #ef0014;
+      --red-grad-b: #df0011;
+      --red-hover: #cf0012;
+      --blush: #ffe0e3;
+      --blush-soft: #fff0f2;
+      --ink: #11121d;
+      --muted: #68686f;
+      --border: #e8e8ed;
+      --bg-soft: #fafafa;
+      --green: #147b40;
+      --green-bg: #ddf6e8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: Arial, Helvetica, sans-serif;
+      color: var(--ink);
+      background: #ffffff;
+      line-height: 1.45;
+    }
+    .container { max-width: 1140px; margin: 0 auto; padding: 0 20px; }
+    .topbar {
+      background: linear-gradient(90deg, var(--red-grad-a), var(--red-grad-b));
+      color: #fff;
+      padding: 12px 0;
+    }
+    .topbar-inner {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+    }
+    .brand { font-size: 20px; font-weight: 900; color: #fff; text-decoration: none; letter-spacing: -0.03em; }
+    .nav { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; }
+    .nav a { color: #fff; text-decoration: none; font-size: 13px; font-weight: 700; }
+    .pill-white {
+      background: #fff; color: var(--red) !important; padding: 8px 18px; border-radius: 24px; font-weight: 800; text-decoration: none; display: inline-block;
+    }
+    .pill-red {
+      background: var(--red); color: #fff; padding: 12px 24px; border-radius: 24px; font-weight: 800; text-decoration: none; display: inline-block;
+    }
+    .pill-red:hover { background: var(--red-hover); }
+    .section-modulos { background: var(--bg-soft); padding: 64px 0; }
+    .section-planos { background: #fff; padding: 68px 0; }
+    .kicker {
+      display: inline-block; background: var(--blush); color: var(--red); padding: 5px 14px; border-radius: 24px;
+      font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em;
+    }
+    .title {
+      font-size: clamp(26px, 4vw, 40px); font-weight: 900; letter-spacing: -0.03em; margin: 12px 0 8px;
+    }
+    .title em { color: var(--red); font-style: normal; }
+    .lead { color: var(--muted); font-size: 15px; max-width: 680px; margin: 0 auto 36px; }
+    .center { text-align: center; }
+    .grid-modulos {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 18px;
+    }
+    .card-modulo {
+      background: #fff; border: 1px solid var(--border); border-radius: 18px; padding: 20px;
+      box-shadow: 0 4px 14px rgba(17, 18, 29, 0.04);
+    }
+    .badge-mod {
+      display: inline-block; background: var(--blush-soft); color: var(--red);
+      padding: 4px 10px; border-radius: 24px; font-size: 11px; font-weight: 800; margin-bottom: 10px;
+    }
+    .card-modulo h3 { margin: 0 0 8px; font-size: 16px; font-weight: 800; }
+    .card-modulo p { margin: 0; font-size: 13px; color: #555; }
+    .grid-planos {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 24px; align-items: stretch;
+    }
+    .card-plano {
+      border: 1px solid var(--border); border-radius: 24px; overflow: hidden; background: #fff;
+      display: flex; flex-direction: column; justify-content: space-between;
+      box-shadow: 0 12px 30px rgba(17, 18, 29, 0.07);
+    }
+    .card-plano.destaque { border: 2px solid var(--red); }
+    .plano-head { padding: 24px 20px; color: #fff; text-align: center; background: var(--red); }
+    .plano-head.coral { background: #ef3d49; }
+    .plano-head.dark { background: #11121d; }
+    .plano-head h3 { margin: 0; font-size: 24px; font-weight: 900; }
+    .plano-head p { margin: 6px 0 0; font-size: 12px; opacity: 0.92; }
+    .plano-body { padding: 24px; flex: 1; display: flex; flex-direction: column; justify-content: space-between; }
+    .plano-preco-wrap { text-align: center; border-bottom: 1px solid #eee; padding-bottom: 18px; margin-bottom: 18px; }
+    .plano-preco { font-size: 36px; font-weight: 900; color: var(--red); }
+    .plano-periodo { font-size: 14px; font-weight: 700; color: var(--ink); }
+    .plano-nota { font-size: 11px; color: var(--muted); margin-top: 4px; }
+    .plano-lista { list-style: none; padding: 0; margin: 0 0 24px; }
+    .plano-lista li {
+      display: flex; align-items: flex-start; gap: 8px; font-size: 13px; margin-bottom: 10px;
+    }
+    .check-ok {
+      display: inline-flex; width: 18px; height: 18px; border-radius: 50%; flex-shrink: 0;
+      background: var(--green-bg); color: var(--green); align-items: center; justify-content: center; font-weight: 900; font-size: 11px;
+    }
+    .footer-band {
+      background: linear-gradient(90deg, var(--red-grad-a), var(--red-grad-b));
+      color: #fff; padding: 22px 0;
+    }
+    .footer-flex { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 14px; font-size: 13px; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a href="#inicio" class="brand">PITAKO</a>
+      <nav class="nav">
+        <a href="#recursos">Funcionalidades</a>
+        <a href="#planos">Planos</a>
+        <a href="#contato" class="pill-white">Solicitar demonstração →</a>
+      </nav>
+    </div>
+  </header>
+
+  <!-- SEÇÃO DE MÓDULOS COMPLETOS DO PITAKO (para substituir ou expandir #recursos) -->
+  <section id="recursos" class="section-modulos">
+    <div class="container">
+      <div class="center">
+        <span class="kicker">Plataforma All-in-One</span>
+        <h2 class="title">Todos os módulos que o <em>PITAKO</em> entrega</h2>
+        <p class="lead">Venda no seu cardápio próprio, no salão, no totem ou no WhatsApp com gestão completa do balcão à entrega.</p>
+      </div>
+      <div class="grid-modulos">
+        <article class="card-modulo">
+          <span class="badge-mod">Cardápio Whitelabel</span>
+          <h3>Cardápio Digital Próprio</h3>
+          <p>Logo, cores e link próprio sem comissão por pedido, cálculo automático de frete por km/bairro, cupons e combos.</p>
+        </article>
+        <article class="card-modulo">
+          <span class="badge-mod">Pagamentos Online</span>
+          <h3>PIX + Crédito até 12x + Débito</h3>
+          <p>PIX QR Code na tela, Cartão de Crédito Online parcelado em até 12x, Débito Online, Maquininha e Dinheiro com troco.</p>
+        </article>
+        <article class="card-modulo">
+          <span class="badge-mod">12 Segmentos</span>
+          <h3>Montadores Inteligentes</h3>
+          <p>Açaíteria (regras de grátis por copo), Pizzaria (meia-a-meia), Hamburgueria, Lanchonete e kits importáveis por planilha.</p>
+        </article>
+        <article class="card-modulo">
+          <span class="badge-mod">Inteligência Artificial</span>
+          <h3>Bot WhatsApp Funcionário IA</h3>
+          <p>Conexão exclusiva por QR Code e atendimento automático que lê o cardápio e horários reais da loja para responder clientes.</p>
+        </article>
+        <article class="card-modulo">
+          <span class="badge-mod">Delivery & Frota</span>
+          <h3>App do Motoboy GPS & Rastreamento</h3>
+          <p>Despacho automático, mapa ao vivo dos entregadores, cronômetro de SLA, link de rastreio ao cliente e acerto financeiro.</p>
+        </article>
+        <article class="card-modulo">
+          <span class="badge-mod">Autoatendimento</span>
+          <h3>Totem Touch & Mesas QR Code</h3>
+          <p>Totem com painel de senhas e pagamento na tela + cardápio na mesa com chamada de garçom e fechamento de conta.</p>
+        </article>
+        <article class="card-modulo">
+          <span class="badge-mod">PDV & Balança</span>
+          <h3>PDV Caixa + Balança Toledo</h3>
+          <p>Abertura e fechamento de caixa, pesagem por quilo automática com tara e impressão térmica 58mm/80mm.</p>
+        </article>
+        <article class="card-modulo">
+          <span class="badge-mod">Multi-Canais</span>
+          <h3>Pedidos Kanban + Marketplaces</h3>
+          <p>Recebimento em tempo real e integração com MenuDino, iFood, 99Food e Webhook próprio em uma única tela.</p>
+        </article>
+        <article class="card-modulo">
+          <span class="badge-mod">Gestão & Segurança</span>
+          <h3>Estoque, DRE & Permissões</h3>
+          <p>Fichas técnicas, relatórios em PDF/Excel, DRE gerencial e controle de usuários SaaS e das lojas por módulo.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <!-- SEÇÃO DE PLANOS DE ASSINATURA -->
+  <section id="planos" class="section-planos">
+    <div class="container">
+      <div class="center">
+        <span class="kicker">Planos de Assinatura</span>
+        <h2 class="title">Escolha o plano ideal para vender com o <em>PITAKO</em></h2>
+        <p className="lead">Implantação rápida, suporte de verdade e arquitetura escalável para loja única ou redes multi-unidades.</p>
+      </div>
+      <div class="grid-planos">
+        <div class="card-plano">
+          <div class="plano-head">
+            <h3>Profissional</h3>
+            <p>Para delivery com operação e frota própria</p>
+          </div>
+          <div class="plano-body">
+            <div>
+              <div class="plano-preco-wrap">
+                <div class="plano-preco">R$ 152,30</div>
+                <div class="plano-periodo">/mês*</div>
+                <div class="plano-nota">*contratando o plano mensalizado</div>
+              </div>
+              <ul class="plano-lista">
+                <li><span class="check-ok">✓</span>Cardápio Digital Whitelabel + Cupons</li>
+                <li><span class="check-ok">✓</span>Pagamentos Online (PIX, Crédito até 12x, Débito)</li>
+                <li><span class="check-ok">✓</span>Monitoramento de entregador + Despacho Automático</li>
+                <li><span class="check-ok">✓</span>Controle de taxas por distância + Escalas e Diárias</li>
+                <li><span class="check-ok">✓</span>PDV, Balança por Quilo, Estoque e Fichas Técnicas</li>
+                <li><span class="check-ok">✓</span>Relatórios PDF/Excel & Dashboards + DRE</li>
+                <li><span class="check-ok">✓</span>Usuários da loja com permissões por módulo</li>
+              </ul>
+            </div>
+            <div class="center"><a href="#contato" class="pill-red">Contratar Agora →</a></div>
+          </div>
+        </div>
+
+        <div class="card-plano destaque">
+          <div class="plano-head coral">
+            <h3>Central de Entregas</h3>
+            <p>Para redes, multi-estabelecimentos + IA & Totem</p>
+          </div>
+          <div class="plano-body">
+            <div>
+              <div class="plano-preco-wrap">
+                <div class="plano-preco">R$ 319,00</div>
+                <div class="plano-periodo">/mês</div>
+                <div class="plano-nota">Multi estabelecimentos + Automação IA</div>
+              </div>
+              <ul class="plano-lista">
+                <li><span class="check-ok">✓</span>Tudo do Plano Profissional incluso</li>
+                <li><span class="check-ok">✓</span>Multi estabelecimentos com Gestão Centralizada</li>
+                <li><span class="check-ok">✓</span>Bot WhatsApp QR + Funcionário IA lendo cardápio</li>
+                <li><span class="check-ok">✓</span>Totem Autoatendimento + QR Code de Mesas</li>
+                <li><span class="check-ok">✓</span>Integrações MenuDino, iFood, 99Food & Webhooks</li>
+                <li><span class="check-ok">✓</span>Hub Logístico, Roteirizador e Mapa de Calor</li>
+                <li><span class="check-ok">✓</span>Suporte técnico e CS prioritário</li>
+              </ul>
+            </div>
+            <div class="center"><a href="#contato" class="pill-red">Contratar Agora →</a></div>
+          </div>
+        </div>
+
+        <div class="card-plano">
+          <div class="plano-head dark">
+            <h3>Enterprise / Ilimitado</h3>
+            <p>Para grandes operações e empresas de motoboys</p>
+          </div>
+          <div class="plano-body">
+            <div>
+              <div class="plano-preco-wrap">
+                <div class="plano-preco">R$ 0,35</div>
+                <div class="plano-periodo">/entrega*</div>
+                <div class="plano-nota">*ou Plano Ilimitado · taxa de setup R$ 2.497,00</div>
+              </div>
+              <ul class="plano-lista">
+                <li><span class="check-ok">✓</span>Faturamento pós-pago ou Plano Ilimitado</li>
+                <li><span class="check-ok">✓</span>Aplicativo personalizado com sua marca</li>
+                <li><span class="check-ok">✓</span>API dedicada, Webhooks & Integrações sob medida</li>
+                <li><span class="check-ok">✓</span>Contas pré-pagas para clientes corporativos</li>
+                <li><span class="check-ok">✓</span>Todos os 17 módulos da plataforma PITAKO</li>
+                <li><span class="check-ok">✓</span>Gestão avançada de equipe SaaS e por loja</li>
+              </ul>
+            </div>
+            <div class="center"><a href="#contato" class="pill-red">Falar com Especialista →</a></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="footer-band">
+    <div class="container footer-flex">
+      <span>Mais de 10 mil negócios podem operar no ritmo certo com o PITAKO</span>
+      <a href="#contato" class="pill-white">Solicitar demonstração →</a>
+    </div>
+  </footer>
+</body>
+</html>

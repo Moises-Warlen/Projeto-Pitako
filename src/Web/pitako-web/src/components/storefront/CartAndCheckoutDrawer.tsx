@@ -1,10 +1,12 @@
 "use client";
 
 import {
+  Banknote,
   CheckCircle2,
   Clock,
   CreditCard,
   Edit3,
+  Lock,
   MapPin,
   Minus,
   Plus,
@@ -16,6 +18,13 @@ import {
   X
 } from "lucide-react";
 import { useState } from "react";
+import {
+  buildInstallmentOptions,
+  detectCardBrand,
+  formatCardExpiry,
+  formatCardNumberMask,
+  validateOnlineCardFields
+} from "@/lib/onlinePayment";
 import { SmartCartItem, SmartCartResponse } from "@/types/menu";
 import { formatBrl } from "./ProductMediaFrame";
 
@@ -45,6 +54,10 @@ interface CartAndCheckoutDrawerProps {
     neighborhood?: string;
     zipCode?: string;
     paymentMethod: string;
+    installments?: number;
+    changeForAmount?: number;
+    cardLast4?: string;
+    cardBrand?: string;
     lgpdConsentAccepted: boolean;
   }) => Promise<string | null>;
 }
@@ -77,6 +90,12 @@ export function CartAndCheckoutDrawer({
   const [neighborhood, setNeighborhood] = useState("");
   const [zipCode, setZipCode] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("PIX");
+  const [installments, setInstallments] = useState(1);
+  const [cardHolder, setCardHolder] = useState("");
+  const [cardNumber, setCardNumber] = useState("");
+  const [cardExpiry, setCardExpiry] = useState("");
+  const [cardCvv, setCardCvv] = useState("");
+  const [changeForInput, setChangeForInput] = useState("");
   const [lgpdAccepted, setLgpdAccepted] = useState(true);
   const [freightInfo, setFreightInfo] = useState<{ fee: number; summary: string; estimatedMinutes: number; error?: string } | null>(null);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
@@ -89,6 +108,12 @@ export function CartAndCheckoutDrawer({
   const itemsDiscount = cart?.itemsDiscount ?? 0;
   const quotedDeliveryFee = fulfillmentMode === 2 ? 0 : (freightInfo?.fee ?? cart?.deliveryFee ?? 0);
   const grandTotal = Math.max(0, itemsSubtotal - itemsDiscount + quotedDeliveryFee);
+  const isOnlineCredit = paymentMethod === "Cartão de Crédito Online";
+  const isOnlineDebit = paymentMethod === "Cartão de Débito Online";
+  const isOnlineCard = isOnlineCredit || isOnlineDebit;
+  const isCash = paymentMethod === "Dinheiro";
+  const detectedBrand = detectCardBrand(cardNumber);
+  const installmentOptions = buildInstallmentOptions(grandTotal, formatBrl);
 
   async function handleApplyCoupon(e: React.FormEvent) {
     e.preventDefault();
@@ -117,6 +142,35 @@ export function CartAndCheckoutDrawer({
       setCheckoutError("É necessário concordar com os termos de privacidade (LGPD) para concluir o pedido.");
       return;
     }
+
+    let cardLast4: string | undefined;
+    let cardBrand: string | undefined;
+    let changeForAmount: number | undefined;
+
+    if (isOnlineCard) {
+      const cardValidation = validateOnlineCardFields({
+        holder: cardHolder,
+        number: cardNumber,
+        expiry: cardExpiry,
+        cvv: cardCvv
+      });
+      if (cardValidation.error) {
+        setCheckoutError(cardValidation.error);
+        return;
+      }
+      cardLast4 = cardValidation.last4;
+      cardBrand = cardValidation.brand;
+    }
+
+    if (isCash && changeForInput.trim()) {
+      const normalized = Number(changeForInput.replace(",", ".").replace(/[^\d.]/g, ""));
+      if (!Number.isFinite(normalized) || normalized < grandTotal) {
+        setCheckoutError(`Informe um valor para troco maior ou igual ao total (${formatBrl(grandTotal)}).`);
+        return;
+      }
+      changeForAmount = normalized;
+    }
+
     setBusy(true);
     const err = await onSubmitCheckout({
       customerName: customerName.trim(),
@@ -126,12 +180,17 @@ export function CartAndCheckoutDrawer({
       neighborhood: fulfillmentMode === 1 ? neighborhood.trim() || undefined : undefined,
       zipCode: fulfillmentMode === 1 ? zipCode.trim() || undefined : undefined,
       paymentMethod,
+      installments: isOnlineCredit ? installments : 1,
+      changeForAmount,
+      cardLast4,
+      cardBrand,
       lgpdConsentAccepted: lgpdAccepted
     });
     setBusy(false);
     if (err) {
       setCheckoutError(err);
     } else {
+      setCardCvv("");
       setStep("cart");
     }
   }
@@ -379,19 +438,126 @@ export function CartAndCheckoutDrawer({
                   <CreditCard className="h-3.5 w-3.5" /> Forma de Pagamento
                 </p>
                 <div className="grid grid-cols-2 gap-2">
-                  {["PIX", "Cartão de Crédito", "Cartão de Débito", "Dinheiro"].map((pm) => (
+                  {[
+                    { id: "PIX", label: "PIX Online", sub: "QR Code na hora" },
+                    { id: "Cartão de Crédito Online", label: "Crédito Online", sub: "Parcele até 12x" },
+                    { id: "Cartão de Débito Online", label: "Débito Online", sub: "Aprovação imediata" },
+                    { id: "Cartão na Entrega / Retirada", label: "Cartão Maquininha", sub: "Na entrega/balcão" },
+                    { id: "Dinheiro", label: "Dinheiro", sub: "Com opção de troco" }
+                  ].map((pm) => (
                     <button
-                      key={pm}
+                      key={pm.id}
                       type="button"
-                      onClick={() => setPaymentMethod(pm)}
-                      className={`rounded-xl border px-3 py-2 text-xs font-semibold ${
-                        paymentMethod === pm ? "border-slate-900 bg-slate-900 text-white" : "border-slate-200 text-slate-700"
-                      }`}
+                      onClick={() => {
+                        setPaymentMethod(pm.id);
+                        setCheckoutError(null);
+                      }}
+                      className={`rounded-xl border px-3 py-2 text-left transition ${
+                        paymentMethod === pm.id
+                          ? "border-slate-900 bg-slate-900 text-white shadow-sm"
+                          : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
+                      } ${pm.id === "Dinheiro" ? "col-span-2" : ""}`}
                     >
-                      {pm}
+                      <span className="block text-xs font-bold">{pm.label}</span>
+                      <span className={`block text-[10px] ${paymentMethod === pm.id ? "text-slate-300" : "text-slate-500"}`}>
+                        {pm.sub}
+                      </span>
                     </button>
                   ))}
                 </div>
+
+                {isOnlineCard && (
+                  <div className="mt-3 space-y-2.5 rounded-2xl border border-slate-200 bg-slate-50 p-3.5">
+                    <div className="flex items-center justify-between text-xs font-bold text-slate-800">
+                      <span className="inline-flex items-center gap-1.5">
+                        <Lock className="h-3.5 w-3.5 text-emerald-600" /> Pagamento Seguro com Cartão
+                      </span>
+                      <span className="rounded-full bg-white px-2.5 py-0.5 text-[10px] font-extrabold text-slate-700 ring-1 ring-slate-200">
+                        {detectedBrand}
+                      </span>
+                    </div>
+
+                    <input
+                      type="text"
+                      value={cardHolder}
+                      onChange={(e) => setCardHolder(e.target.value)}
+                      placeholder="Nome impresso no cartão"
+                      autoComplete="cc-name"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900"
+                    />
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={cardNumber}
+                      onChange={(e) => setCardNumber(formatCardNumberMask(e.target.value))}
+                      placeholder="Número do cartão (0000 0000 0000 0000)"
+                      autoComplete="cc-number"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900"
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={cardExpiry}
+                        onChange={(e) => setCardExpiry(formatCardExpiry(e.target.value))}
+                        placeholder="Validade (MM/AA)"
+                        autoComplete="cc-exp"
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900"
+                      />
+                      <input
+                        type="password"
+                        inputMode="numeric"
+                        maxLength={4}
+                        value={cardCvv}
+                        onChange={(e) => setCardCvv(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                        placeholder="CVV"
+                        autoComplete="cc-csc"
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900"
+                      />
+                    </div>
+
+                    {isOnlineCredit && (
+                      <div>
+                        <label htmlFor="storefront-installments" className="mb-1 block text-[11px] font-bold text-slate-700">
+                          Dividir no Cartão de Crédito
+                        </label>
+                        <select
+                          id="storefront-installments"
+                          value={installments}
+                          onChange={(e) => setInstallments(Number(e.target.value))}
+                          className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-900"
+                        >
+                          {installmentOptions.map((opt) => (
+                            <option key={opt.count} value={opt.count}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+
+                    <p className="text-[10px] text-slate-500">
+                      Autorização imediata no checkout. Apenas a bandeira e os 4 últimos dígitos ficam registrados no comprovante.
+                    </p>
+                  </div>
+                )}
+
+                {isCash && (
+                  <div className="mt-3 rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5">
+                    <label htmlFor="storefront-troco" className="mb-1 flex items-center gap-1.5 text-xs font-bold text-amber-950">
+                      <Banknote className="h-3.5 w-3.5 text-amber-700" /> Troco para quanto? (opcional)
+                    </label>
+                    <input
+                      id="storefront-troco"
+                      type="text"
+                      inputMode="decimal"
+                      value={changeForInput}
+                      onChange={(e) => setChangeForInput(e.target.value)}
+                      placeholder={`Ex.: ${Math.ceil(grandTotal / 10) * 10 || 50},00 (deixe vazio se não precisar)`}
+                      className="w-full rounded-xl border border-amber-200 bg-white px-3 py-2 text-xs text-slate-900"
+                    />
+                  </div>
+                )}
               </div>
 
               <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">

@@ -247,7 +247,10 @@ public sealed class TotemSelfServiceService
         string sessionToken,
         TotemPaymentChoice paymentChoice,
         string? idempotencyKey = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        int installments = 1,
+        string? cardLast4 = null,
+        string? cardBrand = null)
     {
         TenantGuard.EnsureResolved(_tenantContext);
 
@@ -300,6 +303,29 @@ public sealed class TotemSelfServiceService
                 l.CustomerNotes))
             .ToList();
 
+        var cleanInstallments = Math.Clamp(installments, 1, 12);
+        var cleanLast4 = new string((cardLast4 ?? string.Empty).Where(char.IsDigit).Take(4).ToArray());
+        var brandPart = string.IsNullOrWhiteSpace(cardBrand) ? string.Empty : $" {cardBrand.Trim()}";
+        var cardSuffix = !string.IsNullOrEmpty(cleanLast4) ? $"{brandPart} ****{cleanLast4}" : string.Empty;
+        var installmentVal = cleanInstallments > 1
+            ? decimal.Round(session.ItemsSubtotal.Amount / cleanInstallments, 2)
+            : session.ItemsSubtotal.Amount;
+
+        var paymentMethodLabel = paymentChoice switch
+        {
+            TotemPaymentChoice.PixOnTotem => "PIX na Tela (Totem)",
+            TotemPaymentChoice.OnlineCreditCard => cleanInstallments > 1
+                ? $"Cartão de Crédito Online{cardSuffix} ({cleanInstallments}x de R$ {installmentVal:0.00})"
+                : $"Cartão de Crédito Online{cardSuffix} (À vista)",
+            TotemPaymentChoice.OnlineDebitCard => $"Cartão de Débito Online{cardSuffix}",
+            TotemPaymentChoice.CardTapOnTotem => cleanInstallments > 1
+                ? $"Cartão Crédito Totem ({cleanInstallments}x)"
+                : "Cartão no Totem",
+            TotemPaymentChoice.PayAtCashier => "Pagar no Caixa",
+            _ => paymentChoice.ToString()
+        };
+        var confirmNow = paymentChoice is TotemPaymentChoice.OnlineCreditCard or TotemPaymentChoice.OnlineDebitCard;
+
         var dispatchRes = await _orderDispatcher.DispatchAsync(new SelfServiceOrderDispatchRequest(
             session.TenantId,
             "SelfServiceTotem",
@@ -309,7 +335,9 @@ public sealed class TotemSelfServiceService
             pickupCode,
             terminal.StoreUnitId,
             dispatchedLines,
-            session.ItemsSubtotal), cancellationToken);
+            session.ItemsSubtotal,
+            paymentMethodLabel,
+            confirmNow), cancellationToken);
 
         if (dispatchRes.IsFailure)
             return Result.Failure<TotemConfirmationReceipt>(dispatchRes.Error);

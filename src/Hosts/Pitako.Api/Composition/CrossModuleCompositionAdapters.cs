@@ -180,11 +180,16 @@ public sealed class SelfServiceOrderDispatcherAdapter(
             request.StoreUnitId,
             null,
             $"ss-{request.ChannelCode}-{request.PickupCallCode ?? Guid.NewGuid().ToString("N")}",
-            clock.UtcNow);
+            clock.UtcNow,
+            request.PaymentMethodLabel);
         if (orderRes.IsFailure)
             return Result.Failure<SelfServiceDispatchedOrder>(orderRes.Error);
 
         var order = orderRes.Value;
+        if (request.ConfirmPaymentImmediately)
+        {
+            order.ConfirmPayment(Guid.Empty, $"Pagamento confirmado no {request.ChannelCode} ({request.PaymentMethodLabel ?? "Online"})", clock.UtcNow);
+        }
         await orderRepo.AddAsync(order, cancellationToken);
         await orderRepo.SaveChangesAsync(cancellationToken);
 

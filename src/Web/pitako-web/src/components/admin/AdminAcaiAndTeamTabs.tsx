@@ -1,8 +1,14 @@
 "use client";
 
-import { ArrowDown, ArrowUp, Edit3, FolderPlus, Pause, Play, Plus, Trash2, Users } from "lucide-react";
+import { ArrowDown, ArrowUp, Check, Edit3, FolderPlus, Pause, Play, Plus, ShieldCheck, Trash2, Users } from "lucide-react";
 import { useState } from "react";
 import { apiFetch } from "@/lib/api";
+import {
+  getStoreRoleDefaultModules,
+  ManagedUserDto,
+  STORE_PERMISSION_MODULES,
+  STORE_ROLES
+} from "@/lib/permissionsCatalog";
 
 export interface AdminAcaiConfigDto {
   cupSizes: Array<{
@@ -651,65 +657,248 @@ export function AdminTeamTab({
   onReload
 }: {
   token: string;
-  team: Array<{ id: string; fullName: string; normalizedEmail: string; role: string }>;
+  team: ManagedUserDto[];
   onNotify: (msg: string) => void;
   onReload: () => Promise<void>;
 }) {
   const [staffName, setStaffName] = useState("");
   const [staffEmail, setStaffEmail] = useState("");
   const [staffPassword, setStaffPassword] = useState("Operador@2026");
-  const [staffRole, setStaffRole] = useState("3");
+  const [staffRole, setStaffRole] = useState("1");
+  const [staffModules, setStaffModules] = useState<string[]>(getStoreRoleDefaultModules(1));
+  const [editingUser, setEditingUser] = useState<ManagedUserDto | null>(null);
+  const [editModules, setEditModules] = useState<string[]>([]);
+  const [editIsActive, setEditIsActive] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  function handleRoleChange(nextRoleStr: string) {
+    setStaffRole(nextRoleStr);
+    setStaffModules(getStoreRoleDefaultModules(Number(nextRoleStr)));
+  }
+
+  function toggleNewModule(code: string) {
+    setStaffModules((prev) => (prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]));
+  }
+
+  function toggleEditModule(code: string) {
+    setEditModules((prev) => (prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]));
+  }
 
   async function handleCreateStaff(e: React.FormEvent) {
     e.preventDefault();
+    if (staffModules.length === 0) {
+      onNotify("Selecione pelo menos um módulo de acesso para o usuário.");
+      return;
+    }
+    setBusy(true);
     const res = await apiFetch(
       "/api/v1/store/users",
-      { method: "POST", body: JSON.stringify({ fullName: staffName, email: staffEmail, password: staffPassword, role: Number(staffRole) }) },
+      {
+        method: "POST",
+        body: JSON.stringify({
+          fullName: staffName,
+          email: staffEmail,
+          password: staffPassword,
+          role: Number(staffRole),
+          allowedModules: staffModules
+        })
+      },
       token
     );
+    setBusy(false);
     if (res.ok) {
       setStaffName("");
       setStaffEmail("");
-      onNotify("Operador cadastrado com sucesso!");
+      onNotify("Usuário da loja cadastrado com permissões definidas!");
       await onReload();
     } else onNotify(res.errorMessage || "Erro ao criar usuário.");
   }
 
+  async function handleSaveUserPermissions(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingUser) return;
+    setBusy(true);
+    const res = await apiFetch(
+      `/api/v1/store/users/${editingUser.id}/permissions`,
+      {
+        method: "PUT",
+        body: JSON.stringify({
+          allowedModules: editModules,
+          isActive: editIsActive
+        })
+      },
+      token
+    );
+    setBusy(false);
+    if (res.ok) {
+      setEditingUser(null);
+      onNotify(`Permissões de ${editingUser.fullName} atualizadas!`);
+      await onReload();
+    } else {
+      onNotify(res.errorMessage || "Erro ao atualizar permissões.");
+    }
+  }
+
   return (
     <div className="grid gap-6 lg:grid-cols-3">
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2">
-        <h3 className="mb-3 flex items-center gap-2 text-base font-extrabold text-slate-900">
-          <Users className="h-4 w-4" /> Equipe da Loja ({team.length})
-        </h3>
-        <div className="space-y-2 text-xs">
+      <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
+            <Users className="h-4 w-4" /> Equipe & Permissões da Loja ({team.length})
+          </h3>
+          <span className="text-[11px] font-semibold text-slate-500">Escolha exatamente quais módulos cada usuário pode acessar</span>
+        </div>
+
+        <div className="space-y-2.5 text-xs">
           {team.map((u) => (
-            <div key={u.id} className="flex justify-between rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5">
-              <span>
-                <strong>{u.fullName}</strong> ({u.normalizedEmail})
-              </span>
-              <span className="rounded bg-slate-200 px-2 py-0.5 font-bold">{u.role}</span>
+            <div key={u.id} className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-sm font-bold text-slate-900">{u.fullName}</span>
+                  <p className="text-[11px] text-slate-600">{u.normalizedEmail}</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="rounded-full bg-slate-900 px-2.5 py-0.5 text-[10px] font-bold text-white">{u.role}</span>
+                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${u.isActive ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"}`}>
+                    {u.isActive ? "Ativo" : "Inativo"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingUser(u);
+                      setEditModules(u.allowedModules || []);
+                      setEditIsActive(u.isActive);
+                    }}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
+                  >
+                    Editar Permissões
+                  </button>
+                </div>
+              </div>
+              <div className="mt-2 flex flex-wrap gap-1">
+                {(u.allowedModules || []).slice(0, 8).map((mod) => {
+                  const meta = STORE_PERMISSION_MODULES.find((m) => m.code === mod);
+                  return (
+                    <span key={mod} className="rounded-md bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 ring-1 ring-slate-200">
+                      {meta?.label || mod}
+                    </span>
+                  );
+                })}
+                {(u.allowedModules?.length ?? 0) > 8 && (
+                  <span className="rounded-md bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                    +{(u.allowedModules?.length ?? 0) - 8} módulos
+                  </span>
+                )}
+              </div>
             </div>
           ))}
         </div>
+
+        {editingUser && (
+          <form onSubmit={handleSaveUserPermissions} className="space-y-3 rounded-2xl border border-slate-300 bg-slate-50 p-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
+                <ShieldCheck className="h-4 w-4 text-emerald-600" /> Editar Permissões · {editingUser.fullName}
+              </h4>
+              <button type="button" onClick={() => setEditingUser(null)} className="text-xs font-semibold text-slate-500 underline">
+                Cancelar
+              </button>
+            </div>
+            <label className="inline-flex items-center gap-2 font-bold text-slate-800">
+              <input type="checkbox" checked={editIsActive} onChange={(e) => setEditIsActive(e.target.checked)} />
+              Usuário ativo (pode fazer login)
+            </label>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setEditModules(STORE_PERMISSION_MODULES.map((m) => m.code))}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold"
+              >
+                Marcar Todos
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditModules([])}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold"
+              >
+                Limpar Tudo
+              </button>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {STORE_PERMISSION_MODULES.map((m) => (
+                <label key={m.code} className="flex items-start gap-2 rounded-xl border border-slate-200 bg-white p-2.5">
+                  <input
+                    type="checkbox"
+                    checked={editModules.includes(m.code)}
+                    onChange={() => toggleEditModule(m.code)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    <strong className="block text-slate-900">{m.label}</strong>
+                    <span className="text-[10px] text-slate-500">{m.description}</span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            <button
+              type="submit"
+              disabled={busy}
+              style={{ backgroundColor: "var(--store-primary)" }}
+              className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
+            >
+              <Check className="h-3.5 w-3.5" /> {busy ? "Salvando..." : "Salvar Permissões do Usuário"}
+            </button>
+          </form>
+        )}
       </section>
 
-      <form onSubmit={handleCreateStaff} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3 text-xs">
+      <form onSubmit={handleCreateStaff} className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 text-xs shadow-sm">
         <h4 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
-          <Plus className="h-4 w-4" /> Novo Operador
+          <Plus className="h-4 w-4" /> Novo Usuário da Loja (Admin ou Equipe)
         </h4>
         <input value={staffName} onChange={(e) => setStaffName(e.target.value)} required placeholder="Nome completo" className="w-full rounded-xl border px-3 py-2 text-sm" />
-        <input type="email" value={staffEmail} onChange={(e) => setStaffEmail(e.target.value)} required placeholder="E-mail" className="w-full rounded-xl border px-3 py-2" />
-        <input value={staffPassword} onChange={(e) => setStaffPassword(e.target.value)} required placeholder="Senha" className="w-full rounded-xl border px-3 py-2" />
-        <select value={staffRole} onChange={(e) => setStaffRole(e.target.value)} className="w-full rounded-xl border px-3 py-2">
-          <option value="2">Gerente</option>
-          <option value="3">Caixa (PDV)</option>
-          <option value="5">Garçom</option>
-          <option value="6">Cozinha</option>
-          <option value="7">Entregador</option>
-          <option value="9">Financeiro</option>
-        </select>
-        <button type="submit" style={{ backgroundColor: "var(--store-primary)" }} className="w-full rounded-xl py-2.5 text-sm font-bold text-white">
-          Cadastrar
+        <input type="email" value={staffEmail} onChange={(e) => setStaffEmail(e.target.value)} required placeholder="E-mail (será usado para login e recuperação)" className="w-full rounded-xl border px-3 py-2" />
+        <input value={staffPassword} onChange={(e) => setStaffPassword(e.target.value)} required placeholder="Senha forte" className="w-full rounded-xl border px-3 py-2" />
+        <div>
+          <label className="mb-1 block font-bold text-slate-700">Perfil / Cargo Base</label>
+          <select value={staffRole} onChange={(e) => handleRoleChange(e.target.value)} className="w-full rounded-xl border px-3 py-2">
+            {STORE_ROLES.map((r) => (
+              <option key={r.code} value={String(r.code)}>
+                {r.label}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
+          <div className="flex items-center justify-between">
+            <span className="font-bold text-slate-800">Permissões de Acesso ({staffModules.length})</span>
+            <button
+              type="button"
+              onClick={() => setStaffModules(STORE_PERMISSION_MODULES.map((m) => m.code))}
+              className="text-[10px] font-bold text-slate-700 underline"
+            >
+              Todos
+            </button>
+          </div>
+          <div className="max-h-52 space-y-1.5 overflow-y-auto pr-1">
+            {STORE_PERMISSION_MODULES.map((m) => (
+              <label key={m.code} className="flex items-start gap-2 rounded-lg bg-white px-2.5 py-1.5 ring-1 ring-slate-200">
+                <input
+                  type="checkbox"
+                  checked={staffModules.includes(m.code)}
+                  onChange={() => toggleNewModule(m.code)}
+                  className="mt-0.5"
+                />
+                <span>
+                  <strong className="block text-[11px] text-slate-900">{m.label}</strong>
+                  <span className="block text-[10px] text-slate-500">{m.description}</span>
+                </span>
+              </label>
+            ))}
+          </div>
+        </div>
+        <button type="submit" disabled={busy} style={{ backgroundColor: "var(--store-primary)" }} className="w-full rounded-xl py-2.5 text-sm font-bold text-white disabled:opacity-50">
+          {busy ? "Cadastrando..." : "Cadastrar Usuário"}
         </button>
       </form>
     </div>

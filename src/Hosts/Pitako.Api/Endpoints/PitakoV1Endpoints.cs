@@ -176,16 +176,41 @@ public static class PitakoV1Endpoints
             if (err is not null)
                 return err;
 
+            var candidateModules = user!.Scope == UserScope.Saas
+                ? SystemModules.SaasSelectableModules
+                : SystemModules.EstablishmentModules;
+
+            var effectiveModules = candidateModules
+                .Where(m => user.HasPermission(m, PermissionAction.View))
+                .ToArray();
+
             return Results.Ok(new
             {
-                user!.Id,
+                user.Id,
                 user.FullName,
                 user.NormalizedEmail,
                 scope = user.Scope.ToString(),
                 user.TenantId,
                 user.SaasRole,
-                user.EstablishmentRole
+                user.EstablishmentRole,
+                hasCustomPermissions = user.ModulePermissions.Any(),
+                effectiveModules
             });
+        });
+
+        auth.MapGet("/public/plans", async (ICommercialPlanRepository planRepo, CancellationToken ct) =>
+        {
+            var plans = await planRepo.ListAllAsync(onlyActive: true, ct);
+            return Results.Ok(plans.Select(p => new
+            {
+                p.Id,
+                p.Code,
+                p.Name,
+                price = p.Price.Amount,
+                unlimitedEstablishments = p.EstablishmentsLimit.IsUnlimited,
+                maxEstablishments = p.EstablishmentsLimit.MaxAllowed,
+                modules = p.Modules.Select(m => m.ModuleCode).ToArray()
+            }));
         });
 
         auth.MapPost("/password-recovery", async (
@@ -211,7 +236,8 @@ public static class PitakoV1Endpoints
                 var tenant = await tenantRepo.FindBySlugAsync(req.StoreSlug.Trim().ToLowerInvariant(), ct);
                 if (tenant is not null)
                 {
-                    var estRes = await recoverySvc.RequestEstablishmentPasswordResetAsync(tenant.Id, cleanEmail, resetBase, ip, ct);
+                    var storeResetBase = $"{resetBase}?loja={Uri.EscapeDataString(tenant.Slug)}";
+                    var estRes = await recoverySvc.RequestEstablishmentPasswordResetAsync(tenant.Id, cleanEmail, storeResetBase, ip, ct);
                     if (!string.IsNullOrWhiteSpace(estRes.GeneratedSecureLink))
                     {
                         devLinkPreview = estRes.GeneratedSecureLink;
@@ -957,6 +983,67 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
+            return await CreateEstablishmentUserFromMasterAsync(tenantId, req, guard, userAuth, tenantRepo, customerRepo, emailSvc, setter, http, ct);
+        });
+
+        master.MapGet("/establishments/{tenantId:guid}/users", async (
+            Guid tenantId,
+            ApiSecurityGuard guard,
+            IUserRepository userRepo,
+            ITenantContextSetter setter,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            if (err is not null)
+                return err;
+
+            if (!user!.HasPermission(SystemModules.MasterPanel, PermissionAction.View) &&
+                !user.HasPermission(SystemModules.Security, PermissionAction.View))
+            {
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Security.ViewForbidden", "Permissão insuficiente para consultar usuários da loja."));
+            }
+
+            setter.Clear();
+            setter.SetTenant(tenantId, TenantResolutionSource.BackgroundJob);
+            try
+            {
+                var list = await userRepo.ListByTenantAsync(tenantId, ct);
+                return Results.Ok(list.Select(SerializeUserDto));
+            }
+            finally
+            {
+                setter.Clear();
+                setter.SetMasterScope();
+            }
+        });
+
+        master.MapPost("/establishments/{tenantId:guid}/users", async (
+            Guid tenantId,
+            CreateStoreUserReq req,
+            ApiSecurityGuard guard,
+            UserAuthorizationService userAuth,
+            ITenantRepository tenantRepo,
+            IMasterCustomerRepository customerRepo,
+            PitakoEmailService emailSvc,
+            ITenantContextSetter setter,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            return await CreateEstablishmentUserFromMasterAsync(tenantId, req, guard, userAuth, tenantRepo, customerRepo, emailSvc, setter, http, ct);
+        });
+
+        master.MapPut("/establishments/{tenantId:guid}/users/{userId:guid}/permissions", async (
+            Guid tenantId,
+            Guid userId,
+            UpdateUserPermissionsReq req,
+            ApiSecurityGuard guard,
+            UserAuthorizationService userAuth,
+            IUserRepository userRepo,
+            ITenantContextSetter setter,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
             if (err is not null)
                 return err;
@@ -965,61 +1052,24 @@ public static class PitakoV1Endpoints
             setter.SetTenant(tenantId, TenantResolutionSource.BackgroundJob);
             try
             {
-                var res = await userAuth.CreateEstablishmentUserAsync(
-                    user!,
-                    tenantId,
-                    req.FullName,
-                    req.Email,
-                    req.Password,
-                    EstablishmentRole.Administrator,
-                    http.Connection.RemoteIpAddress?.ToString(),
-                    ct);
+                var target = await userRepo.FindByIdAsync(userId, ct);
+                if (target is null || target.Scope != UserScope.Establishment || target.TenantId != tenantId)
+                    return ApiSecurityGuard.ProblemFromError(Error.NotFound("User.NotFound", "Usuário da loja não encontrado."));
 
-                if (res.IsSuccess)
+                var grants = BuildEstablishmentPermissionGrants(req.AllowedModules);
+                var permRes = await userAuth.UpdateEstablishmentUserPermissionsAsync(user!, userId, grants, http.Connection.RemoteIpAddress?.ToString(), ct);
+                if (permRes.IsFailure)
+                    return ApiSecurityGuard.ProblemFromError(permRes.Error);
+
+                if (req.IsActive.HasValue)
                 {
-                    var tenant = await tenantRepo.FindByIdAsync(tenantId, ct);
-                    var smtpCfg = await emailSvc.GetSettingsAsync(ct);
-                    var webBase = emailSvc.ResolveWebBaseUrl(smtpCfg, http.Request);
-                    var slug = tenant?.Slug ?? "";
-                    var storeName = tenant?.TradeName ?? "Sua Loja";
-                    var adminUrl = $"{webBase}/login?loja={slug}";
-                    var menuUrl = $"{webBase}/loja/{slug}";
-                    var portalUrl = $"{webBase}/portal/{slug}";
-                    var msgBody =
-                        $"Olá {req.FullName}!\n\n" +
-                        $"Seja bem-vindo(a)! Seu painel administrativo e cardápio digital da loja {storeName} já estão prontos.\n\n" +
-                        $"Link de Acesso ao Painel Adm: {adminUrl}\n" +
-                        $"Portal da Loja: {portalUrl}\n" +
-                        $"Cardápio Digital dos Clientes: {menuUrl}\n\n" +
-                        $"Dados para entrar:\n" +
-                        $"- Slug da Loja: {slug}\n" +
-                        $"- E-mail: {req.Email}\n" +
-                        $"- Senha inicial: {req.Password}\n\n" +
-                        $"Caso esqueça sua senha, clique em \"Esqueci minha senha\" na tela de login informando o e-mail {req.Email}.";
-
-                    await emailSvc.SendAsync(
-                        req.Email,
-                        $"Acesso liberado ao Painel Adm — {storeName}",
-                        msgBody,
-                        kind: "StoreOnboarding",
-                        ct: ct);
-
-                    if (tenant?.CustomerAccountId.HasValue == true)
-                    {
-                        var cust = await customerRepo.FindByIdAsync(tenant.CustomerAccountId.Value, ct);
-                        if (cust is not null && !string.Equals(cust.BillingEmail, req.Email, StringComparison.OrdinalIgnoreCase))
-                        {
-                            await emailSvc.SendAsync(
-                                cust.BillingEmail,
-                                $"Acesso liberado ao Painel Adm — {storeName}",
-                                msgBody,
-                                kind: "StoreOnboardingCopy",
-                                ct: ct);
-                        }
-                    }
+                    var activeRes = await userAuth.SetEstablishmentUserActiveStateAsync(user!, userId, req.IsActive.Value, http.Connection.RemoteIpAddress?.ToString(), ct);
+                    if (activeRes.IsFailure)
+                        return ApiSecurityGuard.ProblemFromError(activeRes.Error);
                 }
 
-                return ToHttp(res, StatusCodes.Status201Created);
+                var updated = await userRepo.FindByIdAsync(userId, ct);
+                return Results.Ok(SerializeUserDto(updated!));
             }
             finally
             {
@@ -1027,6 +1077,180 @@ public static class PitakoV1Endpoints
                 setter.SetMasterScope();
             }
         });
+
+        master.MapGet("/saas-users", async (
+            ApiSecurityGuard guard,
+            IUserRepository userRepo,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            if (err is not null)
+                return err;
+
+            if (!user!.HasPermission(SystemModules.MasterPanel, PermissionAction.View) &&
+                !user.HasPermission(SystemModules.Security, PermissionAction.View))
+            {
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Security.MasterViewForbidden", "Permissão insuficiente para listar usuários SaaS."));
+            }
+
+            var list = await userRepo.ListSaasUsersAsync(ct);
+            return Results.Ok(list.Select(SerializeUserDto));
+        });
+
+        master.MapPost("/saas-users", async (
+            CreateSaasUserReq req,
+            ApiSecurityGuard guard,
+            UserAuthorizationService userAuth,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            if (err is not null)
+                return err;
+
+            var customGrants = req.AllowedModules is not null
+                ? BuildSaasPermissionGrants(req.AllowedModules, req.Role == SaasRole.MasterAdministrator)
+                : null;
+
+            var res = await userAuth.CreateSaasUserAsync(
+                user,
+                req.FullName,
+                req.Email,
+                req.Password,
+                req.Role,
+                http.Connection.RemoteIpAddress?.ToString(),
+                ct,
+                customGrants);
+
+            if (res.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            return Results.Created($"/api/v1/master/saas-users/{res.Value.Id}", SerializeUserDto(res.Value));
+        });
+
+        master.MapPut("/saas-users/{userId:guid}/permissions", async (
+            Guid userId,
+            UpdateUserPermissionsReq req,
+            ApiSecurityGuard guard,
+            UserAuthorizationService userAuth,
+            IUserRepository userRepo,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            if (err is not null)
+                return err;
+
+            var target = await userRepo.FindByIdAsync(userId, ct);
+            if (target is null || target.Scope != UserScope.Saas)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("User.NotFound", "Usuário SaaS não encontrado."));
+
+            var grants = BuildSaasPermissionGrants(req.AllowedModules, target.SaasRole == SaasRole.MasterAdministrator);
+            var res = await userAuth.UpdateSaasUserPermissionsAsync(
+                user!,
+                userId,
+                grants,
+                req.IsActive,
+                http.Connection.RemoteIpAddress?.ToString(),
+                ct);
+
+            if (res.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            var updated = await userRepo.FindByIdAsync(userId, ct);
+            return Results.Ok(SerializeUserDto(updated!));
+        });
+    }
+
+    private static async Task<IResult> CreateEstablishmentUserFromMasterAsync(
+        Guid tenantId,
+        CreateStoreUserReq req,
+        ApiSecurityGuard guard,
+        UserAuthorizationService userAuth,
+        ITenantRepository tenantRepo,
+        IMasterCustomerRepository customerRepo,
+        PitakoEmailService emailSvc,
+        ITenantContextSetter setter,
+        HttpContext http,
+        CancellationToken ct)
+    {
+        var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+        if (err is not null)
+            return err;
+
+        setter.Clear();
+        setter.SetTenant(tenantId, TenantResolutionSource.BackgroundJob);
+        try
+        {
+            var customGrants = req.AllowedModules is not null
+                ? BuildEstablishmentPermissionGrants(req.AllowedModules)
+                : null;
+
+            var res = await userAuth.CreateEstablishmentUserAsync(
+                user!,
+                tenantId,
+                req.FullName,
+                req.Email,
+                req.Password,
+                req.Role,
+                http.Connection.RemoteIpAddress?.ToString(),
+                ct,
+                customGrants);
+
+            if (res.IsSuccess)
+            {
+                var tenant = await tenantRepo.FindByIdAsync(tenantId, ct);
+                var smtpCfg = await emailSvc.GetSettingsAsync(ct);
+                var webBase = emailSvc.ResolveWebBaseUrl(smtpCfg, http.Request);
+                var slug = tenant?.Slug ?? "";
+                var storeName = tenant?.TradeName ?? "Sua Loja";
+                var adminUrl = $"{webBase}/login?loja={slug}";
+                var menuUrl = $"{webBase}/loja/{slug}";
+                var portalUrl = $"{webBase}/portal/{slug}";
+                var msgBody =
+                    $"Olá {req.FullName}!\n\n" +
+                    $"Seja bem-vindo(a)! Seu acesso ({req.Role}) ao painel e cardápio digital da loja {storeName} já está pronto.\n\n" +
+                    $"Link de Acesso ao Painel Adm: {adminUrl}\n" +
+                    $"Portal da Loja: {portalUrl}\n" +
+                    $"Cardápio Digital dos Clientes: {menuUrl}\n\n" +
+                    $"Dados para entrar:\n" +
+                    $"- Slug da Loja: {slug}\n" +
+                    $"- E-mail: {req.Email}\n" +
+                    $"- Senha inicial: {req.Password}\n\n" +
+                    $"Caso esqueça sua senha, clique em \"Esqueci minha senha\" no Portal da Loja ({portalUrl}) informando o e-mail {req.Email}.";
+
+                await emailSvc.SendAsync(
+                    req.Email,
+                    $"Acesso liberado ao Painel Adm — {storeName}",
+                    msgBody,
+                    kind: "StoreOnboarding",
+                    ct: ct);
+
+                if (tenant?.CustomerAccountId.HasValue == true)
+                {
+                    var cust = await customerRepo.FindByIdAsync(tenant.CustomerAccountId.Value, ct);
+                    if (cust is not null && !string.Equals(cust.BillingEmail, req.Email, StringComparison.OrdinalIgnoreCase))
+                    {
+                        await emailSvc.SendAsync(
+                            cust.BillingEmail,
+                            $"Acesso liberado ao Painel Adm — {storeName}",
+                            msgBody,
+                            kind: "StoreOnboardingCopy",
+                            ct: ct);
+                    }
+                }
+
+                return Results.Created($"/api/v1/master/establishments/{tenantId}/users/{res.Value.Id}", SerializeUserDto(res.Value));
+            }
+
+            return ApiSecurityGuard.ProblemFromError(res.Error);
+        }
+        finally
+        {
+            setter.Clear();
+            setter.SetMasterScope();
+        }
     }
 
     private static void MapStoreAndPublicEndpoints(RouteGroupBuilder v1)
@@ -1073,7 +1297,7 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Tenants, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, requiredModuleCode: null, ct: ct);
             if (err is not null)
                 return err;
 
@@ -1138,14 +1362,7 @@ public static class PitakoV1Endpoints
                 return err;
 
             var list = await userRepo.ListByTenantAsync(user!.TenantId!.Value, ct);
-            return Results.Ok(list.Select(u => new
-            {
-                u.Id,
-                u.FullName,
-                u.NormalizedEmail,
-                role = u.EstablishmentRole?.ToString() ?? "Unknown",
-                u.IsActive
-            }));
+            return Results.Ok(list.Select(SerializeUserDto));
         });
 
         store.MapPost("/users", async (
@@ -1159,6 +1376,10 @@ public static class PitakoV1Endpoints
             if (err is not null)
                 return err;
 
+            var customGrants = req.AllowedModules is not null
+                ? BuildEstablishmentPermissionGrants(req.AllowedModules)
+                : null;
+
             var res = await userAuth.CreateEstablishmentUserAsync(
                 user!,
                 user!.TenantId!.Value,
@@ -1167,8 +1388,52 @@ public static class PitakoV1Endpoints
                 req.Password,
                 req.Role,
                 http.Connection.RemoteIpAddress?.ToString(),
+                ct,
+                customGrants);
+
+            if (res.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            return Results.Created($"/api/v1/store/users/{res.Value.Id}", SerializeUserDto(res.Value));
+        });
+
+        store.MapPut("/users/{userId:guid}/permissions", async (
+            Guid userId,
+            UpdateUserPermissionsReq req,
+            ApiSecurityGuard guard,
+            UserAuthorizationService userAuth,
+            IUserRepository userRepo,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Security, ct);
+            if (err is not null)
+                return err;
+
+            var grants = BuildEstablishmentPermissionGrants(req.AllowedModules);
+            var permRes = await userAuth.UpdateEstablishmentUserPermissionsAsync(
+                user!,
+                userId,
+                grants,
+                http.Connection.RemoteIpAddress?.ToString(),
                 ct);
-            return ToHttp(res, StatusCodes.Status201Created);
+            if (permRes.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(permRes.Error);
+
+            if (req.IsActive.HasValue)
+            {
+                var activeRes = await userAuth.SetEstablishmentUserActiveStateAsync(
+                    user!,
+                    userId,
+                    req.IsActive.Value,
+                    http.Connection.RemoteIpAddress?.ToString(),
+                    ct);
+                if (activeRes.IsFailure)
+                    return ApiSecurityGuard.ProblemFromError(activeRes.Error);
+            }
+
+            var updated = await userRepo.FindByIdAsync(userId, ct);
+            return Results.Ok(SerializeUserDto(updated!));
         });
 
         var pub = v1.MapGroup("/public/store/{slug}");
@@ -1586,6 +1851,7 @@ public static class PitakoV1Endpoints
             if (stockPreCheck.IsFailure)
                 return ApiSecurityGuard.ProblemFromError(stockPreCheck.Error);
 
+            var effectivePaymentMethod = BuildFormattedPaymentMethod(req);
             var checkoutRes = await orderSvc.CheckoutCartAsync(
                 transientActorRes.Value,
                 new CheckoutCartRequest(
@@ -1602,7 +1868,7 @@ public static class PitakoV1Endpoints
                     ZipCode: req.ZipCode,
                     PrecomputedDistanceKm: req.PrecomputedDistanceKm,
                     IdempotencyKey: req.IdempotencyKey,
-                    PaymentMethod: req.PaymentMethod,
+                    PaymentMethod: effectivePaymentMethod,
                     LgpdConsentAccepted: req.LgpdConsentAccepted,
                     AllowFallbackZeroFreightIfNoPolicy: true),
                 ct);
@@ -1616,6 +1882,15 @@ public static class PitakoV1Endpoints
                 await cartSvc.ClearCartAsync(sessionKey, ct);
 
             var order = checkoutRes.Value;
+            if (!string.IsNullOrWhiteSpace(req.CardLast4) && IsOnlineCardMethod(req.PaymentMethod))
+            {
+                await orderSvc.ConfirmPaymentAsync(
+                    transientActorRes.Value,
+                    order.Id,
+                    $"Pagamento online aprovado ({effectivePaymentMethod})",
+                    ct);
+            }
+
             return Results.Created($"/api/v1/orders/{order.Id}", new
             {
                 order.Id,
@@ -1625,6 +1900,7 @@ public static class PitakoV1Endpoints
                 netDeliveryFee = order.NetDeliveryFee.Amount,
                 totalAmount = order.TotalAmount.Amount,
                 paymentMethod = order.PaymentMethod,
+                isPaymentConfirmed = order.IsPaymentConfirmed,
                 fulfillmentMode = order.FulfillmentMode.ToString(),
                 status = order.Status.ToString(),
                 order.PlacedAtUtc
@@ -2238,6 +2514,101 @@ public static class PitakoV1Endpoints
         result.IsFailure
             ? ApiSecurityGuard.ProblemFromError(result.Error)
             : Results.Ok(new { success = true });
+
+    private static bool IsOnlineCardMethod(string? method) =>
+        !string.IsNullOrWhiteSpace(method) &&
+        (method.Contains("Crédito Online", StringComparison.OrdinalIgnoreCase) ||
+         method.Contains("Débito Online", StringComparison.OrdinalIgnoreCase));
+
+    private static string BuildFormattedPaymentMethod(PublicCheckoutReq req)
+    {
+        var baseMethod = string.IsNullOrWhiteSpace(req.PaymentMethod) ? "PIX" : req.PaymentMethod.Trim();
+
+        if (baseMethod.Contains("Dinheiro", StringComparison.OrdinalIgnoreCase) && req.ChangeForAmount is > 0m)
+        {
+            return $"{baseMethod} (Troco p/ R$ {req.ChangeForAmount.Value:0.00})";
+        }
+
+        if (IsOnlineCardMethod(baseMethod))
+        {
+            var digits = new string((req.CardLast4 ?? "").Where(char.IsDigit).ToArray());
+            var last4 = digits.Length >= 4 ? digits[^4..] : (digits.Length > 0 ? digits : "0000");
+            var brand = string.IsNullOrWhiteSpace(req.CardBrand) ? "Cartão" : req.CardBrand.Trim();
+            var isCredit = baseMethod.Contains("Crédito", StringComparison.OrdinalIgnoreCase);
+            var installments = isCredit ? Math.Clamp(req.Installments ?? 1, 1, 12) : 1;
+            return $"{baseMethod} ({brand} ****{last4}{(installments > 1 ? $" · {installments}x" : "")})";
+        }
+
+        return baseMethod;
+    }
+
+    private static object SerializeUserDto(User u)
+    {
+        var candidateModules = u.Scope == UserScope.Saas
+            ? SystemModules.SaasSelectableModules
+            : SystemModules.EstablishmentModules;
+
+        var allowedModules = candidateModules
+            .Where(m => u.HasPermission(m, PermissionAction.View))
+            .ToArray();
+
+        return new
+        {
+            u.Id,
+            u.FullName,
+            u.NormalizedEmail,
+            email = u.Email,
+            scope = u.Scope.ToString(),
+            role = u.Scope == UserScope.Saas
+                ? (u.SaasRole?.ToString() ?? "Unknown")
+                : (u.EstablishmentRole?.ToString() ?? "Unknown"),
+            roleCode = u.Scope == UserScope.Saas
+                ? (int?)u.SaasRole
+                : (int?)u.EstablishmentRole,
+            u.IsActive,
+            hasCustomPermissions = u.ModulePermissions.Any(),
+            allowedModules,
+            u.CreatedAtUtc
+        };
+    }
+
+    private static List<ModulePermissionGrant> BuildSaasPermissionGrants(IReadOnlyList<string>? allowedModules, bool includeMasterAdmin = false)
+    {
+        var selected = (allowedModules ?? [])
+            .Select(SystemModules.Normalize)
+            .Where(m => !string.IsNullOrWhiteSpace(m))
+            .ToHashSet(StringComparer.Ordinal);
+
+        return SystemModules.SaasSelectableModules
+            .Select(mod =>
+            {
+                if (selected.Contains(mod))
+                {
+                    var actions = mod == SystemModules.MasterPanel && !includeMasterAdmin
+                        ? (PermissionAction.View | PermissionAction.Create | PermissionAction.Edit | PermissionAction.Approve | PermissionAction.Export)
+                        : PermissionAction.All;
+                    return new ModulePermissionGrant(mod, actions);
+                }
+
+                if (mod == SystemModules.MasterPanel && selected.Count > 0)
+                    return new ModulePermissionGrant(mod, PermissionAction.View | PermissionAction.Create | PermissionAction.Edit | PermissionAction.Approve);
+
+                return new ModulePermissionGrant(mod, PermissionAction.None);
+            })
+            .ToList();
+    }
+
+    private static List<ModulePermissionGrant> BuildEstablishmentPermissionGrants(IReadOnlyList<string>? allowedModules)
+    {
+        var selected = (allowedModules ?? [])
+            .Select(SystemModules.Normalize)
+            .Where(m => !string.IsNullOrWhiteSpace(m) && !SystemModules.IsSaasOnlyModule(m))
+            .ToHashSet(StringComparer.Ordinal);
+
+        return SystemModules.EstablishmentModules
+            .Select(mod => new ModulePermissionGrant(mod, selected.Contains(mod) ? PermissionAction.All : PermissionAction.None))
+            .ToList();
+    }
 }
 
 public sealed record SaasLoginReq(string Email, string Password);
@@ -2421,9 +2792,11 @@ internal static class MasterSegmentCatalogStore
         }
     }
 }
-public sealed record CreateStoreUserReq(string FullName, string Email, string Password, EstablishmentRole Role);
+public sealed record CreateStoreUserReq(string FullName, string Email, string Password, EstablishmentRole Role = EstablishmentRole.Administrator, IReadOnlyList<string>? AllowedModules = null);
+public sealed record CreateSaasUserReq(string FullName, string Email, string Password, SaasRole Role = SaasRole.Support, IReadOnlyList<string>? AllowedModules = null);
+public sealed record UpdateUserPermissionsReq(IReadOnlyList<string> AllowedModules, bool? IsActive = null);
 public sealed record PublicCheckoutItemReq(Guid ProductId, int Quantity = 1, string? Notes = null, Guid? VariationId = null, IReadOnlyList<CatalogModifierSelection>? Modifiers = null);
-public sealed record PublicCheckoutReq(string CustomerName, string? CustomerPhone, FulfillmentMode FulfillmentMode, string? DeliveryAddress = null, string? CartSessionKey = null, string? IdempotencyKey = null, IReadOnlyList<PublicCheckoutItemReq>? Items = null, IReadOnlyList<AcaiCupBuildRequest>? AcaiCups = null, string? Neighborhood = null, string? ZipCode = null, double? DestinationLatitude = null, double? DestinationLongitude = null, decimal? PrecomputedDistanceKm = null, string? PaymentMethod = null, bool LgpdConsentAccepted = true, bool ClearCartAfterCheckout = true, string? CouponCode = null);
+public sealed record PublicCheckoutReq(string CustomerName, string? CustomerPhone, FulfillmentMode FulfillmentMode, string? DeliveryAddress = null, string? CartSessionKey = null, string? IdempotencyKey = null, IReadOnlyList<PublicCheckoutItemReq>? Items = null, IReadOnlyList<AcaiCupBuildRequest>? AcaiCups = null, string? Neighborhood = null, string? ZipCode = null, double? DestinationLatitude = null, double? DestinationLongitude = null, decimal? PrecomputedDistanceKm = null, string? PaymentMethod = null, bool LgpdConsentAccepted = true, bool ClearCartAfterCheckout = true, string? CouponCode = null, int? Installments = null, decimal? ChangeForAmount = null, string? CardLast4 = null, string? CardBrand = null);
 public sealed record CreateCategoryReq(string Name, string? Description = null, string? ImageUrl = null, int DisplayOrder = 0, string? SegmentTemplateCode = null, string? RuleNotes = null, CategoryTemplateKind TemplateKind = CategoryTemplateKind.Standard, string? AvailabilityScheduleJson = null);
 public sealed record CreateProductReq(Guid CategoryId, string Name, decimal BasePrice, string? Description = null, string? Sku = null, ProductSaleMode SaleMode = ProductSaleMode.Unit, bool IsFeatured = false, int DisplayOrder = 0, bool IsNew = false, bool IsRecommended = false, ProductPricingStrategy PricingStrategy = ProductPricingStrategy.FixedPlusAddons, string? TagsCsv = null, int? PreparationMinutes = null, string? CustomTemplateKey = null, bool AllowsNotes = true, decimal? PromotionalPrice = null, bool TrackInventory = false, int StockQuantity = 0, bool AutoPauseOnZeroStock = false, int? ServesPeopleCount = null, string? DietaryTagsCsv = null, string? AvailabilityScheduleJson = null);
 public sealed record CreateAcaiCupReq(string Name, int VolumeMl, decimal BasePrice, int FreeToppingsLimit, int MinFreeToppings = 0, string? Description = null, decimal CostPrice = 0m, bool AllowFreeToppings = true, bool AllowPaidAddons = true, int? MaxPaidAddonsPerCup = null, AcaiFreeCountingMode CountingMode = AcaiFreeCountingMode.ByPortion, int DisplayOrder = 0);

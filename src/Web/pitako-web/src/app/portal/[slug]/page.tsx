@@ -41,6 +41,10 @@ export default function StorePortalLoginPage({ params }: { params: { slug: strin
   const [password, setPassword] = useState("");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [forgotEmail, setForgotEmail] = useState("");
+  const [forgotLoading, setForgotLoading] = useState(false);
+  const [forgotResult, setForgotResult] = useState<{ text: string; link?: string | null } | null>(null);
 
   useEffect(() => {
     apiFetch<PublicStoreInfo>(`/api/v1/public/store/${encodeURIComponent(slug)}`).then((res) => {
@@ -99,6 +103,30 @@ export default function StorePortalLoginPage({ params }: { params: { slug: strin
       router.push("/admin");
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handleForgotSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!forgotEmail.trim()) return;
+    setForgotLoading(true);
+    setForgotResult(null);
+    const res = await apiFetch<{ accepted: boolean; message: string; resetLinkOutbox?: string | null }>(
+      "/api/v1/auth/password-recovery",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          email: forgotEmail.trim(),
+          storeSlug: slug,
+          webBaseUrl: typeof window !== "undefined" ? window.location.origin : "http://localhost:3000"
+        })
+      }
+    );
+    setForgotLoading(false);
+    if (res.ok && res.data) {
+      setForgotResult({ text: res.data.message, link: res.data.resetLinkOutbox });
+    } else {
+      setForgotResult({ text: res.errorMessage || "Não foi possível enviar a recuperação de senha por e-mail." });
     }
   }
 
@@ -177,6 +205,59 @@ export default function StorePortalLoginPage({ params }: { params: { slug: strin
               className="w-full rounded-lg py-2.5 text-sm font-semibold text-white transition hover:opacity-95 disabled:opacity-50"
             >
               {loading ? "Entrando..." : "Entrar no Painel da Loja"}
+            </button>
+
+            <div className="pt-1 text-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setForgotOpen((prev) => !prev);
+                  setForgotEmail(email);
+                  setForgotResult(null);
+                }}
+                className="text-xs font-semibold text-slate-600 underline hover:text-slate-900"
+              >
+                Esqueci minha senha
+              </button>
+            </div>
+          </form>
+        )}
+
+        {forgotOpen && !storeNotFound && (
+          <form onSubmit={handleForgotSubmit} className="mt-4 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
+            <p className="text-xs font-bold text-slate-900">Recuperar senha por e-mail</p>
+            <p className="text-[11px] text-slate-600">
+              Informe o e-mail do seu usuário na loja <strong>{theme.tradeName}</strong> para receber o link de redefinição de senha.
+            </p>
+            <input
+              type="email"
+              autoComplete="email"
+              required
+              value={forgotEmail}
+              onChange={(e) => setForgotEmail(e.target.value)}
+              placeholder="seu-email@sua-loja.com.br"
+              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
+            />
+            {forgotResult && (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-[11px] text-emerald-900">
+                <p>{forgotResult.text}</p>
+                {forgotResult.link && (
+                  <Link
+                    href={forgotResult.link.replace(/^https?:\/\/[^/]+/, "")}
+                    className="mt-1.5 inline-block font-bold text-slate-900 underline"
+                  >
+                    Abrir tela de redefinição de senha →
+                  </Link>
+                )}
+              </div>
+            )}
+            <button
+              type="submit"
+              disabled={forgotLoading}
+              style={{ backgroundColor: theme.primaryColorHex }}
+              className="w-full rounded-lg py-2 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-50"
+            >
+              {forgotLoading ? "Enviando..." : "Enviar link para meu e-mail"}
             </button>
           </form>
         )}
