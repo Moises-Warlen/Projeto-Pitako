@@ -24,7 +24,13 @@ import { apiFetch } from "@/lib/api";
 export interface PedidoOrderItem {
   id: string;
   orderNumber: string;
+  isTestOrder?: boolean;
   channel: string;
+  sourceKey?: string;
+  sourceCategory?: string;
+  sourceLabel?: string;
+  sourceProvider?: string | null;
+  sourceMerchantId?: string | null;
   fulfillmentMode: string;
   fulfillmentModeCode: number;
   status: string;

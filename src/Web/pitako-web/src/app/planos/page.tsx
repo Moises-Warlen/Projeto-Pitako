@@ -110,12 +110,31 @@ const PITAKO_SHOWCASE_MODULES = [
 
 const SHOWCASE_PLANS = [
   {
+    code: "free-teste-7d",
+    name: "Free Teste 7 Dias",
+    subtitle: "Teste completo com tudo liberado por 7 dias",
+    priceLabel: "Grátis",
+    periodLabel: "7 dias",
+    footnote: "Bloqueia automático ao fim dos 7 dias (renovável só pelo Admin Master)",
+    headerColor: "#0f766e",
+    featured: false,
+    ctaLabel: "Solicitar Teste 7 Dias",
+    highlights: [
+      "Todos os 17 módulos do PITAKO liberados",
+      "Cardápio Digital Whitelabel + Montadores",
+      "Pagamentos Online (PIX, Crédito até 12x, Débito)",
+      "WhatsApp Funcionário IA + Marketplaces",
+      "PDV, Balança por Quilo, Salão QR e Totem",
+      "Modo Pedido Teste exclusivo do Administrador"
+    ]
+  },
+  {
     code: "profissional",
     name: "Profissional",
     subtitle: "Para operação completa com delivery e frota própria",
     priceLabel: "R$ 152,30",
     periodLabel: "/mês*",
-    footnote: "*no plano mensalizado · 1 estabelecimento",
+    footnote: "*ou R$ 799,00 Semestral / R$ 1.490,00 Anual",
     headerColor: "#ed0015",
     featured: false,
     ctaLabel: "Contratar Profissional",

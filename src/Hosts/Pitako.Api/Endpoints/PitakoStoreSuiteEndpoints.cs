@@ -1340,9 +1340,18 @@ public static partial class PitakoStoreSuiteEndpoints
                 order.TotalAmount.Amount,
                 1);
 
+            var isTestOrder = order.OrderNumber.StartsWith("TESTE-", StringComparison.OrdinalIgnoreCase);
             var (renderedText, escPosBase64) = ThermalTicketRenderer.Render(idRes.Value, payload, cols);
             var divider = new string('-', cols);
-            var extraBlock = new StringBuilder(renderedText);
+            var extraBlock = new StringBuilder();
+            if (isTestOrder)
+            {
+                extraBlock.AppendLine(divider);
+                extraBlock.AppendLine("*** MODO TESTE — SEM VALOR FISCAL ***");
+                extraBlock.AppendLine("*** SEM COBRANCA / SEM BAIXA ESTOQUE ***");
+                extraBlock.AppendLine(divider);
+            }
+            extraBlock.Append(renderedText);
             extraBlock.AppendLine($"Pagamento: {order.PaymentMethod} ({(order.IsPaymentConfirmed ? "CONFIRMADO" : "COBRAR")})");
             if (!string.IsNullOrWhiteSpace(order.CustomerPhone))
                 extraBlock.AppendLine($"Fone: {order.CustomerPhone}");
@@ -1353,6 +1362,8 @@ public static partial class PitakoStoreSuiteEndpoints
             if (order.ItemsDiscount.Amount > 0m)
                 extraBlock.AppendLine($"Desconto: -R$ {order.ItemsDiscount.Amount:N2}");
             extraBlock.AppendLine(divider);
+            if (isTestOrder)
+                extraBlock.AppendLine("MARCA D'AGUA: PEDIDO DE TESTE (ADMIN)");
             extraBlock.AppendLine($"Impresso em: {clock.UtcNow.ToOffset(TimeSpan.FromHours(-3)):dd/MM/yyyy HH:mm:ss}");
 
             var finalTicketText = extraBlock.ToString();
@@ -1365,7 +1376,7 @@ public static partial class PitakoStoreSuiteEndpoints
                     .FirstOrDefault();
 
             var hardwareDispatched = false;
-            if (targetPrinter is not null)
+            if (!isTestOrder && targetPrinter is not null)
             {
                 var sendRes = await transport.SendEscPosAsync(targetPrinter, Encoding.UTF8.GetBytes(finalTicketText), 1, ct);
                 hardwareDispatched = sendRes.IsSuccess;

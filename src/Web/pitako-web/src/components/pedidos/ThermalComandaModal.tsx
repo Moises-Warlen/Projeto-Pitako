@@ -184,8 +184,15 @@ export function ThermalComandaModal({
             <div
               id="thermal-comanda-sheet"
               style={{ maxWidth: widthMm === 58 ? "260px" : "360px" }}
-              className="mx-auto rounded-lg border border-amber-200 bg-amber-50/70 p-4 font-mono text-[11px] leading-relaxed text-slate-900 shadow-inner"
+              className="relative mx-auto overflow-hidden rounded-lg border border-amber-200 bg-amber-50/70 p-4 font-mono text-[11px] leading-relaxed text-slate-900 shadow-inner"
             >
+              {ticket.orderNumber.toUpperCase().startsWith("TESTE-") && (
+                <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                  <span className="-rotate-24 select-none border-4 border-rose-600/35 px-4 py-1 text-2xl font-black tracking-widest text-rose-600/30">
+                    TESTE
+                  </span>
+                </div>
+              )}
               {resolveMediaUrl(ticket.storeLogoUrl) && (
                 <div className="mb-2 flex justify-center">
                   <img

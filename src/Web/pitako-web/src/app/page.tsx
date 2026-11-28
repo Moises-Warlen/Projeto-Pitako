@@ -14,13 +14,6 @@ import {
 
 const PANELS = [
   {
-    href: "/planos",
-    title: "Vitrine Comercial · Módulos & Planos",
-    desc: "Página comercial para apresentar todos os módulos e planos aos clientes (no visual do site PITAKO Delivery, com HTML pronto para Netlify).",
-    badge: "Comercial / Vendas",
-    icon: ShieldCheck
-  },
-  {
     href: "/master",
     title: "Painel Master SaaS",
     desc: "Planos comerciais (incluindo Plano Ilimitado), assinaturas, inadimplência e indicadores globais.",
@@ -88,8 +81,8 @@ const PANELS = [
 export default function HomePage() {
   return (
     <PitakoBrandShell
-      title="Portal Unificado · PITAKO SaaS"
-      subtitle="Monólito Modular multi-tenant em .NET 8 + PostgreSQL RLS + Next.js. Identidade visual PITAKO restrita à plataforma; estabelecimentos clientes operam 100% com marca própria."
+      title="PITAKO seu Portal unificado"
+      subtitle="Identidade visual PITAKO restrita à plataforma; estabelecimentos clientes operam 100% com marca própria."
     >
       <div className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
         {PANELS.map((panel) => {

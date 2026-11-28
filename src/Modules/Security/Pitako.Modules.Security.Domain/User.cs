@@ -344,6 +344,18 @@ public sealed class User : AggregateRoot<Guid>, IAuditableEntity
         UpdatedAtUtc = utcNow;
     }
 
+    public Result AdminSetPassword(string newPasswordHash, DateTimeOffset utcNow)
+    {
+        if (string.IsNullOrWhiteSpace(newPasswordHash))
+            return Result.Failure(Error.Validation("Password.Empty", "Nova senha é obrigatória."));
+
+        PasswordHash = newPasswordHash;
+        FailedLoginAttempts = 0;
+        LockoutEndUtc = null;
+        RevokeAllSessions(utcNow, "Senha redefinida pelo administrador");
+        return Result.Success();
+    }
+
     public void Deactivate(DateTimeOffset utcNow)
     {
         IsActive = false;

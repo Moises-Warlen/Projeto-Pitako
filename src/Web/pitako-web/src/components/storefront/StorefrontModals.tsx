@@ -248,6 +248,13 @@ export function OrderTrackingModal({
               </div>
             </div>
 
+            {/* Test Mode Watermark Banner */}
+            {initialOrder.orderNumber?.toUpperCase().startsWith("TESTE-") && (
+              <div className="rounded-2xl border-2 border-amber-400 bg-amber-50 p-3 text-center text-xs font-black uppercase tracking-wider text-amber-950">
+                MODO TESTE (ADMIN) · SEM VALOR FISCAL · SEM BAIXA DE ESTOQUE
+              </div>
+            )}
+
             {/* Online Card / Payment Status Card */}
             {!isPixOrder && initialOrder.paymentMethod && (
               <div

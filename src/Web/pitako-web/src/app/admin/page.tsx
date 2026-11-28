@@ -175,6 +175,8 @@ export default function AdminStorePage() {
   const [coupons, setCoupons] = useState<AdminCouponDto[]>([]);
   const [team, setTeam] = useState<ManagedUserDto[]>([]);
   const [userAllowedModules, setUserAllowedModules] = useState<string[] | null>(null);
+  const [isStoreAdmin, setIsStoreAdmin] = useState(false);
+  const [launchingTestMode, setLaunchingTestMode] = useState(false);
   const [segmentProfiles, setSegmentProfiles] = useState<AdminSegmentProfileDto[]>([]);
 
   const [storeProfile, setStoreProfile] = useState({
@@ -208,7 +210,7 @@ export default function AdminStorePage() {
     if (session.storeSlug) setSlug(session.storeSlug);
 
     const [meRes, brandRes, catRes, acaiRes, supRes, sheetSummaryRes, couponRes, userRes, comboRes, segRes] = await Promise.all([
-      apiFetch<{ effectiveModules?: string[] }>("/api/v1/auth/me", {}, session.accessToken),
+      apiFetch<{ effectiveModules?: string[]; establishmentRole?: number | string }>("/api/v1/auth/me", {}, session.accessToken),
       apiFetch<{
         legalName?: string;
         tradeName?: string;
@@ -247,8 +249,12 @@ export default function AdminStorePage() {
       apiFetch<AdminSegmentProfileDto[]>("/api/v1/store/segments", {}, session.accessToken)
     ]);
 
-    if (meRes.ok && Array.isArray(meRes.data?.effectiveModules)) {
-      setUserAllowedModules(meRes.data.effectiveModules);
+    if (meRes.ok && meRes.data) {
+      if (Array.isArray(meRes.data.effectiveModules)) {
+        setUserAllowedModules(meRes.data.effectiveModules);
+      }
+      const roleVal = meRes.data.establishmentRole;
+      setIsStoreAdmin(roleVal === 1 || String(roleVal).toLowerCase() === "administrator");
     }
 
     if (brandRes.ok && brandRes.data) {
@@ -320,6 +326,24 @@ export default function AdminStorePage() {
     await refreshStoreData();
     router.refresh();
   }, [refreshStoreData, router]);
+
+  async function launchAdminTestMode(target: "storefront" | "totem") {
+    if (!token || !isStoreAdmin) return;
+    setLaunchingTestMode(true);
+    const res = await apiFetch<{ testModeToken: string }>("/api/v1/store/test-mode/token", { method: "POST" }, token);
+    setLaunchingTestMode(false);
+    if (!res.ok || !res.data?.testModeToken) {
+      notifyAdmin(res.errorMessage || "Apenas o Administrador pode abrir o Modo Pedido Teste.");
+      return;
+    }
+    const url =
+      target === "totem"
+        ? `/totem?slug=${encodeURIComponent(slug)}&testeToken=${encodeURIComponent(res.data.testModeToken)}`
+        : `/loja/${encodeURIComponent(slug)}?testeToken=${encodeURIComponent(res.data.testModeToken)}`;
+    if (typeof window !== "undefined") {
+      window.open(url, "_blank", "noopener");
+    }
+  }
 
   async function toggleStoreOpenPause() {
     if (!token) return;
@@ -434,6 +458,27 @@ export default function AdminStorePage() {
           >
             Totem desta Loja <ExternalLink className="h-3.5 w-3.5" />
           </Link>
+
+          {isStoreAdmin && (
+            <>
+              <button
+                type="button"
+                disabled={launchingTestMode}
+                onClick={() => void launchAdminTestMode("storefront")}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400 bg-amber-50 px-3 py-2 text-xs font-extrabold text-amber-950 shadow-sm hover:bg-amber-100 disabled:opacity-50"
+              >
+                Pedido Teste (Cardápio)
+              </button>
+              <button
+                type="button"
+                disabled={launchingTestMode}
+                onClick={() => void launchAdminTestMode("totem")}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400 bg-amber-50 px-3 py-2 text-xs font-extrabold text-amber-950 shadow-sm hover:bg-amber-100 disabled:opacity-50"
+              >
+                Pedido Teste (Totem)
+              </button>
+            </>
+          )}
 
           <Link
             href="/integracoes"

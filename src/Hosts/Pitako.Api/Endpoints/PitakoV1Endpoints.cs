@@ -206,7 +206,11 @@ public static class PitakoV1Endpoints
                 p.Id,
                 p.Code,
                 p.Name,
+                p.Description,
                 price = p.Price.Amount,
+                billingCycle = p.BillingCycle.ToString(),
+                billingCycleCode = (int)p.BillingCycle,
+                p.TrialDays,
                 unlimitedEstablishments = p.EstablishmentsLimit.IsUnlimited,
                 maxEstablishments = p.EstablishmentsLimit.MaxAllowed,
                 modules = p.Modules.Select(m => m.ModuleCode).ToArray()
@@ -370,6 +374,10 @@ public static class PitakoV1Endpoints
                 req.IsUnlimited ? QuotaLimit.Unlimited() : QuotaLimit.Limited(req.MaxSessions ?? 5).Value,
                 req.IsUnlimited ? QuotaLimit.Unlimited() : QuotaLimit.Limited(req.MaxMonthlyOrders ?? 2000).Value);
 
+            var billingCycle = Enum.IsDefined(typeof(BillingCycle), req.BillingCycle ?? 1)
+                ? (BillingCycle)(req.BillingCycle ?? 1)
+                : BillingCycle.Monthly;
+
             await PlanCreateGate.WaitAsync(ct);
             try
             {
@@ -381,7 +389,7 @@ public static class PitakoV1Endpoints
                         req.Description ?? req.Name,
                         req.PriceAmount,
                         "BRL",
-                        BillingCycle.Monthly,
+                        billingCycle,
                         req.TrialDays,
                         quotas,
                         req.EnabledModules ?? SystemModules.EstablishmentModules),
@@ -416,6 +424,10 @@ public static class PitakoV1Endpoints
                 req.IsUnlimited ? QuotaLimit.Unlimited() : QuotaLimit.Limited(req.MaxSessions ?? 5).Value,
                 req.IsUnlimited ? QuotaLimit.Unlimited() : QuotaLimit.Limited(req.MaxMonthlyOrders ?? 2000).Value);
 
+            var billingCycle = Enum.IsDefined(typeof(BillingCycle), req.BillingCycle ?? 1)
+                ? (BillingCycle)(req.BillingCycle ?? 1)
+                : BillingCycle.Monthly;
+
             var res = await planSvc.UpdatePlanAsync(
                 user!,
                 id,
@@ -425,7 +437,7 @@ public static class PitakoV1Endpoints
                     req.Description ?? req.Name,
                     req.PriceAmount,
                     "BRL",
-                    BillingCycle.Monthly,
+                    billingCycle,
                     req.TrialDays,
                     quotas,
                     req.EnabledModules ?? SystemModules.EstablishmentModules),
@@ -576,6 +588,7 @@ public static class PitakoV1Endpoints
             ICommercialPlanRepository planRepo,
             ITenantRepository tenantRepo,
             IGlobalSettingRepository settingRepo,
+            IClock clock,
             HttpContext http,
             CancellationToken ct) =>
         {
@@ -583,6 +596,7 @@ public static class PitakoV1Endpoints
             if (err is not null)
                 return err;
 
+            var utcNow = clock.UtcNow;
             var customers = await customerRepo.ListAllAsync(ct);
             var subs = await subRepo.ListAllAsync(ct);
             var plans = (await planRepo.ListAllAsync(false, ct)).ToDictionary(p => p.Id, p => p);
@@ -595,6 +609,22 @@ public static class PitakoV1Endpoints
                 {
                     var latestSub = subs.Where(s => s.CustomerAccountId == c.Id).OrderByDescending(s => s.StartedAtUtc).FirstOrDefault();
                     var plan = latestSub is not null && plans.TryGetValue(latestSub.PlanId, out var pl) ? pl : null;
+                    var openInvoice = latestSub?.Invoices
+                        .Where(i => i.Status is InvoiceStatus.Overdue or InvoiceStatus.Pending)
+                        .OrderBy(i => i.DueDateUtc)
+                        .FirstOrDefault();
+                    var dueDateUtc = latestSub is null
+                        ? (DateTimeOffset?)null
+                        : latestSub.Status == SubscriptionStatus.Trialing
+                            ? (latestSub.TrialEndsAtUtc ?? latestSub.CurrentPeriodEndUtc)
+                            : (openInvoice?.DueDateUtc ?? latestSub.CurrentPeriodEndUtc);
+                    var daysUntilDue = dueDateUtc.HasValue ? (int)Math.Ceiling((dueDateUtc.Value - utcNow).TotalDays) : 0;
+                    var isTrial = latestSub?.Status == SubscriptionStatus.Trialing ||
+                        (plan is not null && plan.Code.Contains("free-teste", StringComparison.OrdinalIgnoreCase));
+                    var isDelinquent = latestSub is not null &&
+                        (latestSub.Status is SubscriptionStatus.PastDue or SubscriptionStatus.Suspended ||
+                         (dueDateUtc.HasValue && dueDateUtc.Value <= utcNow && latestSub.Status != SubscriptionStatus.Cancelled));
+
                     return new
                     {
                         c.Id,
@@ -605,7 +635,15 @@ public static class PitakoV1Endpoints
                         status = c.Status.ToString(),
                         planId = plan?.Id,
                         planName = plan?.Name ?? "—",
-                        subscriptionStatus = latestSub?.Status.ToString() ?? "None"
+                        billingCycle = plan?.BillingCycle.ToString() ?? "Monthly",
+                        subscriptionId = latestSub?.Id,
+                        subscriptionStatus = latestSub?.Status.ToString() ?? "None",
+                        dueDateUtc,
+                        trialEndsAtUtc = latestSub?.TrialEndsAtUtc,
+                        daysUntilDue,
+                        isTrial,
+                        isDelinquent,
+                        suspensionReason = latestSub?.SuspensionReason
                     };
                 }),
                 establishments = tenants.Select(t => new
@@ -622,6 +660,144 @@ public static class PitakoV1Endpoints
                 }),
                 segments
             });
+        });
+
+        master.MapPost("/customers/{customerId:guid}/confirm-paid", async (
+            Guid customerId,
+            ConfirmCustomerPaidReq? req,
+            ApiSecurityGuard guard,
+            MasterPlanAndSubscriptionService planSvc,
+            ISubscriptionRepository subRepo,
+            IMasterCustomerRepository customerRepo,
+            ITenantRepository tenantRepo,
+            PitakoEmailService emailSvc,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            if (err is not null) return err;
+
+            var sub = await subRepo.FindLatestByCustomerIdAsync(customerId, ct);
+            if (sub is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Subscription.NotFound", "Assinatura do cliente não encontrada."));
+
+            var res = await planSvc.ConfirmPaidAndRenewAsync(
+                user!,
+                sub.Id,
+                string.IsNullOrWhiteSpace(req?.PaymentMethod) ? "PIX / Transferência" : req!.PaymentMethod!.Trim(),
+                string.IsNullOrWhiteSpace(req?.Reference) ? $"MASTER-{DateTimeOffset.UtcNow:yyyyMMddHHmm}" : req!.Reference!.Trim(),
+                ct);
+            if (res.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            var tenants = await tenantRepo.ListAllAsync(ct);
+            var reactivatedStores = 0;
+            foreach (var t in tenants.Where(x => x.CustomerAccountId == customerId && x.Status == TenantStatus.Suspended))
+            {
+                t.Activate();
+                reactivatedStores++;
+            }
+            if (reactivatedStores > 0)
+                await tenantRepo.SaveChangesAsync(ct);
+
+            var cust = await customerRepo.FindByIdAsync(customerId, ct);
+            if (cust is not null && !string.IsNullOrWhiteSpace(cust.BillingEmail))
+            {
+                await emailSvc.SendAsync(
+                    cust.BillingEmail,
+                    "Pagamento confirmado — Sua assinatura PITAKO está em dia",
+                    $"Olá {cust.Name}!\n\nConfirmamos o pagamento da sua assinatura sem pendências. Seu próximo vencimento foi atualizado para {res.Value.CurrentPeriodEndUtc:dd/MM/yyyy} e todas as suas lojas permanecem ativas.",
+                    kind: "BillingPaymentConfirmed",
+                    ct: ct);
+            }
+
+            return Results.Ok(new
+            {
+                success = true,
+                subscriptionStatus = res.Value.Status.ToString(),
+                nextDueDateUtc = res.Value.CurrentPeriodEndUtc,
+                reactivatedStores
+            });
+        });
+
+        master.MapPost("/customers/{customerId:guid}/renew-trial", async (
+            Guid customerId,
+            RenewTrialReq? req,
+            ApiSecurityGuard guard,
+            MasterPlanAndSubscriptionService planSvc,
+            ISubscriptionRepository subRepo,
+            IMasterCustomerRepository customerRepo,
+            ITenantRepository tenantRepo,
+            PitakoEmailService emailSvc,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            if (err is not null) return err;
+
+            if (user!.SaasRole != SaasRole.MasterAdministrator)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Master.AdminOnly", "Somente o Administrador Master do SaaS pode renovar o período Free Teste."));
+
+            var sub = await subRepo.FindLatestByCustomerIdAsync(customerId, ct);
+            if (sub is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Subscription.NotFound", "Assinatura do cliente não encontrada."));
+
+            var days = Math.Clamp(req?.ExtraDays ?? 7, 1, 30);
+            var res = await planSvc.RenewTrialByMasterAsync(user, sub.Id, days, ct);
+            if (res.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            var tenants = await tenantRepo.ListAllAsync(ct);
+            var reactivatedStores = 0;
+            foreach (var t in tenants.Where(x => x.CustomerAccountId == customerId && x.Status == TenantStatus.Suspended))
+            {
+                t.Activate();
+                reactivatedStores++;
+            }
+            if (reactivatedStores > 0)
+                await tenantRepo.SaveChangesAsync(ct);
+
+            var cust = await customerRepo.FindByIdAsync(customerId, ct);
+            if (cust is not null && !string.IsNullOrWhiteSpace(cust.BillingEmail))
+            {
+                await emailSvc.SendAsync(
+                    cust.BillingEmail,
+                    $"Período Free Teste renovado por +{days} dias!",
+                    $"Olá {cust.Name}!\n\nO Administrador Master renovou seu acesso de avaliação gratuita por +{days} dias (novo vencimento em {res.Value.TrialEndsAtUtc:dd/MM/yyyy}). Aproveite todos os módulos liberados!",
+                    kind: "BillingTrialRenewed",
+                    ct: ct);
+            }
+
+            return Results.Ok(new
+            {
+                success = true,
+                subscriptionStatus = res.Value.Status.ToString(),
+                trialEndsAtUtc = res.Value.TrialEndsAtUtc,
+                reactivatedStores
+            });
+        });
+
+        master.MapPut("/customers/{customerId:guid}/due-date", async (
+            Guid customerId,
+            UpdateDueDateReq req,
+            ApiSecurityGuard guard,
+            MasterPlanAndSubscriptionService planSvc,
+            ISubscriptionRepository subRepo,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            if (err is not null) return err;
+
+            var sub = await subRepo.FindLatestByCustomerIdAsync(customerId, ct);
+            if (sub is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Subscription.NotFound", "Assinatura do cliente não encontrada."));
+
+            var res = await planSvc.UpdateDueDateByMasterAsync(user!, sub.Id, req.DueDateUtc, ct);
+            if (res.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            return Results.Ok(new { success = true, dueDateUtc = res.Value.CurrentPeriodEndUtc, trialEndsAtUtc = res.Value.TrialEndsAtUtc });
         });
 
         master.MapPut("/customers/{id:guid}", async (
@@ -870,45 +1046,25 @@ public static class PitakoV1Endpoints
         master.MapPost("/billing/sweep-delinquency", async (
             int? gracePeriodDays,
             ApiSecurityGuard guard,
-            MasterPlanAndSubscriptionService planSvc,
-            ISubscriptionRepository subRepo,
-            ITenantRepository tenantRepo,
+            Pitako.Api.Bootstrap.SaasBillingLifecycleCoordinator coordinator,
             HttpContext http,
             CancellationToken ct) =>
         {
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
             if (err is not null) return err;
 
-            var summaryRes = await planSvc.ProcessDelinquencyAsync(user!, Math.Max(0, gracePeriodDays ?? 3), ct);
-            if (summaryRes.IsFailure)
-                return ApiSecurityGuard.ProblemFromError(summaryRes.Error);
+            var actorGuard = MasterActorGuard.EnsureMasterPermission(user!, PermissionAction.Administer);
+            if (actorGuard.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(actorGuard.Error);
 
-            var subs = await subRepo.ListAllAsync(ct);
-            var blockedCustomerIds = subs
-                .Where(s => s.Status is SubscriptionStatus.Suspended or SubscriptionStatus.Cancelled)
-                .Select(s => s.CustomerAccountId)
-                .ToHashSet();
-
-            var tenants = await tenantRepo.ListAllAsync(ct);
-            var suspendedStores = 0;
-            foreach (var t in tenants)
-            {
-                if (t.CustomerAccountId.HasValue &&
-                    blockedCustomerIds.Contains(t.CustomerAccountId.Value) &&
-                    t.Status is TenantStatus.Trial or TenantStatus.Active)
-                {
-                    t.Suspend();
-                    suspendedStores++;
-                }
-            }
-            if (suspendedStores > 0)
-                await tenantRepo.SaveChangesAsync(ct);
-
+            var summary = await coordinator.RunSweepAsync(Math.Max(0, gracePeriodDays ?? 2), ct);
             return Results.Ok(new
             {
-                summaryRes.Value.NewlyOverdueInvoices,
-                summaryRes.Value.SuspendedSubscriptions,
-                suspendedStores
+                summary.NewlyOverdueInvoices,
+                summary.WarningsSentToday,
+                suspendedSubscriptions = summary.AutoBlockedSubscriptions,
+                suspendedStores = summary.AutoBlockedStores,
+                summary.TrialExpiredBlocked
             });
         });
 
@@ -1160,6 +1316,53 @@ public static class PitakoV1Endpoints
 
             var updated = await userRepo.FindByIdAsync(userId, ct);
             return Results.Ok(SerializeUserDto(updated!));
+        });
+
+        master.MapPost("/establishments/{tenantId:guid}/users/{userId:guid}/reset-password", async (
+            Guid tenantId,
+            Guid userId,
+            AdminResetPasswordReq req,
+            ApiSecurityGuard guard,
+            UserAuthorizationService userAuth,
+            IUserRepository userRepo,
+            ITenantContextSetter setter,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            if (err is not null) return err;
+
+            setter.Clear();
+            setter.SetTenant(tenantId, TenantResolutionSource.BackgroundJob);
+            try
+            {
+                var target = await userRepo.FindByIdAsync(userId, ct);
+                if (target is null || target.Scope != UserScope.Establishment || target.TenantId != tenantId)
+                    return ApiSecurityGuard.ProblemFromError(Error.NotFound("User.NotFound", "Usuário da loja não encontrado."));
+
+                var res = await userAuth.AdminResetUserPasswordAsync(user!, userId, req.NewPassword, http.Connection.RemoteIpAddress?.ToString(), ct);
+                return res.IsFailure ? ApiSecurityGuard.ProblemFromError(res.Error) : Results.Ok(new { success = true });
+            }
+            finally
+            {
+                setter.Clear();
+                setter.SetMasterScope();
+            }
+        });
+
+        master.MapPost("/saas-users/{userId:guid}/reset-password", async (
+            Guid userId,
+            AdminResetPasswordReq req,
+            ApiSecurityGuard guard,
+            UserAuthorizationService userAuth,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            if (err is not null) return err;
+
+            var res = await userAuth.AdminResetUserPasswordAsync(user!, userId, req.NewPassword, http.Connection.RemoteIpAddress?.ToString(), ct);
+            return res.IsFailure ? ApiSecurityGuard.ProblemFromError(res.Error) : Results.Ok(new { success = true });
         });
     }
 
@@ -1434,6 +1637,71 @@ public static class PitakoV1Endpoints
 
             var updated = await userRepo.FindByIdAsync(userId, ct);
             return Results.Ok(SerializeUserDto(updated!));
+        });
+
+        store.MapPost("/users/{userId:guid}/reset-password", async (
+            Guid userId,
+            AdminResetPasswordReq req,
+            ApiSecurityGuard guard,
+            UserAuthorizationService userAuth,
+            PitakoEmailService emailSvc,
+            IUserRepository userRepo,
+            ITenantRepository tenantRepo,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Security, ct);
+            if (err is not null)
+                return err;
+
+            var res = await userAuth.AdminResetUserPasswordAsync(
+                user!,
+                userId,
+                req.NewPassword,
+                http.Connection.RemoteIpAddress?.ToString(),
+                ct);
+            if (res.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            var target = await userRepo.FindByIdAsync(userId, ct);
+            if (target is not null && !string.IsNullOrWhiteSpace(target.Email))
+            {
+                var tenant = user!.TenantId.HasValue ? await tenantRepo.FindByIdAsync(user.TenantId.Value, ct) : null;
+                await emailSvc.SendAsync(
+                    target.Email,
+                    $"Sua senha foi redefinida — {tenant?.TradeName ?? "Portal da Loja"}",
+                    $"Olá {target.FullName}!\n\nO administrador da loja {tenant?.TradeName ?? ""} redefiniu sua senha de acesso.\nNova senha definida: {req.NewPassword}\n\nAcesse o portal da loja ({tenant?.Slug}) e, se desejar, utilize 'Esqueci minha senha' a qualquer momento.",
+                    kind: "AdminEmployeePasswordReset",
+                    ct: ct);
+            }
+
+            return Results.Ok(new { success = true });
+        });
+
+        store.MapPost("/test-mode/token", async (
+            ApiSecurityGuard guard,
+            IWhatsAppSecretProtector protector,
+            IClock clock,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, ct: ct);
+            if (err is not null)
+                return err;
+
+            if (user!.EstablishmentRole != EstablishmentRole.Administrator || !user.TenantId.HasValue)
+            {
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden(
+                    "TestOrder.AdminOnly",
+                    "Somente usuários com perfil Administrador da loja podem gerar pedidos em Modo Teste."));
+            }
+
+            var token = PitakoTestModeHelper.Issue(protector, user.TenantId.Value, user.Id, clock.UtcNow);
+            return Results.Ok(new
+            {
+                testModeToken = token,
+                expiresInHours = 6
+            });
         });
 
         var pub = v1.MapGroup("/public/store/{slug}");
@@ -1760,6 +2028,10 @@ public static class PitakoV1Endpoints
             ICouponRepository couponRepo,
             IOrderRepository orderRepo,
             OrderManagementService orderSvc,
+            IWhatsAppSecretProtector protector,
+            AuthenticationService authSvc,
+            IClock clock,
+            HttpContext http,
             CancellationToken ct) =>
         {
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
@@ -1842,23 +2114,39 @@ public static class PitakoV1Endpoints
             if (transientActorRes.IsFailure)
                 return ApiSecurityGuard.ProblemFromError(transientActorRes.Error);
 
+            var wantsTestOrder = req.IsTestOrder || !string.IsNullOrWhiteSpace(req.TestModeToken);
+            if (wantsTestOrder)
+            {
+                var allowed = await PitakoTestModeHelper.ValidateAsync(req.TestModeToken, tenant.Id, http, protector, authSvc, clock, ct);
+                if (!allowed)
+                {
+                    return ApiSecurityGuard.ProblemFromError(Error.Forbidden(
+                        "TestOrder.AdminOnly",
+                        "Apenas o Administrador da loja pode realizar pedidos em Modo Teste."));
+                }
+            }
+
             var catalogStockItems = activeCart.Items
                 .Where(i => i.ItemKind == CartItemKind.CatalogProduct && i.ProductId.HasValue)
                 .Select(i => (i.ProductId!.Value, i.VariationId, i.Quantity))
                 .ToList();
 
-            var stockPreCheck = await catalogSvc.CheckCatalogStockAvailabilityAsync(catalogStockItems, ct);
-            if (stockPreCheck.IsFailure)
-                return ApiSecurityGuard.ProblemFromError(stockPreCheck.Error);
+            if (!wantsTestOrder)
+            {
+                var stockPreCheck = await catalogSvc.CheckCatalogStockAvailabilityAsync(catalogStockItems, ct);
+                if (stockPreCheck.IsFailure)
+                    return ApiSecurityGuard.ProblemFromError(stockPreCheck.Error);
+            }
 
-            var effectivePaymentMethod = BuildFormattedPaymentMethod(req);
+            var effectivePaymentMethod = wantsTestOrder ? "PEDIDO TESTE · Sem cobrança (Sem estoque)" : BuildFormattedPaymentMethod(req);
+            var effectiveChannel = req.Channel == OrderChannel.WhatsApp ? OrderChannel.WhatsApp : OrderChannel.OwnDeliveryMenu;
             var checkoutRes = await orderSvc.CheckoutCartAsync(
                 transientActorRes.Value,
                 new CheckoutCartRequest(
                     CartSessionKey: sessionKey,
-                    Channel: OrderChannel.OwnDeliveryMenu,
+                    Channel: effectiveChannel,
                     FulfillmentMode: req.FulfillmentMode,
-                    CustomerName: req.CustomerName,
+                    CustomerName: req.CustomerName ?? "Cliente",
                     CustomerPhone: req.CustomerPhone,
                     StoreUnitId: null,
                     DeliveryAddressSummary: req.DeliveryAddress,
@@ -1870,19 +2158,21 @@ public static class PitakoV1Endpoints
                     IdempotencyKey: req.IdempotencyKey,
                     PaymentMethod: effectivePaymentMethod,
                     LgpdConsentAccepted: req.LgpdConsentAccepted,
-                    AllowFallbackZeroFreightIfNoPolicy: true),
+                    AllowFallbackZeroFreightIfNoPolicy: true,
+                    IsTestOrder: wantsTestOrder),
                 ct);
 
             if (checkoutRes.IsFailure)
                 return ApiSecurityGuard.ProblemFromError(checkoutRes.Error);
 
-            await catalogSvc.ValidateAndDecrementCatalogStockAsync(catalogStockItems, ct);
+            if (!wantsTestOrder)
+                await catalogSvc.ValidateAndDecrementCatalogStockAsync(catalogStockItems, ct);
 
             if (req.ClearCartAfterCheckout)
                 await cartSvc.ClearCartAsync(sessionKey, ct);
 
             var order = checkoutRes.Value;
-            if (!string.IsNullOrWhiteSpace(req.CardLast4) && IsOnlineCardMethod(req.PaymentMethod))
+            if (!wantsTestOrder && !string.IsNullOrWhiteSpace(req.CardLast4) && IsOnlineCardMethod(req.PaymentMethod))
             {
                 await orderSvc.ConfirmPaymentAsync(
                     transientActorRes.Value,
@@ -1895,12 +2185,14 @@ public static class PitakoV1Endpoints
             {
                 order.Id,
                 order.OrderNumber,
+                isTestOrder = wantsTestOrder || order.OrderNumber.StartsWith("TESTE-", StringComparison.OrdinalIgnoreCase),
                 itemsSubtotal = order.ItemsSubtotal.Amount,
                 itemsDiscount = order.ItemsDiscount.Amount,
                 netDeliveryFee = order.NetDeliveryFee.Amount,
                 totalAmount = order.TotalAmount.Amount,
                 paymentMethod = order.PaymentMethod,
                 isPaymentConfirmed = order.IsPaymentConfirmed,
+                channel = order.Channel.ToString(),
                 fulfillmentMode = order.FulfillmentMode.ToString(),
                 status = order.Status.ToString(),
                 order.PlacedAtUtc
@@ -2616,8 +2908,12 @@ public sealed record StoreLoginReq(string StoreSlug, string Email, string Passwo
 public sealed record PasswordRecoveryReq(string Email, string? StoreSlug = null, string? WebBaseUrl = null);
 public sealed record CompletePasswordResetReq(string Token, string NewPassword);
 public sealed record SaveEmailSmtpReq(string Host, int Port, bool UseSsl, string Username, string? Password, string FromEmail, string FromName, string PublicWebBaseUrl);
-public sealed record CreateMasterPlanReq(string Code, string Name, decimal PriceAmount, string? Description = null, int TrialDays = 14, bool IsUnlimited = false, int? MaxEstablishments = null, int? MaxUnits = null, int? MaxMarketplaces = null, int? MaxUsers = null, int? MaxDevices = null, int? MaxSessions = null, int? MaxMonthlyOrders = null, IReadOnlyList<string>? EnabledModules = null, bool? IsActive = null);
+public sealed record CreateMasterPlanReq(string Code, string Name, decimal PriceAmount, string? Description = null, int TrialDays = 14, bool IsUnlimited = false, int? MaxEstablishments = null, int? MaxUnits = null, int? MaxMarketplaces = null, int? MaxUsers = null, int? MaxDevices = null, int? MaxSessions = null, int? MaxMonthlyOrders = null, IReadOnlyList<string>? EnabledModules = null, bool? IsActive = null, int? BillingCycle = null);
 public sealed record CreateCustomerSubReq(string CustomerName, string DocumentNumber, string BillingEmail, string? Phone, Guid PlanId, bool StartWithTrial = false);
+public sealed record ConfirmCustomerPaidReq(string? PaymentMethod = null, string? Reference = null);
+public sealed record RenewTrialReq(int ExtraDays = 7);
+public sealed record UpdateDueDateReq(DateTimeOffset DueDateUtc);
+public sealed record AdminResetPasswordReq(string NewPassword);
 public sealed record UpdateMasterCustomerReq(string CustomerName, string DocumentNumber, string BillingEmail, string? Phone, CustomerAccountStatus Status, Guid? PlanId = null);
 public sealed record UpdateEstablishmentMasterReq(string LegalName, string TradeName, string Slug, string Cnpj, string SegmentCode, TenantStatus Status);
 public sealed record UpsertSegmentReq(string Code, string DisplayName, bool SupportsAcaiBuilder, bool SupportsWeightScale, bool SupportsTableService, bool SupportsFractionalItems, bool SupportsPizzaBuilder = false, bool SupportsBurgerBuilder = false, bool SupportsSnackBuilder = false);
@@ -2796,7 +3092,7 @@ public sealed record CreateStoreUserReq(string FullName, string Email, string Pa
 public sealed record CreateSaasUserReq(string FullName, string Email, string Password, SaasRole Role = SaasRole.Support, IReadOnlyList<string>? AllowedModules = null);
 public sealed record UpdateUserPermissionsReq(IReadOnlyList<string> AllowedModules, bool? IsActive = null);
 public sealed record PublicCheckoutItemReq(Guid ProductId, int Quantity = 1, string? Notes = null, Guid? VariationId = null, IReadOnlyList<CatalogModifierSelection>? Modifiers = null);
-public sealed record PublicCheckoutReq(string CustomerName, string? CustomerPhone, FulfillmentMode FulfillmentMode, string? DeliveryAddress = null, string? CartSessionKey = null, string? IdempotencyKey = null, IReadOnlyList<PublicCheckoutItemReq>? Items = null, IReadOnlyList<AcaiCupBuildRequest>? AcaiCups = null, string? Neighborhood = null, string? ZipCode = null, double? DestinationLatitude = null, double? DestinationLongitude = null, decimal? PrecomputedDistanceKm = null, string? PaymentMethod = null, bool LgpdConsentAccepted = true, bool ClearCartAfterCheckout = true, string? CouponCode = null, int? Installments = null, decimal? ChangeForAmount = null, string? CardLast4 = null, string? CardBrand = null);
+public sealed record PublicCheckoutReq(string CustomerName, string? CustomerPhone, FulfillmentMode FulfillmentMode, string? DeliveryAddress = null, string? CartSessionKey = null, string? IdempotencyKey = null, IReadOnlyList<PublicCheckoutItemReq>? Items = null, IReadOnlyList<AcaiCupBuildRequest>? AcaiCups = null, string? Neighborhood = null, string? ZipCode = null, double? DestinationLatitude = null, double? DestinationLongitude = null, decimal? PrecomputedDistanceKm = null, string? PaymentMethod = null, bool LgpdConsentAccepted = true, bool ClearCartAfterCheckout = true, string? CouponCode = null, int? Installments = null, decimal? ChangeForAmount = null, string? CardLast4 = null, string? CardBrand = null, OrderChannel? Channel = null, string? SourceLabel = null, string? TestModeToken = null, bool IsTestOrder = false);
 public sealed record CreateCategoryReq(string Name, string? Description = null, string? ImageUrl = null, int DisplayOrder = 0, string? SegmentTemplateCode = null, string? RuleNotes = null, CategoryTemplateKind TemplateKind = CategoryTemplateKind.Standard, string? AvailabilityScheduleJson = null);
 public sealed record CreateProductReq(Guid CategoryId, string Name, decimal BasePrice, string? Description = null, string? Sku = null, ProductSaleMode SaleMode = ProductSaleMode.Unit, bool IsFeatured = false, int DisplayOrder = 0, bool IsNew = false, bool IsRecommended = false, ProductPricingStrategy PricingStrategy = ProductPricingStrategy.FixedPlusAddons, string? TagsCsv = null, int? PreparationMinutes = null, string? CustomTemplateKey = null, bool AllowsNotes = true, decimal? PromotionalPrice = null, bool TrackInventory = false, int StockQuantity = 0, bool AutoPauseOnZeroStock = false, int? ServesPeopleCount = null, string? DietaryTagsCsv = null, string? AvailabilityScheduleJson = null);
 public sealed record CreateAcaiCupReq(string Name, int VolumeMl, decimal BasePrice, int FreeToppingsLimit, int MinFreeToppings = 0, string? Description = null, decimal CostPrice = 0m, bool AllowFreeToppings = true, bool AllowPaidAddons = true, int? MaxPaidAddonsPerCup = null, AcaiFreeCountingMode CountingMode = AcaiFreeCountingMode.ByPortion, int DisplayOrder = 0);

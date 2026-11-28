@@ -24,6 +24,8 @@ interface PlanItem {
   code: string;
   name: string;
   price: number;
+  billingCycle?: string | number;
+  trialDays?: number;
   isActive: boolean;
   unlimitedEstablishments: boolean;
   maxEstablishments: number | null;
@@ -39,7 +41,15 @@ interface CustomerRow {
   status: string;
   planId?: string;
   planName: string;
+  billingCycle?: string;
+  subscriptionId?: string;
   subscriptionStatus: string;
+  dueDateUtc?: string | null;
+  trialEndsAtUtc?: string | null;
+  daysUntilDue?: number;
+  isTrial?: boolean;
+  isDelinquent?: boolean;
+  suspensionReason?: string | null;
 }
 
 interface EstablishmentRow {
@@ -252,12 +262,17 @@ export default function MasterPanelPage() {
   const [customerPhone, setCustomerPhone] = useState("11999998888");
   const [customerPlanId, setCustomerPlanId] = useState("");
   const [customerStatus, setCustomerStatus] = useState("1");
+  const [customerStartWithTrial, setCustomerStartWithTrial] = useState(false);
+  const [editingDueCustomerId, setEditingDueCustomerId] = useState<string | null>(null);
+  const [dueDateInput, setDueDateInput] = useState("");
 
   // 4. Planos & Módulos (Criar / Editar)
   const [editingPlanId, setEditingPlanId] = useState<string | null>(null);
   const [planCode, setPlanCode] = useState("");
   const [planName, setPlanName] = useState("");
   const [planPrice, setPlanPrice] = useState("299.90");
+  const [planBillingCycle, setPlanBillingCycle] = useState("1");
+  const [planTrialDays, setPlanTrialDays] = useState("7");
   const [planActive, setPlanActive] = useState(true);
   const [isUnlimited, setIsUnlimited] = useState(true);
   const [maxStores, setMaxStores] = useState("1");
@@ -756,7 +771,7 @@ export default function MasterPanelPage() {
           billingEmail: customerEmail,
           phone: customerPhone,
           planId: effectivePlanId,
-          startWithTrial: false
+          startWithTrial: customerStartWithTrial
         })
       },
       session.accessToken
@@ -791,11 +806,20 @@ export default function MasterPanelPage() {
   }
 
   // --- Ações Planos & Módulos ---
+  function mapBillingCycleToStr(val?: string | number) {
+    if (val === 3 || String(val).toLowerCase() === "semiannual") return "3";
+    if (val === 4 || String(val).toLowerCase() === "annual") return "4";
+    if (val === 2 || String(val).toLowerCase() === "quarterly") return "2";
+    return "1";
+  }
+
   function startEditPlan(p: PlanItem) {
     setEditingPlanId(p.id);
     setPlanCode(p.code);
     setPlanName(p.name);
     setPlanPrice(String(p.price));
+    setPlanBillingCycle(mapBillingCycleToStr(p.billingCycle));
+    setPlanTrialDays(String(p.trialDays ?? 7));
     setPlanActive(p.isActive);
     setIsUnlimited(p.unlimitedEstablishments);
     setMaxStores(String(p.maxEstablishments ?? 1));
@@ -808,6 +832,8 @@ export default function MasterPanelPage() {
     setPlanCode("");
     setPlanName("");
     setPlanPrice("299.90");
+    setPlanBillingCycle("1");
+    setPlanTrialDays("7");
     setPlanActive(true);
     setIsUnlimited(true);
     setMaxStores("1");
@@ -839,6 +865,8 @@ export default function MasterPanelPage() {
       code: planCode,
       name: planName,
       priceAmount: Number(planPrice),
+      billingCycle: Number(planBillingCycle) || 1,
+      trialDays: Math.max(0, Number(planTrialDays) || 0),
       isUnlimited,
       maxEstablishments: isUnlimited ? null : Number(maxStores),
       enabledModules: selectedModules,
@@ -883,8 +911,13 @@ export default function MasterPanelPage() {
     const session = loadSession();
     if (!session || session.scope !== "Saas") return;
     setSweepingBilling(true);
-    const res = await apiFetch<{ newlyOverdueInvoices: number; suspendedSubscriptions: number; suspendedStores: number }>(
-      "/api/v1/master/billing/sweep-delinquency?gracePeriodDays=3",
+    const res = await apiFetch<{
+      newlyOverdueInvoices: number;
+      warningsSentToday?: number;
+      suspendedSubscriptions: number;
+      suspendedStores: number;
+    }>(
+      "/api/v1/master/billing/sweep-delinquency?gracePeriodDays=2",
       { method: "POST" },
       session.accessToken
     );
@@ -893,10 +926,60 @@ export default function MasterPanelPage() {
       await refreshAll();
       router.refresh();
       notifyAction(
-        `Varredura concluída: ${res.data.newlyOverdueInvoices} fatura(s) vencida(s), ${res.data.suspendedSubscriptions} assinatura(s) e ${res.data.suspendedStores} loja(s) bloqueada(s).`
+        `Varredura concluída: ${res.data.warningsSentToday ?? 0} aviso(s) enviado(s), ${res.data.suspendedSubscriptions} assinatura(s) e ${res.data.suspendedStores} loja(s) bloqueada(s).`
       );
     } else {
-      notifyAction(res.errorMessage || "Erro ao verificar inadimplência.", "error");
+      notifyAction(res.errorMessage || "Erro ao verificar vencimentos e inadimplência.", "error");
+    }
+  }
+
+  async function handleConfirmCustomerPaid(c: CustomerRow) {
+    const session = loadSession();
+    if (!session || session.scope !== "Saas") return;
+    const res = await apiFetch<{ nextDueDateUtc?: string }>(
+      `/api/v1/master/customers/${c.id}/confirm-paid`,
+      { method: "POST", body: JSON.stringify({ paymentMethod: "Confirmação Financeira Master" }) },
+      session.accessToken
+    );
+    if (res.ok) {
+      await refreshAll();
+      notifyAction(`Pagamento confirmado para '${c.customerName}'! Assinatura e lojas em dia.`);
+    } else {
+      notifyAction(res.errorMessage || "Erro ao confirmar pagamento.", "error");
+    }
+  }
+
+  async function handleRenewCustomerTrial(c: CustomerRow) {
+    const session = loadSession();
+    if (!session || session.scope !== "Saas") return;
+    const res = await apiFetch(
+      `/api/v1/master/customers/${c.id}/renew-trial`,
+      { method: "POST", body: JSON.stringify({ extraDays: 7 }) },
+      session.accessToken
+    );
+    if (res.ok) {
+      await refreshAll();
+      notifyAction(`Free Teste de '${c.customerName}' renovado por +7 dias pelo Administrador Master!`);
+    } else {
+      notifyAction(res.errorMessage || "Erro ao renovar teste gratuito.", "error");
+    }
+  }
+
+  async function handleSaveCustomerDueDate(customerId: string) {
+    const session = loadSession();
+    if (!session || session.scope !== "Saas" || !dueDateInput) return;
+    const iso = new Date(`${dueDateInput}T12:00:00Z`).toISOString();
+    const res = await apiFetch(
+      `/api/v1/master/customers/${customerId}/due-date`,
+      { method: "PUT", body: JSON.stringify({ dueDateUtc: iso }) },
+      session.accessToken
+    );
+    if (res.ok) {
+      setEditingDueCustomerId(null);
+      await refreshAll();
+      notifyAction("Data de vencimento atualizada!");
+    } else {
+      notifyAction(res.errorMessage || "Erro ao alterar vencimento.", "error");
     }
   }
 
@@ -1288,20 +1371,94 @@ export default function MasterPanelPage() {
           <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5 lg:col-span-2">
             <h2 className="mb-4 text-lg font-semibold text-white">Clientes / Donos Contratantes</h2>
             <div className="space-y-3">
-              {overview.customers.map((c) => (
-                <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950 p-4 text-sm">
-                  <div>
-                    <p className="font-bold text-white">{c.customerName} <span className="text-xs font-normal text-zinc-400">({c.status})</span></p>
-                    <p className="text-xs text-zinc-400">
-                      Doc: {c.document} · E-mail: {c.billingEmail} · Plano: <strong className="text-red-400">{c.planName}</strong>
-                    </p>
+              {overview.customers.map((c) => {
+                const dueStr = c.dueDateUtc ? new Date(c.dueDateUtc).toLocaleDateString("pt-BR") : "—";
+                const days = c.daysUntilDue ?? 0;
+                const badgeCls = c.isDelinquent
+                  ? "bg-rose-500/20 text-rose-300 border-rose-500/40"
+                  : days <= 7
+                    ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
+                    : "bg-emerald-500/20 text-emerald-300 border-emerald-500/40";
+                const badgeText =
+                  c.subscriptionStatus === "Suspended"
+                    ? "Bloqueado / Suspenso"
+                    : c.isDelinquent
+                      ? `Vencido há ${Math.abs(days)}d`
+                      : c.isTrial
+                        ? `Free Teste (${Math.max(0, days)}d restantes)`
+                        : days <= 7
+                          ? `Vence em ${Math.max(0, days)}d`
+                          : "Pago / Em dia";
+
+                return (
+                <div key={c.id} className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950 p-4 text-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-bold text-white">{c.customerName}</p>
+                        <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold ${badgeCls}`}>
+                          {badgeText}
+                        </span>
+                      </div>
+                      <p className="text-xs text-zinc-400">
+                        Doc: {c.document} · E-mail: {c.billingEmail} · Plano: <strong className="text-red-400">{c.planName}</strong> ({c.billingCycle || "Monthly"}) · Vencimento: <strong className="text-zinc-200">{dueStr}</strong>
+                      </p>
+                      {c.suspensionReason && (
+                        <p className="mt-1 text-[11px] text-rose-400">Motivo bloqueio: {c.suspensionReason}</p>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleConfirmCustomerPaid(c)}
+                        className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                      >
+                        Confirmar Pago & Renovar
+                      </button>
+                      {(c.isTrial || c.subscriptionStatus === "Suspended") && (
+                        <button
+                          type="button"
+                          onClick={() => void handleRenewCustomerTrial(c)}
+                          className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+                        >
+                          Renovar Teste (+7d)
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingDueCustomerId(editingDueCustomerId === c.id ? null : c.id);
+                          setDueDateInput(c.dueDateUtc ? c.dueDateUtc.slice(0, 10) : new Date().toISOString().slice(0, 10));
+                        }}
+                        className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs font-semibold text-zinc-200 hover:bg-zinc-800"
+                      >
+                        Vencimento
+                      </button>
+                      <button type="button" onClick={() => startEditCustomer(c)} className="rounded-lg border border-zinc-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-zinc-800">Editar</button>
+                      <button type="button" onClick={() => handleDeleteCustomer(c)} className="rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-800">Excluir</button>
+                    </div>
                   </div>
-                  <div className="flex gap-2">
-                    <button type="button" onClick={() => startEditCustomer(c)} className="rounded-lg border border-zinc-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-zinc-800">Editar</button>
-                    <button type="button" onClick={() => handleDeleteCustomer(c)} className="rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-800">Excluir</button>
-                  </div>
+                  {editingDueCustomerId === c.id && (
+                    <div className="flex flex-wrap items-center gap-2 border-t border-zinc-800 pt-2 text-xs">
+                      <span className="text-zinc-400">Nova data de vencimento / fim de teste:</span>
+                      <input
+                        type="date"
+                        value={dueDateInput}
+                        onChange={(e) => setDueDateInput(e.target.value)}
+                        className="rounded border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-white"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => void handleSaveCustomerDueDate(c.id)}
+                        className="rounded bg-sky-600 px-3 py-1 font-bold text-white hover:bg-sky-700"
+                      >
+                        Salvar Data
+                      </button>
+                    </div>
+                  )}
                 </div>
-              ))}
+                );
+              })}
             </div>
           </section>
 
@@ -1330,6 +1487,12 @@ export default function MasterPanelPage() {
                   ))}
                 </select>
               </div>
+              {!editingCustomerId && (
+                <label className="flex items-center gap-2 text-xs text-zinc-200">
+                  <input type="checkbox" checked={customerStartWithTrial} onChange={(e) => setCustomerStartWithTrial(e.target.checked)} />
+                  Iniciar em Free Teste (7 dias liberado; bloqueia após vencer)
+                </label>
+              )}
               <button type="submit" disabled={submittingForm} className="w-full rounded-lg bg-red-600 py-2.5 font-semibold text-white hover:bg-red-700 disabled:opacity-50">
                 {submittingForm ? "Processando..." : editingCustomerId ? "Salvar Cliente" : "Cadastrar Cliente"}
               </button>
@@ -1470,7 +1633,24 @@ export default function MasterPanelPage() {
             <form onSubmit={handleSubmitPlan} className="space-y-3 text-sm">
               <input value={planCode} onChange={(e) => setPlanCode(e.target.value)} disabled={!!editingPlanId} required placeholder="Código (ex: pizzaria-plus)" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white disabled:opacity-50" />
               <input value={planName} onChange={(e) => setPlanName(e.target.value)} required placeholder="Nome comercial" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
-              <input type="number" step="0.01" value={planPrice} onChange={(e) => setPlanPrice(e.target.value)} required className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="mb-1 block text-[11px] text-zinc-400">Valor (R$)</label>
+                  <input type="number" step="0.01" value={planPrice} onChange={(e) => setPlanPrice(e.target.value)} required className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] text-zinc-400">Ciclo de Cobrança</label>
+                  <select value={planBillingCycle} onChange={(e) => setPlanBillingCycle(e.target.value)} className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-white">
+                    <option value="1">Mensal (30d)</option>
+                    <option value="3">Semestral (6 meses)</option>
+                    <option value="4">Anual (12 meses)</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-zinc-400">Dias de Free Teste</label>
+                <input type="number" min={0} max={60} value={planTrialDays} onChange={(e) => setPlanTrialDays(e.target.value)} className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
+              </div>
               {editingPlanId && (
                 <label className="flex items-center gap-2 text-xs text-zinc-200"><input type="checkbox" checked={planActive} onChange={(e) => setPlanActive(e.target.checked)} /> Plano Ativo</label>
               )}

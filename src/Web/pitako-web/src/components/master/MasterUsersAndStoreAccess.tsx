@@ -34,6 +34,9 @@ export function MasterSaasUsersTab({
   const [editModules, setEditModules] = useState<string[]>([]);
   const [editIsActive, setEditIsActive] = useState(true);
 
+  const [resetUser, setResetUser] = useState<ManagedUserDto | null>(null);
+  const [resetPassword, setResetPassword] = useState("Pitako@2026");
+
   const loadSaasUsers = useCallback(async () => {
     if (!accessToken) return;
     setLoading(true);
@@ -118,6 +121,28 @@ export function MasterSaasUsersTab({
     }
   }
 
+  async function handleResetSaasPassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (!resetUser) return;
+    setBusy(true);
+    const res = await apiFetch(
+      `/api/v1/master/saas-users/${resetUser.id}/reset-password`,
+      {
+        method: "POST",
+        body: JSON.stringify({ newPassword: resetPassword.trim() })
+      },
+      accessToken
+    );
+    setBusy(false);
+    if (res.ok) {
+      onNotify(`Senha redefinida para ${resetUser.fullName}!`);
+      setResetUser(null);
+      setResetPassword("Pitako@2026");
+    } else {
+      onNotify(res.errorMessage || "Erro ao redefinir senha do usuário SaaS.", "error");
+    }
+  }
+
   return (
     <div className="grid gap-8 lg:grid-cols-3">
       <section className="space-y-4 rounded-xl border border-zinc-800 bg-zinc-900 p-5 lg:col-span-2">
@@ -155,6 +180,7 @@ export function MasterSaasUsersTab({
                   <button
                     type="button"
                     onClick={() => {
+                      setResetUser(null);
                       setEditingUser(u);
                       setEditModules(u.allowedModules || []);
                       setEditIsActive(u.isActive);
@@ -162,6 +188,17 @@ export function MasterSaasUsersTab({
                     className="rounded-lg border border-zinc-700 px-3 py-1 text-xs font-semibold text-white hover:bg-zinc-800"
                   >
                     Editar Permissões
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingUser(null);
+                      setResetUser(u);
+                      setResetPassword("Pitako@2026");
+                    }}
+                    className="rounded-lg border border-amber-600/40 bg-amber-500/10 px-3 py-1 text-xs font-semibold text-amber-300 hover:bg-amber-500/20"
+                  >
+                    Resetar Senha
                   </button>
                 </div>
               </div>
@@ -219,6 +256,36 @@ export function MasterSaasUsersTab({
             >
               <Check className="h-4 w-4" /> {busy ? "Salvando..." : "Salvar Permissões SaaS"}
             </button>
+          </form>
+        )}
+
+        {resetUser && (
+          <form onSubmit={handleResetSaasPassword} className="space-y-3 rounded-xl border border-amber-500/40 bg-zinc-950 p-4 text-xs">
+            <div className="flex items-center justify-between">
+              <strong className="text-sm text-amber-300">Resetar Senha SaaS: {resetUser.fullName}</strong>
+              <button type="button" onClick={() => setResetUser(null)} className="text-zinc-400 hover:text-white">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-zinc-400">Defina uma nova senha temporária e avise o colaborador ({resetUser.normalizedEmail}).</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={resetPassword}
+                onChange={(e) => setResetPassword(e.target.value)}
+                minLength={6}
+                required
+                placeholder="Nova senha (mín. 6 caracteres)"
+                className="flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-white"
+              />
+              <button
+                type="submit"
+                disabled={busy}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-4 py-2 font-semibold text-white hover:bg-amber-700 disabled:opacity-50"
+              >
+                <Check className="h-4 w-4" /> {busy ? "Aplicando..." : "Confirmar Nova Senha"}
+              </button>
+            </div>
           </form>
         )}
       </section>
@@ -331,6 +398,9 @@ export function MasterStoreUsersModal({
   const [editModules, setEditModules] = useState<string[]>([]);
   const [editActive, setEditActive] = useState(true);
 
+  const [resetUser, setResetUser] = useState<ManagedUserDto | null>(null);
+  const [resetPassword, setResetPassword] = useState("Loja@12345");
+
   const loadStoreUsers = useCallback(async () => {
     if (!store || !accessToken) return;
     setLoading(true);
@@ -418,6 +488,28 @@ export function MasterStoreUsersModal({
     }
   }
 
+  async function handleResetStorePassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (!store || !resetUser) return;
+    setBusy(true);
+    const res = await apiFetch(
+      `/api/v1/master/establishments/${store.id}/users/${resetUser.id}/reset-password`,
+      {
+        method: "POST",
+        body: JSON.stringify({ newPassword: resetPassword.trim() })
+      },
+      accessToken
+    );
+    setBusy(false);
+    if (res.ok) {
+      onNotify(`Senha redefinida para ${resetUser.fullName} (${resetUser.normalizedEmail})!`);
+      setResetUser(null);
+      setResetPassword("Loja@12345");
+    } else {
+      onNotify(res.errorMessage || "Erro ao redefinir senha do usuário da loja.", "error");
+    }
+  }
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
       <div className="max-h-[90vh] w-full max-w-5xl overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 p-5 text-zinc-100 shadow-2xl">
@@ -463,6 +555,7 @@ export function MasterStoreUsersModal({
                         <button
                           type="button"
                           onClick={() => {
+                            setResetUser(null);
                             setEditingUser(u);
                             setEditModules(u.allowedModules || []);
                             setEditActive(u.isActive);
@@ -470,6 +563,17 @@ export function MasterStoreUsersModal({
                           className="rounded-lg border border-zinc-700 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-zinc-800"
                         >
                           Permissões
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingUser(null);
+                            setResetUser(u);
+                            setResetPassword("Loja@12345");
+                          }}
+                          className="rounded-lg border border-amber-600/40 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-500/20"
+                        >
+                          Resetar Senha
                         </button>
                       </div>
                     </div>
@@ -514,6 +618,38 @@ export function MasterStoreUsersModal({
                 <button type="submit" disabled={busy} className="rounded-lg bg-emerald-600 px-4 py-2 font-bold text-white hover:bg-emerald-700 disabled:opacity-50">
                   {busy ? "Salvando..." : "Salvar Alterações"}
                 </button>
+              </form>
+            )}
+
+            {resetUser && (
+              <form onSubmit={handleResetStorePassword} className="space-y-3 rounded-xl border border-amber-500/40 bg-zinc-950 p-4 text-xs">
+                <div className="flex items-center justify-between">
+                  <strong className="text-amber-300">Resetar Senha: {resetUser.fullName}</strong>
+                  <button type="button" onClick={() => setResetUser(null)} className="text-zinc-400 hover:text-white">
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <p className="text-zinc-400">
+                  Caso o funcionário tenha esquecido o acesso ({resetUser.normalizedEmail}), defina uma nova senha:
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={resetPassword}
+                    onChange={(e) => setResetPassword(e.target.value)}
+                    minLength={6}
+                    required
+                    placeholder="Nova senha temporária"
+                    className="flex-1 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-white"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="rounded-lg bg-amber-600 px-4 py-2 font-bold text-white hover:bg-amber-700 disabled:opacity-50"
+                  >
+                    {busy ? "Aplicando..." : "Confirmar Nova Senha"}
+                  </button>
+                </div>
               </form>
             )}
           </div>

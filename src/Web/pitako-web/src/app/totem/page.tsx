@@ -42,12 +42,14 @@ interface TotemReceiptDto {
   itemsSubtotal: number;
   paymentChoice?: string | null;
   isPaymentConfirmed?: boolean;
+  isTestOrder?: boolean;
   installments?: number;
   pixBrCode?: string | null;
 }
 
 export default function SelfServiceTotemPage() {
   const [slug, setSlug] = useState("acai-demo");
+  const [testModeToken, setTestModeToken] = useState<string | null>(null);
   const [theme, setTheme] = useState<StoreBrandTheme>({
     tradeName: "Totem de Autoatendimento",
     primaryColorHex: "#4C1D95",
@@ -105,6 +107,8 @@ export default function SelfServiceTotemPage() {
   useEffect(() => {
     const search = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
     const querySlug = search?.get("slug") || search?.get("loja");
+    const rawTest = search?.get("testeToken")?.trim();
+    if (rawTest) setTestModeToken(rawTest);
     const sessionSlug = loadSession()?.storeSlug;
     const target = (querySlug || sessionSlug || "acai-demo").trim().toLowerCase();
     setSlug(target);
@@ -196,7 +200,7 @@ export default function SelfServiceTotemPage() {
     let cardLast4: string | undefined;
     let cardBrand: string | undefined;
 
-    if (isOnlineCardChoice) {
+    if (!testModeToken && isOnlineCardChoice) {
       const cardValidation = validateOnlineCardFields({
         holder: cardHolder,
         number: cardNumber,
@@ -220,6 +224,8 @@ export default function SelfServiceTotemPage() {
         installments: isCreditSplitChoice ? installments : 1,
         cardLast4,
         cardBrand,
+        testModeToken: testModeToken || undefined,
+        isTestOrder: Boolean(testModeToken),
         idempotencyKey: `totem-${totemSession.sessionToken}`
       })
     });
@@ -244,8 +250,27 @@ export default function SelfServiceTotemPage() {
       <div
         onClick={() => setIdleSeconds(TOTEM_IDLE_SECONDS)}
         onTouchStart={() => setIdleSeconds(TOTEM_IDLE_SECONDS)}
-        className="mx-auto w-full max-w-6xl space-y-5 overflow-x-hidden"
+        className="relative mx-auto w-full max-w-6xl space-y-5 overflow-x-hidden"
       >
+        {testModeToken && (
+          <>
+            <div className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center">
+              <span className="-rotate-12 select-none rounded-2xl border-4 border-amber-500/35 px-8 py-3 text-4xl font-black tracking-widest text-amber-600/25">
+                MODO TESTE · ADMIN
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-amber-400 bg-amber-50 px-4 py-2.5 text-xs font-extrabold text-amber-950 shadow-sm">
+              <span>MODO PEDIDO TESTE (ADMIN): Sem baixa de estoque e sem cobrança real.</span>
+              <button
+                type="button"
+                onClick={() => setTestModeToken(null)}
+                className="rounded-lg border border-amber-400 bg-white px-2.5 py-1 text-[11px] font-bold text-amber-950"
+              >
+                Sair do Modo Teste
+              </button>
+            </div>
+          </>
+        )}
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm text-xs">
           <div className="flex items-center gap-2 font-bold text-slate-700">
             <UtensilsCrossed className="h-4 w-4 shrink-0" />
@@ -269,7 +294,13 @@ export default function SelfServiceTotemPage() {
               <p className="mt-1 font-mono text-4xl font-black tracking-wider">{receipt.pickupCallCode}</p>
             </div>
 
-            {receipt.isPaymentConfirmed && (
+            {receipt.isTestOrder && (
+              <div className="mt-4 rounded-2xl border-2 border-amber-400 bg-amber-50 p-3 text-xs font-black uppercase tracking-wider text-amber-950">
+                MARCA D&apos;ÁGUA TESTE · SEM ESTOQUE · SEM COBRANÇA
+              </div>
+            )}
+
+            {receipt.isPaymentConfirmed && !receipt.isTestOrder && (
               <div className="mt-5 rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-emerald-900">
                 <p className="text-sm font-extrabold">Pagamento Online Aprovado ✓</p>
                 <p className="mt-0.5 text-xs font-semibold">

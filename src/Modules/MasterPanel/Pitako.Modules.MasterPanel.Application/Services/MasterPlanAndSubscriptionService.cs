@@ -358,4 +358,88 @@ public sealed class MasterPlanAndSubscriptionService
         await _subscriptionRepo.SaveChangesAsync(cancellationToken);
         return Result.Success();
     }
+
+    public async Task<Result<Subscription>> RenewTrialByMasterAsync(
+        User actor,
+        Guid subscriptionId,
+        int extraDays = 7,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = MasterActorGuard.EnsureMasterPermission(actor, PermissionAction.Administer);
+        if (guard.IsFailure)
+            return Result.Failure<Subscription>(guard.Error);
+
+        var subscription = await _subscriptionRepo.FindByIdAsync(subscriptionId, cancellationToken);
+        if (subscription is null)
+            return Result.Failure<Subscription>(Error.NotFound("Subscription.NotFound", "Assinatura não encontrada."));
+
+        var renewRes = subscription.ExtendTrialPeriod(extraDays, _clock.UtcNow);
+        if (renewRes.IsFailure)
+            return Result.Failure<Subscription>(renewRes.Error);
+
+        var customer = await _customerRepo.FindByIdAsync(subscription.CustomerAccountId, cancellationToken);
+        customer?.Activate();
+
+        await _subscriptionRepo.SaveChangesAsync(cancellationToken);
+        return Result.Success(subscription);
+    }
+
+    public async Task<Result<Subscription>> ConfirmPaidAndRenewAsync(
+        User actor,
+        Guid subscriptionId,
+        string paymentMethod,
+        string gatewayReference,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = MasterActorGuard.EnsureMasterPermission(actor, PermissionAction.Approve);
+        if (guard.IsFailure)
+            return Result.Failure<Subscription>(guard.Error);
+
+        var subscription = await _subscriptionRepo.FindByIdAsync(subscriptionId, cancellationToken);
+        if (subscription is null)
+            return Result.Failure<Subscription>(Error.NotFound("Subscription.NotFound", "Assinatura não encontrada."));
+
+        var plan = await _planRepo.FindByIdAsync(subscription.PlanId, cancellationToken);
+        var utcNow = _clock.UtcNow;
+
+        foreach (var inv in subscription.Invoices.Where(i => i.Status is InvoiceStatus.Pending or InvoiceStatus.Overdue).ToList())
+        {
+            subscription.RegisterPayment(inv.Id, utcNow, gatewayReference, paymentMethod);
+        }
+
+        if (!subscription.Invoices.Any(i => i.PaidAtUtc.HasValue && i.PaidAtUtc.Value.Date == utcNow.Date) && plan is not null)
+        {
+            var paidInv = subscription.IssueInvoice(utcNow.ToString("yyyy-MM"), plan.Price, utcNow);
+            subscription.RegisterPayment(paidInv.Id, utcNow, gatewayReference, paymentMethod);
+        }
+
+        var renewRes = subscription.RenewPaidPeriod(plan?.BillingCycle ?? BillingCycle.Monthly, utcNow);
+        if (renewRes.IsFailure)
+            return Result.Failure<Subscription>(renewRes.Error);
+
+        var customer = await _customerRepo.FindByIdAsync(subscription.CustomerAccountId, cancellationToken);
+        customer?.Activate();
+
+        await _subscriptionRepo.SaveChangesAsync(cancellationToken);
+        return Result.Success(subscription);
+    }
+
+    public async Task<Result<Subscription>> UpdateDueDateByMasterAsync(
+        User actor,
+        Guid subscriptionId,
+        DateTimeOffset newDueDateUtc,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = MasterActorGuard.EnsureMasterPermission(actor, PermissionAction.Edit);
+        if (guard.IsFailure)
+            return Result.Failure<Subscription>(guard.Error);
+
+        var subscription = await _subscriptionRepo.FindByIdAsync(subscriptionId, cancellationToken);
+        if (subscription is null)
+            return Result.Failure<Subscription>(Error.NotFound("Subscription.NotFound", "Assinatura não encontrada."));
+
+        subscription.SetDueDateOverride(newDueDateUtc, _clock.UtcNow);
+        await _subscriptionRepo.SaveChangesAsync(cancellationToken);
+        return Result.Success(subscription);
+    }
 }

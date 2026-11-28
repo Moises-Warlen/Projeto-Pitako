@@ -23,6 +23,7 @@ using Pitako.Modules.Orders.Application.Services;
 using Pitako.Modules.Orders.Domain;
 using Pitako.Modules.PdvCashier.Application.Abstractions;
 using Pitako.Modules.PdvCashier.Application.Services;
+using Pitako.Modules.Security.Application.Services;
 using Pitako.Modules.Security.Domain;
 using Pitako.Modules.Tenants.Application.Abstractions;
 using Pitako.Modules.Tenants.Domain;
@@ -184,31 +185,44 @@ public static class PitakoOperationsEndpoints
             ITenantRepository tenantRepo,
             ITenantContextSetter setter,
             TotemSelfServiceService svc,
+            IWhatsAppSecretProtector protector,
+            AuthenticationService authSvc,
+            IClock clock,
+            HttpContext http,
             CancellationToken ct) =>
         {
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
             if (tenant is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
 
+            var wantsTestOrder = req.IsTestOrder || !string.IsNullOrWhiteSpace(req.TestModeToken);
+            if (wantsTestOrder)
+            {
+                var allowed = await PitakoTestModeHelper.ValidateAsync(req.TestModeToken, tenant.Id, http, protector, authSvc, clock, ct);
+                if (!allowed)
+                    return ApiSecurityGuard.ProblemFromError(Error.Forbidden("TestOrder.AdminOnly", "Apenas o Administrador da loja pode realizar pedidos em Modo Teste."));
+            }
+
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
             var clampedInstallments = Math.Clamp(req.Installments, 1, 12);
-            var res = await svc.ConfirmCheckoutAsync(sessionToken, req.PaymentChoice, req.IdempotencyKey, ct, clampedInstallments, req.CardLast4, req.CardBrand);
+            var res = await svc.ConfirmCheckoutAsync(sessionToken, req.PaymentChoice, req.IdempotencyKey, ct, clampedInstallments, req.CardLast4, req.CardBrand, wantsTestOrder);
             if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
 
             var r = res.Value;
-            var pixCode = req.PaymentChoice == TotemPaymentChoice.PixOnTotem
+            var pixCode = !wantsTestOrder && req.PaymentChoice == TotemPaymentChoice.PixOnTotem
                 ? PitakoPixPayloadGenerator.BuildBrCode(tenant, r.DispatchedOrderNumber, r.Session.ItemsSubtotal.Amount)
                 : null;
-            var isPaymentConfirmed = req.PaymentChoice is TotemPaymentChoice.OnlineCreditCard or TotemPaymentChoice.OnlineDebitCard;
+            var isPaymentConfirmed = wantsTestOrder || req.PaymentChoice is TotemPaymentChoice.OnlineCreditCard or TotemPaymentChoice.OnlineDebitCard;
 
             return Results.Ok(new
             {
                 r.PickupCallCode,
                 r.DispatchedOrderNumber,
                 itemsSubtotal = r.Session.ItemsSubtotal.Amount,
-                paymentChoice = r.Session.PaymentChoice?.ToString(),
+                paymentChoice = wantsTestOrder ? "TestMode" : r.Session.PaymentChoice?.ToString(),
                 isPaymentConfirmed,
-                installments = clampedInstallments,
+                isTestOrder = wantsTestOrder,
+                installments = wantsTestOrder ? 1 : clampedInstallments,
                 pixBrCode = pixCode,
                 storeBranding = r.StoreBranding
             });
@@ -494,17 +508,99 @@ public static class PitakoOperationsEndpoints
 
     private static void MapOrdersPixAndDeliveryRouteEndpoints(RouteGroupBuilder v1)
     {
-        v1.MapGet("/orders/all", async (ApiSecurityGuard guard, IOrderRepository orderRepo, HttpContext http, CancellationToken ct) =>
+        v1.MapGet("/orders/all", async (
+            ApiSecurityGuard guard,
+            IOrderRepository orderRepo,
+            IMarketplaceInboundEventRepository inboundRepo,
+            IMarketplaceStoreBindingRepository bindingRepo,
+            HttpContext http,
+            CancellationToken ct) =>
         {
             var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Orders, ct);
             if (err is not null) return err;
 
             var list = await orderRepo.ListRecentAllAsync(500, ct);
+            var recentInbound = await inboundRepo.ListRecentAsync(500, ct);
+            var storeBindings = await bindingRepo.ListAllAsync(ct);
+
+            var bindingsById = storeBindings.ToDictionary(b => b.Id);
+            var bindingsByProvMerch = storeBindings
+                .GroupBy(b => $"{b.Provider}:{b.ExternalMerchantId}", StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+            var inboundByOrderId = recentInbound
+                .Where(e => e.InternalOrderId.HasValue)
+                .GroupBy(e => e.InternalOrderId!.Value)
+                .ToDictionary(g => g.Key, g => g.First());
+
+            var inboundByIdempKey = recentInbound
+                .GroupBy(e => $"mp-{e.Provider}-{e.ExternalEventId}", StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
             static string CustomerOrderGroupKey(Order ord)
             {
                 var digits = new string((ord.CustomerPhone ?? string.Empty).Where(char.IsDigit).ToArray());
                 if (digits.Length >= 8) return $"p:{digits}";
                 return $"n:{(ord.CustomerName ?? "cliente").Trim().ToLowerInvariant()}";
+            }
+
+            static string FormatProviderName(MarketplaceProvider prov) => prov switch
+            {
+                MarketplaceProvider.IFood => "iFood",
+                MarketplaceProvider.Food99 => "99Food",
+                MarketplaceProvider.MenuDino => "MenuDino",
+                MarketplaceProvider.OwnDeliveryWebhook => "Delivery Externo",
+                MarketplaceProvider.Rappi => "Rappi",
+                MarketplaceProvider.Aiqfome => "Aiqfome",
+                MarketplaceProvider.DeliveryMuch => "Delivery Much",
+                MarketplaceProvider.Keeta => "Keeta",
+                MarketplaceProvider.FoodToSave => "Food To Save",
+                _ => prov.ToString()
+            };
+
+            (string SourceKey, string SourceCategory, string SourceLabel, string? SourceProvider, string? SourceMerchantId) ResolveOrigin(Order ord)
+            {
+                if (ord.Channel == OrderChannel.Marketplace)
+                {
+                    MarketplaceInboundEvent? ev = null;
+                    if (!inboundByOrderId.TryGetValue(ord.Id, out ev) && !string.IsNullOrWhiteSpace(ord.IdempotencyKey))
+                        inboundByIdempKey.TryGetValue(ord.IdempotencyKey, out ev);
+
+                    if (ev is not null)
+                    {
+                        MarketplaceStoreBinding? binding = null;
+                        if (ev.StoreBindingId.HasValue)
+                            bindingsById.TryGetValue(ev.StoreBindingId.Value, out binding);
+                        if (binding is null)
+                            bindingsByProvMerch.TryGetValue($"{ev.Provider}:{ev.ExternalMerchantId}", out binding);
+
+                        var provDisplay = FormatProviderName(ev.Provider);
+                        var storeName = binding?.ExternalStoreName;
+                        var label = !string.IsNullOrWhiteSpace(storeName) ? $"{provDisplay} · {storeName}" : provDisplay;
+                        var key = $"mp:{ev.Provider}:{ev.ExternalMerchantId}";
+                        return (key, provDisplay, label, ev.Provider.ToString(), ev.ExternalMerchantId);
+                    }
+
+                    var num = ord.OrderNumber ?? string.Empty;
+                    if (num.StartsWith("IF-", StringComparison.OrdinalIgnoreCase)) return ("mp:IFood", "iFood", "iFood", "IFood", null);
+                    if (num.StartsWith("99-", StringComparison.OrdinalIgnoreCase)) return ("mp:Food99", "99Food", "99Food", "Food99", null);
+                    if (num.StartsWith("MD-", StringComparison.OrdinalIgnoreCase)) return ("mp:MenuDino", "MenuDino", "MenuDino", "MenuDino", null);
+                    if (num.StartsWith("DP-", StringComparison.OrdinalIgnoreCase)) return ("mp:OwnDeliveryWebhook", "Delivery Externo", "Delivery Externo", "OwnDeliveryWebhook", null);
+                    if (num.StartsWith("RP-", StringComparison.OrdinalIgnoreCase)) return ("mp:Rappi", "Rappi", "Rappi", "Rappi", null);
+                    if (num.StartsWith("AQ-", StringComparison.OrdinalIgnoreCase)) return ("mp:Aiqfome", "Aiqfome", "Aiqfome", "Aiqfome", null);
+                    return ("mp:Other", "Marketplace", "Marketplace", null, null);
+                }
+
+                return ord.Channel switch
+                {
+                    OrderChannel.WhatsApp => ("whatsapp", "WhatsApp", "WhatsApp", "WhatsApp", null),
+                    OrderChannel.OwnDeliveryMenu => ("own_delivery", "Cardápio Próprio", "Cardápio Próprio", "OwnDeliveryMenu", null),
+                    OrderChannel.PdvCounter => ("pdv", "PDV / Balcão", "PDV / Balcão", "PdvCounter", null),
+                    OrderChannel.SelfServiceTotem => ("totem", "Totem", "Totem", "SelfServiceTotem", null),
+                    OrderChannel.QrCodeTable => ("salao_qr", "Mesa QR", "Mesa QR", "QrCodeTable", null),
+                    OrderChannel.TableWaiter => ("salao", "Salão / Garçom", "Salão / Garçom", "TableWaiter", null),
+                    _ => ("other", ord.Channel.ToString(), ord.Channel.ToString(), ord.Channel.ToString(), null)
+                };
             }
 
             var countsByCustomer = list
@@ -516,11 +612,18 @@ public static class PitakoOperationsEndpoints
             {
                 var key = CustomerOrderGroupKey(o);
                 var totalCustomerOrders = countsByCustomer.TryGetValue(key, out var cnt) ? cnt : 1;
+                var origin = ResolveOrigin(o);
                 return new
                 {
                     o.Id,
                     o.OrderNumber,
+                    isTestOrder = o.OrderNumber.StartsWith("TESTE-", StringComparison.OrdinalIgnoreCase),
                     channel = o.Channel.ToString(),
+                    sourceKey = origin.SourceKey,
+                    sourceCategory = origin.SourceCategory,
+                    sourceLabel = origin.SourceLabel,
+                    sourceProvider = origin.SourceProvider,
+                    sourceMerchantId = origin.SourceMerchantId,
                     fulfillmentMode = o.FulfillmentMode.ToString(),
                     fulfillmentModeCode = (int)o.FulfillmentMode,
                     status = o.Status.ToString(),
@@ -1882,8 +1985,65 @@ internal static class PitakoPixPayloadGenerator
 
 public sealed record RegisterTotemReq(string TerminalCode, string DisplayName, TotemFulfillmentChoice DefaultChoice = TotemFulfillmentChoice.CounterPickup, bool RequireCustomerName = false, bool RequireTableOrPagerNumber = false, int IdleTimeoutSeconds = 120);
 public sealed record StartTotemSessionReq(string? TerminalCode = null, TotemFulfillmentChoice? Choice = null, string? CustomerName = null, string? PagerOrTableTag = null);
-public sealed record ConfirmTotemCheckoutReq(TotemPaymentChoice PaymentChoice, string? IdempotencyKey = null, int Installments = 1, string? CardLast4 = null, string? CardBrand = null);
+public sealed record ConfirmTotemCheckoutReq(TotemPaymentChoice PaymentChoice, string? IdempotencyKey = null, int Installments = 1, string? CardLast4 = null, string? CardBrand = null, string? TestModeToken = null, bool IsTestOrder = false);
 public sealed record PayOnlineCardPublicReq(string PaymentType, int Installments = 1, string? CardLast4 = null, string? CardBrand = null);
+
+internal static class PitakoTestModeHelper
+{
+    public static string Issue(IWhatsAppSecretProtector protector, Guid tenantId, Guid userId, DateTimeOffset utcNow)
+    {
+        var raw = $"TESTMODE|{tenantId:N}|{userId:N}|{utcNow.AddHours(6):O}";
+        return protector.Protect(raw);
+    }
+
+    public static async Task<bool> ValidateAsync(
+        string? testModeToken,
+        Guid targetTenantId,
+        HttpContext http,
+        IWhatsAppSecretProtector protector,
+        AuthenticationService authSvc,
+        IClock clock,
+        CancellationToken ct)
+    {
+        if (!string.IsNullOrWhiteSpace(testModeToken))
+        {
+            try
+            {
+                var unprotected = protector.Unprotect(testModeToken.Trim());
+                var parts = unprotected.Split('|');
+                if (parts.Length == 4 &&
+                    parts[0] == "TESTMODE" &&
+                    Guid.TryParseExact(parts[1], "N", out var tokenTenantId) &&
+                    tokenTenantId == targetTenantId &&
+                    DateTimeOffset.TryParse(parts[3], out var expiresAt) &&
+                    expiresAt > clock.UtcNow)
+                {
+                    return true;
+                }
+            }
+            catch
+            {
+                // Ignora token adulterado e tenta Bearer JWT de Admin
+            }
+        }
+
+        var authHeader = http.Request.Headers.Authorization.ToString();
+        if (authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+        {
+            var rawJwt = authHeader["Bearer ".Length..].Trim();
+            var userRes = await authSvc.ValidateActiveAccessTokenAsync(rawJwt, ct);
+            if (userRes.IsSuccess &&
+                userRes.Value.Scope == UserScope.Establishment &&
+                userRes.Value.TenantId == targetTenantId &&
+                userRes.Value.EstablishmentRole == EstablishmentRole.Administrator)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+}
 
 public sealed record CreateReservationReq(Guid TableId, string CustomerName, string CustomerPhone, int PartySize, DateTimeOffset ReservedForUtc, int DurationMinutes = 90, string? Notes = null);
 public sealed record OpenTabReq(string CustomerName, int GuestCount = 1, Guid? DiningTableId = null, decimal ServiceChargePercent = 10m);

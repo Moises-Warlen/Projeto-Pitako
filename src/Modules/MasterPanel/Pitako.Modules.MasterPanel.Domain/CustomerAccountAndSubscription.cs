@@ -360,6 +360,46 @@ public sealed class Subscription : AggregateRoot<Guid>, IAuditableEntity
         CancelledAtUtc = utcNow;
     }
 
+    public Result ExtendTrialPeriod(int extraDays, DateTimeOffset utcNow)
+    {
+        if (Status == SubscriptionStatus.Cancelled)
+            return Result.Failure(Error.Conflict("Subscription.Cancelled", "Assinatura cancelada não permite renovar teste."));
+
+        var baseDate = TrialEndsAtUtc.HasValue && TrialEndsAtUtc.Value > utcNow ? TrialEndsAtUtc.Value : utcNow;
+        var days = Math.Clamp(extraDays, 1, 30);
+        TrialEndsAtUtc = baseDate.AddDays(days);
+        CurrentPeriodEndUtc = TrialEndsAtUtc.Value;
+        Status = SubscriptionStatus.Trialing;
+        SuspendedAtUtc = null;
+        SuspensionReason = null;
+        UpdatedAtUtc = utcNow;
+        return Result.Success();
+    }
+
+    public Result RenewPaidPeriod(BillingCycle cycle, DateTimeOffset utcNow)
+    {
+        if (Status == SubscriptionStatus.Cancelled)
+            return Result.Failure(Error.Conflict("Subscription.Cancelled", "Assinatura cancelada não permite renovação."));
+
+        var anchor = CurrentPeriodEndUtc > utcNow && Status == SubscriptionStatus.Active ? CurrentPeriodEndUtc : utcNow;
+        CurrentPeriodStartUtc = utcNow;
+        CurrentPeriodEndUtc = CalculatePeriodEnd(anchor, cycle);
+        TrialEndsAtUtc = null;
+        Status = SubscriptionStatus.Active;
+        SuspendedAtUtc = null;
+        SuspensionReason = null;
+        UpdatedAtUtc = utcNow;
+        return Result.Success();
+    }
+
+    public void SetDueDateOverride(DateTimeOffset dueDateUtc, DateTimeOffset utcNow)
+    {
+        if (Status == SubscriptionStatus.Trialing)
+            TrialEndsAtUtc = dueDateUtc;
+        CurrentPeriodEndUtc = dueDateUtc;
+        UpdatedAtUtc = utcNow;
+    }
+
     /// <summary>
     /// Executa upgrade ou downgrade validando se o uso atual cabe nos limites do plano de destino.
     /// </summary>

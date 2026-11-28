@@ -63,6 +63,21 @@ function brl(val: number): string {
   return val.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 }
 
+function originBadgeClasses(category?: string): string {
+  const low = (category || "").toLowerCase();
+  if (low.includes("ifood")) return "border-red-200 bg-red-100 text-red-800";
+  if (low.includes("99")) return "border-amber-300 bg-amber-100 text-amber-950";
+  if (low.includes("menudino")) return "border-indigo-200 bg-indigo-100 text-indigo-800";
+  if (low.includes("whatsapp")) return "border-emerald-200 bg-emerald-100 text-emerald-800";
+  if (low.includes("cardápio") || low.includes("delivery") || low.includes("own")) {
+    return "border-sky-200 bg-sky-100 text-sky-800";
+  }
+  if (low.includes("totem") || low.includes("mesa") || low.includes("salão")) {
+    return "border-violet-200 bg-violet-100 text-violet-800";
+  }
+  return "border-slate-200 bg-slate-100 text-slate-700";
+}
+
 export default function OrdersKanbanPage() {
   const [token, setToken] = useState<string>("");
   const [orders, setOrders] = useState<FullOrderDto[]>([]);
@@ -80,6 +95,7 @@ export default function OrdersKanbanPage() {
   // View mode & filters (aligned with reference screenshots)
   const [viewMode, setViewMode] = useState<"LIVE4" | "ALL7">("LIVE4");
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
+  const [sourceFilter, setSourceFilter] = useState<string>("ALL");
   const [dateFilter, setDateFilter] = useState<"ALL" | "TODAY" | "7D" | "30D">("ALL");
   const [paymentFilter, setPaymentFilter] = useState<
     "ALL" | "PIX" | "CASH" | "CARD" | "CONFIRMED" | "COD" | "PENDING"
@@ -163,6 +179,22 @@ export default function OrdersKanbanPage() {
     return () => clearTimeout(t);
   }, [msg, token]);
 
+  const originSummary = useMemo(() => {
+    const map = new Map<string, { key: string; label: string; category: string; count: number }>();
+    for (const o of orders) {
+      const key = o.sourceKey || o.channel || "other";
+      const label = o.sourceLabel || o.channel || "Canal";
+      const category = o.sourceCategory || label;
+      const existing = map.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        map.set(key, { key, label, category, count: 1 });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  }, [orders]);
+
   const filteredOrders = useMemo(() => {
     const now = Date.now();
     const todayStr = new Date().toISOString().slice(0, 10);
@@ -170,6 +202,11 @@ export default function OrdersKanbanPage() {
     return orders.filter((o) => {
       if (statusFilter !== "ALL" && o.statusCode !== Number(statusFilter)) {
         return false;
+      }
+
+      if (sourceFilter !== "ALL") {
+        const key = o.sourceKey || o.channel || "other";
+        if (key !== sourceFilter) return false;
       }
 
       if (dateFilter !== "ALL") {
@@ -199,7 +236,7 @@ export default function OrdersKanbanPage() {
 
       return true;
     });
-  }, [orders, statusFilter, dateFilter, paymentFilter]);
+  }, [orders, statusFilter, sourceFilter, dateFilter, paymentFilter]);
 
   const visibleColumns = useMemo(() => {
     if (viewMode === "LIVE4") {
@@ -353,6 +390,20 @@ export default function OrdersKanbanPage() {
             <Volume2 className="h-3.5 w-3.5" /> Testar Campainha
           </button>
           <select
+            aria-label="Origem / Canal"
+            value={sourceFilter}
+            onChange={(e) => setSourceFilter(e.target.value)}
+            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800"
+          >
+            <option value="ALL">Origem / Loja (Todos os Canais)</option>
+            {originSummary.map((orig) => (
+              <option key={orig.key} value={orig.key}>
+                {orig.label} ({orig.count})
+              </option>
+            ))}
+          </select>
+
+          <select
             aria-label="Status Pedidos"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
@@ -438,6 +489,36 @@ export default function OrdersKanbanPage() {
         </div>
       </div>
 
+      {originSummary.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setSourceFilter("ALL")}
+            className={`rounded-full border px-3 py-1 text-[11px] font-bold transition ${
+              sourceFilter === "ALL"
+                ? "border-slate-900 bg-slate-900 text-white"
+                : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            Todos os Canais ({orders.length})
+          </button>
+          {originSummary.map((orig) => (
+            <button
+              key={orig.key}
+              type="button"
+              onClick={() => setSourceFilter(sourceFilter === orig.key ? "ALL" : orig.key)}
+              className={`rounded-full border px-3 py-1 text-[11px] font-bold transition ${
+                sourceFilter === orig.key
+                  ? "border-slate-900 bg-slate-900 text-white"
+                  : originBadgeClasses(orig.category)
+              }`}
+            >
+              {orig.label} ({orig.count})
+            </button>
+          ))}
+        </div>
+      )}
+
       {!token && (
         <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
           <span>{msg?.text}</span>
@@ -490,10 +571,33 @@ export default function OrdersKanbanPage() {
                     return (
                       <article
                         key={o.id}
-                        className="rounded-xl border border-slate-200 bg-white p-3 text-xs shadow-sm"
+                        className={`relative overflow-hidden rounded-xl border p-3 text-xs shadow-sm ${
+                          o.isTestOrder || o.orderNumber.toUpperCase().startsWith("TESTE-")
+                            ? "border-amber-400 bg-amber-50/40"
+                            : "border-slate-200 bg-white"
+                        }`}
                       >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="font-mono text-xs font-bold text-slate-900">{o.orderNumber}</span>
+                        {(o.isTestOrder || o.orderNumber.toUpperCase().startsWith("TESTE-")) && (
+                          <>
+                            <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                              <span className="-rotate-12 select-none text-3xl font-black tracking-widest text-amber-500/20">
+                                TESTE
+                              </span>
+                            </div>
+                            <div className="mb-1.5 rounded-lg bg-amber-400/90 px-2 py-0.5 text-center text-[10px] font-black uppercase tracking-wider text-amber-950">
+                              MODO TESTE · SEM ESTOQUE / SEM COBRANÇA
+                            </div>
+                          </>
+                        )}
+                        <div className="flex flex-wrap items-center justify-between gap-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-xs font-bold text-slate-900">{o.orderNumber}</span>
+                            <span
+                              className={`rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${originBadgeClasses(o.sourceCategory || o.channel)}`}
+                            >
+                              {o.sourceLabel || o.channel}
+                            </span>
+                          </div>
                           <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
                             {o.fulfillmentMode}
                           </span>

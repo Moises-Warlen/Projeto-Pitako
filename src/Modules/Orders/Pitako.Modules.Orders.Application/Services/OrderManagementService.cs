@@ -31,7 +31,8 @@ public sealed record CheckoutCartRequest(
     string? IdempotencyKey = null,
     string? PaymentMethod = null,
     bool LgpdConsentAccepted = true,
-    bool AllowFallbackZeroFreightIfNoPolicy = false);
+    bool AllowFallbackZeroFreightIfNoPolicy = false,
+    bool IsTestOrder = false);
 
 public sealed record KanbanBoardView(
     IReadOnlyList<Order> Received,
@@ -169,7 +170,7 @@ public sealed class OrderManagementService
 
         var totalDeliveryDiscount = autoDeliveryDiscount.Add(couponDeliveryDiscount);
         var sequence = await _orderRepo.CountAllAsync(cancellationToken) + 1;
-        var orderNumber = $"#{sequence:D4}";
+        var orderNumber = request.IsTestOrder ? $"TESTE-{sequence:D4}" : $"#{sequence:D4}";
         var utcNow = _clock.UtcNow;
 
         var orderRes = Order.CreateFromCart(
@@ -188,18 +189,22 @@ public sealed class OrderManagementService
             actor.Id,
             normalizedKey,
             utcNow,
-            request.PaymentMethod,
+            request.IsTestOrder ? "PEDIDO TESTE · Sem cobrança (Sem estoque)" : request.PaymentMethod,
             request.LgpdConsentAccepted);
 
         if (orderRes.IsFailure)
             return orderRes;
 
         var order = orderRes.Value;
+        if (request.IsTestOrder)
+        {
+            order.ConfirmPayment(actor.Id, "Simulação Modo Pedido Teste (Admin)", utcNow);
+        }
 
-        // Baixa automática de estoque configurável por ficha técnica + ingredientes personalizados (sem duplicidade)
+        // Baixa automática de estoque configurável por ficha técnica + ingredientes personalizados (pula em Pedido Teste)
         var stockLines = BuildOrderStockLines(order.Items);
 
-        if (stockLines.Count > 0)
+        if (!request.IsTestOrder && stockLines.Count > 0)
         {
             var stockRes = await _inventoryDeduction.DeductForOrderSaleAsync(
                 actor,
@@ -225,8 +230,8 @@ public sealed class OrderManagementService
                 return Result.Failure<Order>(attachRes.Error);
         }
 
-        // Registra resgate definitivo do cupom se houver
-        if (!string.IsNullOrWhiteSpace(appliedCoupon))
+        // Registra resgate definitivo do cupom se houver (não consome cupom em pedido teste)
+        if (!request.IsTestOrder && !string.IsNullOrWhiteSpace(appliedCoupon))
         {
             var redeemRes = await _couponService.RedeemCouponForOrderAsync(
                 appliedCoupon,

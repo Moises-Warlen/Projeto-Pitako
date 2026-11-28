@@ -157,14 +157,14 @@ public sealed class SelfServiceOrderDispatcherAdapter(
         }
 
         var seq = await orderRepo.CountAllAsync(cancellationToken) + 1;
-        var channel = request.ChannelCode.Equals("TOTEM", StringComparison.OrdinalIgnoreCase)
+        var channel = request.ChannelCode.Contains("TOTEM", StringComparison.OrdinalIgnoreCase)
             ? OrderChannel.SelfServiceTotem
             : OrderChannel.QrCodeTable;
         var mode = request.FulfillmentModeCode.Equals("PICKUP", StringComparison.OrdinalIgnoreCase)
             ? FulfillmentMode.CounterPickup
             : FulfillmentMode.DineIn;
 
-        var orderNumber = $"SS-{seq:D5}";
+        var orderNumber = request.IsTestOrder ? $"TESTE-SS-{seq:D4}" : $"SS-{seq:D5}";
         var orderRes = Order.CreateFromCart(
             cart,
             orderNumber,

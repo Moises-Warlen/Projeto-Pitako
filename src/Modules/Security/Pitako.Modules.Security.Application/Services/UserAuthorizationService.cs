@@ -239,6 +239,64 @@ public sealed class UserAuthorizationService
         return Result.Success();
     }
 
+    public async Task<Result> AdminResetUserPasswordAsync(
+        User actor,
+        Guid targetUserId,
+        string newPassword,
+        string? ipAddress = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        var utcNow = _clock.UtcNow;
+
+        var targetUser = await _userRepository.FindByIdAsync(targetUserId, cancellationToken);
+        if (targetUser is null)
+            return Result.Failure(Error.NotFound("User.NotFound", "Usuário alvo não encontrado."));
+
+        if (targetUser.Scope == UserScope.Saas)
+        {
+            if (actor.Scope != UserScope.Saas ||
+                (!actor.HasPermission(SystemModules.MasterPanel, PermissionAction.Administer) &&
+                 !actor.HasPermission(SystemModules.Security, PermissionAction.Edit)))
+            {
+                return Result.Failure(Error.Forbidden("Security.MasterAccessDenied", "Permissão insuficiente para redefinir senha SaaS."));
+            }
+        }
+        else if (targetUser.TenantId.HasValue)
+        {
+            if (actor.Scope == UserScope.Establishment)
+            {
+                TenantGuard.EnsureOwnership(_tenantContext, targetUser.TenantId.Value);
+                if (actor.TenantId != targetUser.TenantId)
+                {
+                    await RecordCrossTenantAttemptAsync(actor, targetUser.TenantId.Value, "Tentativa de resetar senha de outro estabelecimento.", ipAddress, utcNow, cancellationToken);
+                    throw new CrossTenantAccessException(actor.TenantId, targetUser.TenantId, "Administrador de uma loja não pode resetar senhas de outra loja.");
+                }
+            }
+
+            if (!actor.HasPermission(SystemModules.Security, PermissionAction.Administer) &&
+                !actor.HasPermission(SystemModules.Security, PermissionAction.Edit))
+            {
+                return Result.Failure(Error.Forbidden("Security.ResetPasswordForbidden", "Apenas administradores autorizados podem resetar senhas da equipe."));
+            }
+        }
+
+        var strengthResult = _passwordStrengthValidator.Validate(newPassword);
+        if (strengthResult.IsFailure)
+            return strengthResult;
+
+        var setRes = targetUser.AdminSetPassword(_passwordHasher.HashPassword(newPassword), utcNow);
+        if (setRes.IsFailure)
+            return setRes;
+
+        await _auditRepository.AddAsync(new SecurityAuditLog(
+            Guid.NewGuid(), SecurityEventType.PasswordResetCompleted, targetUser.Scope, targetUser.TenantId,
+            actor.Id, targetUser.Id, targetUser.NormalizedEmail, ipAddress, true,
+            "Senha redefinida diretamente pelo administrador.", utcNow), cancellationToken);
+        await _userRepository.SaveChangesAsync(cancellationToken);
+        return Result.Success();
+    }
+
     public async Task<Result> UpdateEstablishmentUserPermissionsAsync(
         User actor,
         Guid targetUserId,

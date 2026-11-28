@@ -628,5 +628,68 @@ public static class PitakoDevDemoSeeder
                     ["white_label", "api_access", "per_delivery_billing", "prepaid_clients"]),
                 ct);
         }
+
+        static PlanQuotaConfiguration NewUnlimitedAllQuotas() => new(
+            QuotaLimit.Unlimited(),
+            QuotaLimit.Unlimited(),
+            QuotaLimit.Unlimited(),
+            QuotaLimit.Unlimited(),
+            QuotaLimit.Unlimited(),
+            QuotaLimit.Unlimited(),
+            QuotaLimit.Unlimited());
+
+        if (!existing.Any(p => p.Code.Equals("free-teste-7d", StringComparison.OrdinalIgnoreCase)))
+        {
+            await planService.CreatePlanAsync(
+                master,
+                new CreatePlanCommand(
+                    "free-teste-7d",
+                    "Plano Free Teste 7 Dias (Tudo Liberado)",
+                    "Teste gratuito por 7 dias com todos os módulos liberados. Bloqueia automaticamente ao vencer (renovável somente pelo Admin Master).",
+                    0.00m,
+                    "BRL",
+                    BillingCycle.Monthly,
+                    7,
+                    NewUnlimitedAllQuotas(),
+                    SystemModules.EstablishmentModules,
+                    ["free_trial_7d", "all_modules_unlocked"]),
+                ct);
+        }
+
+        if (!existing.Any(p => p.Code.Equals("pro-semestral", StringComparison.OrdinalIgnoreCase)))
+        {
+            await planService.CreatePlanAsync(
+                master,
+                new CreatePlanCommand(
+                    "pro-semestral",
+                    "Profissional Semestral (6 Meses)",
+                    "Pacote completo semestral com desconto exclusivo, todos os módulos liberados e renovação automática.",
+                    799.00m,
+                    "BRL",
+                    BillingCycle.Semiannual,
+                    7,
+                    NewUnlimitedAllQuotas(),
+                    SystemModules.EstablishmentModules,
+                    ["semiannual_cycle", "all_modules_unlocked"]),
+                ct);
+        }
+
+        if (!existing.Any(p => p.Code.Equals("pro-anual", StringComparison.OrdinalIgnoreCase)))
+        {
+            await planService.CreatePlanAsync(
+                master,
+                new CreatePlanCommand(
+                    "pro-anual",
+                    "Profissional Anual (12 Meses)",
+                    "Pacote anual completo com máxima economia, todos os módulos liberados e suporte prioritário.",
+                    1490.00m,
+                    "BRL",
+                    BillingCycle.Annual,
+                    7,
+                    NewUnlimitedAllQuotas(),
+                    SystemModules.EstablishmentModules,
+                    ["annual_cycle", "all_modules_unlocked"]),
+                ct);
+        }
     }
 }

@@ -69,6 +69,7 @@ export function CartAndCheckoutDrawer({
   storeTradeName,
   allowDelivery,
   allowPickup,
+  isTestMode = false,
   onEditCartItem,
   onUpdateQty,
   onRemoveItem,
@@ -77,7 +78,7 @@ export function CartAndCheckoutDrawer({
   onRemoveCoupon,
   onQuoteFreight,
   onSubmitCheckout
-}: CartAndCheckoutDrawerProps) {
+}: CartAndCheckoutDrawerProps & { isTestMode?: boolean }) {
   const [step, setStep] = useState<"cart" | "checkout">("cart");
   const [confirmClear, setConfirmClear] = useState(false);
   const [couponInput, setCouponInput] = useState("");
@@ -147,7 +148,7 @@ export function CartAndCheckoutDrawer({
     let cardBrand: string | undefined;
     let changeForAmount: number | undefined;
 
-    if (isOnlineCard) {
+    if (!isTestMode && isOnlineCard) {
       const cardValidation = validateOnlineCardFields({
         holder: cardHolder,
         number: cardNumber,
@@ -433,6 +434,12 @@ export function CartAndCheckoutDrawer({
                 </div>
               )}
 
+              {isTestMode && (
+                <div className="rounded-xl border-2 border-amber-400 bg-amber-50 p-3 text-center text-xs font-extrabold text-amber-950">
+                  MODO PEDIDO TESTE (ADMIN): Não cobra cartão/PIX e não desconta nada do estoque!
+                </div>
+              )}
+
               <div>
                 <p className="mb-2 flex items-center gap-1.5 text-xs font-bold text-slate-800">
                   <CreditCard className="h-3.5 w-3.5" /> Forma de Pagamento
@@ -645,7 +652,7 @@ export function CartAndCheckoutDrawer({
                   style={{ backgroundColor: "var(--store-primary)" }}
                   className="flex flex-1 items-center justify-center gap-2 rounded-xl py-3 text-sm font-bold text-white shadow disabled:opacity-50"
                 >
-                  <Clock className="h-4 w-4" /> {busy ? "Enviando..." : "Enviar Pedido Agora"}
+                  <Clock className="h-4 w-4" /> {busy ? "Enviando..." : isTestMode ? "Enviar Pedido Teste (Sem Cobrança)" : "Enviar Pedido Agora"}
                 </button>
               )}
             </div>

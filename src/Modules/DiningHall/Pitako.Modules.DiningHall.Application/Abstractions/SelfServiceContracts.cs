@@ -93,7 +93,8 @@ public sealed record SelfServiceOrderDispatchRequest(
     IReadOnlyList<SelfServiceDispatchedLine> Lines,
     Money ItemsSubtotal,
     string? PaymentMethodLabel = null,
-    bool ConfirmPaymentImmediately = false);
+    bool ConfirmPaymentImmediately = false,
+    bool IsTestOrder = false);
 
 public sealed record SelfServiceDispatchedOrder(Guid OrderId, string OrderNumber);
 

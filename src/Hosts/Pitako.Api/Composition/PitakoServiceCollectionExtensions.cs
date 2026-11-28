@@ -424,6 +424,8 @@ public static class PitakoServiceCollectionExtensions
         services.AddScoped<ITenantDataLifecycleGateway, MultiModuleTenantDataLifecycleGateway>();
         services.AddScoped<IOfflineOperationServerApplier, OfflineOperationServerApplierAdapter>();
         services.AddScoped<StoreStarterProvisioner>();
+        services.AddScoped<SaasBillingLifecycleCoordinator>();
+        services.AddHostedService<SaasBillingBackgroundService>();
 
         return services;
     }

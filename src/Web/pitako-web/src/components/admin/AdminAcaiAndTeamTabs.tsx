@@ -669,6 +669,8 @@ export function AdminTeamTab({
   const [editingUser, setEditingUser] = useState<ManagedUserDto | null>(null);
   const [editModules, setEditModules] = useState<string[]>([]);
   const [editIsActive, setEditIsActive] = useState(true);
+  const [resettingUser, setResettingUser] = useState<ManagedUserDto | null>(null);
+  const [resetNewPass, setResetNewPass] = useState("Pitako@2026");
   const [busy, setBusy] = useState(false);
 
   function handleRoleChange(nextRoleStr: string) {
@@ -739,6 +741,24 @@ export function AdminTeamTab({
     }
   }
 
+  async function handleResetUserPassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (!resettingUser || !resetNewPass.trim()) return;
+    setBusy(true);
+    const res = await apiFetch(
+      `/api/v1/store/users/${resettingUser.id}/reset-password`,
+      { method: "POST", body: JSON.stringify({ newPassword: resetNewPass.trim() }) },
+      token
+    );
+    setBusy(false);
+    if (res.ok) {
+      onNotify(`Senha de ${resettingUser.fullName} redefinida com sucesso (e-mail enviado)!`);
+      setResettingUser(null);
+    } else {
+      onNotify(res.errorMessage || "Não foi possível resetar a senha.");
+    }
+  }
+
   return (
     <div className="grid gap-6 lg:grid-cols-3">
       <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2">
@@ -768,10 +788,22 @@ export function AdminTeamTab({
                       setEditingUser(u);
                       setEditModules(u.allowedModules || []);
                       setEditIsActive(u.isActive);
+                      setResettingUser(null);
                     }}
                     className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
                   >
                     Editar Permissões
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResettingUser(u);
+                      setResetNewPass("Pitako@2026");
+                      setEditingUser(null);
+                    }}
+                    className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100"
+                  >
+                    Resetar Senha
                   </button>
                 </div>
               </div>
@@ -848,6 +880,39 @@ export function AdminTeamTab({
             >
               <Check className="h-3.5 w-3.5" /> {busy ? "Salvando..." : "Salvar Permissões do Usuário"}
             </button>
+          </form>
+        )}
+
+        {resettingUser && (
+          <form onSubmit={handleResetUserPassword} className="space-y-3 rounded-2xl border border-amber-300 bg-amber-50/80 p-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-sm font-extrabold text-amber-950">
+                Resetar Senha · {resettingUser.fullName} ({resettingUser.normalizedEmail})
+              </h4>
+              <button type="button" onClick={() => setResettingUser(null)} className="text-xs font-semibold text-amber-900 underline">
+                Cancelar
+              </button>
+            </div>
+            <p className="text-[11px] text-amber-900">
+              Defina uma nova senha forte (mín. 8 caracteres, maiúscula, número e símbolo). O funcionário também receberá por e-mail.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="text"
+                required
+                value={resetNewPass}
+                onChange={(e) => setResetNewPass(e.target.value)}
+                placeholder="Ex: NovaSenha@2026"
+                className="flex-1 rounded-xl border border-amber-300 bg-white px-3 py-2 font-mono text-xs text-slate-900"
+              />
+              <button
+                type="submit"
+                disabled={busy}
+                className="rounded-xl bg-amber-700 px-4 py-2 text-xs font-bold text-white hover:bg-amber-800 disabled:opacity-50"
+              >
+                {busy ? "Resetando..." : "Confirmar Nova Senha"}
+              </button>
+            </div>
           </form>
         )}
       </section>

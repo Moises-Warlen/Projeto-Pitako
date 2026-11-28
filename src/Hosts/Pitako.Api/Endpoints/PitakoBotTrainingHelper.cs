@@ -696,7 +696,7 @@ internal static class PitakoBotTrainingHelper
                     x.Option.AdditionalPrice.Amount > 0
                         ? $"{x.Option.Name} (+R$ {x.Option.AdditionalPrice.Amount:0.00})"
                         : $"{x.Option.Name} ({x.Group.Name})"));
-                return ($"{timeGreeting}! Sim, trabalhamos com: {modList}. Você escolhe na hora de montar seu pedido em /loja/{tenant.Slug}!", null, false);
+                return ($"{timeGreeting}! Sim, trabalhamos com: {modList}. Você escolhe na hora de montar seu pedido em /loja/{tenant.Slug}?origem=whatsapp!", null, false);
             }
         }
 
@@ -722,7 +722,7 @@ internal static class PitakoBotTrainingHelper
                 }
                 return $"{p.Name} (R$ {p.BasePrice.Amount:0.00})";
             }));
-            return ($"{timeGreeting}! Encontrei no nosso cardápio da {tenant.TradeName}: {formattedMatches}. Para montar ou pedir agora, acesse /loja/{tenant.Slug}!", null, false);
+            return ($"{timeGreeting}! Encontrei no nosso cardápio da {tenant.TradeName}: {formattedMatches}. Para montar ou pedir agora, acesse /loja/{tenant.Slug}?origem=whatsapp!", null, false);
         }
 
         // 9. General welcoming employee showcase
@@ -743,8 +743,8 @@ internal static class PitakoBotTrainingHelper
             : string.Empty;
 
         var cta = training.AssistantPersona.Contains("Direto", StringComparison.OrdinalIgnoreCase)
-            ? $"Peça direto em /loja/{tenant.Slug} ou digite \"atendente\"."
-            : $"Você pode escolher tamanhos e adicionais em /loja/{tenant.Slug}, perguntar qualquer dúvida sobre sabores/frete/pedidos ou digitar \"atendente\" para falar com nossa equipe!";
+            ? $"Peça direto em /loja/{tenant.Slug}?origem=whatsapp ou digite \"atendente\"."
+            : $"Você pode escolher tamanhos e adicionais em /loja/{tenant.Slug}?origem=whatsapp, perguntar qualquer dúvida sobre sabores/frete/pedidos ou digitar \"atendente\" para falar com nossa equipe!";
 
         return ($"{prefix}.{directivePart} {cta}".Trim(), null, !string.IsNullOrWhiteSpace(customGreeting) || !string.IsNullOrWhiteSpace(directivePart));
     }

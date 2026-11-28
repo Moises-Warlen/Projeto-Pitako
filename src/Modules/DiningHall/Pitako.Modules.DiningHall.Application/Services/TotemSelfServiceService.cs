@@ -250,7 +250,8 @@ public sealed class TotemSelfServiceService
         CancellationToken cancellationToken = default,
         int installments = 1,
         string? cardLast4 = null,
-        string? cardBrand = null)
+        string? cardBrand = null,
+        bool isTestOrder = false)
     {
         TenantGuard.EnsureResolved(_tenantContext);
 
@@ -290,7 +291,7 @@ public sealed class TotemSelfServiceService
             return Result.Failure<TotemConfirmationReceipt>(Error.Validation("Totem.EmptyBasket", "Adicione ao menos um item antes de confirmar no totem."));
 
         var nextSeq = await _sessionRepo.CountConfirmedAsync(cancellationToken) + 1;
-        var pickupCode = $"T-{nextSeq:D4}";
+        var pickupCode = isTestOrder ? $"TESTE-T{nextSeq:D3}" : $"T-{nextSeq:D4}";
         var fulfillmentCode = session.FulfillmentChoice == TotemFulfillmentChoice.DineIn ? "DineIn" : "CounterPickup";
         var dispatchedLines = session.Lines
             .Select(l => new SelfServiceDispatchedLine(
@@ -311,20 +312,22 @@ public sealed class TotemSelfServiceService
             ? decimal.Round(session.ItemsSubtotal.Amount / cleanInstallments, 2)
             : session.ItemsSubtotal.Amount;
 
-        var paymentMethodLabel = paymentChoice switch
-        {
-            TotemPaymentChoice.PixOnTotem => "PIX na Tela (Totem)",
-            TotemPaymentChoice.OnlineCreditCard => cleanInstallments > 1
-                ? $"Cartão de Crédito Online{cardSuffix} ({cleanInstallments}x de R$ {installmentVal:0.00})"
-                : $"Cartão de Crédito Online{cardSuffix} (À vista)",
-            TotemPaymentChoice.OnlineDebitCard => $"Cartão de Débito Online{cardSuffix}",
-            TotemPaymentChoice.CardTapOnTotem => cleanInstallments > 1
-                ? $"Cartão Crédito Totem ({cleanInstallments}x)"
-                : "Cartão no Totem",
-            TotemPaymentChoice.PayAtCashier => "Pagar no Caixa",
-            _ => paymentChoice.ToString()
-        };
-        var confirmNow = paymentChoice is TotemPaymentChoice.OnlineCreditCard or TotemPaymentChoice.OnlineDebitCard;
+        var paymentMethodLabel = isTestOrder
+            ? "PEDIDO TESTE TOTEM · Sem cobrança (Sem estoque)"
+            : paymentChoice switch
+            {
+                TotemPaymentChoice.PixOnTotem => "PIX na Tela (Totem)",
+                TotemPaymentChoice.OnlineCreditCard => cleanInstallments > 1
+                    ? $"Cartão de Crédito Online{cardSuffix} ({cleanInstallments}x de R$ {installmentVal:0.00})"
+                    : $"Cartão de Crédito Online{cardSuffix} (À vista)",
+                TotemPaymentChoice.OnlineDebitCard => $"Cartão de Débito Online{cardSuffix}",
+                TotemPaymentChoice.CardTapOnTotem => cleanInstallments > 1
+                    ? $"Cartão Crédito Totem ({cleanInstallments}x)"
+                    : "Cartão no Totem",
+                TotemPaymentChoice.PayAtCashier => "Pagar no Caixa",
+                _ => paymentChoice.ToString()
+            };
+        var confirmNow = isTestOrder || paymentChoice is TotemPaymentChoice.OnlineCreditCard or TotemPaymentChoice.OnlineDebitCard;
 
         var dispatchRes = await _orderDispatcher.DispatchAsync(new SelfServiceOrderDispatchRequest(
             session.TenantId,
@@ -337,7 +340,8 @@ public sealed class TotemSelfServiceService
             dispatchedLines,
             session.ItemsSubtotal,
             paymentMethodLabel,
-            confirmNow), cancellationToken);
+            confirmNow,
+            isTestOrder), cancellationToken);
 
         if (dispatchRes.IsFailure)
             return Result.Failure<TotemConfirmationReceipt>(dispatchRes.Error);

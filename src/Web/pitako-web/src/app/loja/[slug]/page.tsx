@@ -74,6 +74,8 @@ export default function PublicStorefrontPage() {
   const [menu, setMenu] = useState<PublicMenuResponse | null>(null);
   const [cart, setCart] = useState<SmartCartResponse | null>(null);
   const [sessionKey, setSessionKey] = useState<string>("");
+  const [orderSourceChannel, setOrderSourceChannel] = useState<1 | 6>(1);
+  const [testModeToken, setTestModeToken] = useState<string | null>(null);
 
   const [searchTerm, setSearchTerm] = useState("");
   const [activeFilter, setActiveFilter] = useState<string>("all");
@@ -101,6 +103,28 @@ export default function PublicStorefrontPage() {
       if (typeof window !== "undefined") window.localStorage.setItem(storageKey, sKey);
     }
     setSessionKey(sKey);
+
+    if (typeof window !== "undefined") {
+      const srcParams = new URLSearchParams(window.location.search);
+      const rawOrigin = (srcParams.get("origem") || srcParams.get("canal") || srcParams.get("utm_source") || "").trim().toLowerCase();
+      const srcKey = `pitako_storefront_origin_${slug}`;
+      if (rawOrigin === "whatsapp" || rawOrigin === "wa") {
+        window.sessionStorage.setItem(srcKey, "whatsapp");
+        setOrderSourceChannel(6);
+      } else if (window.sessionStorage.getItem(srcKey) === "whatsapp") {
+        setOrderSourceChannel(6);
+      }
+
+      const rawTestTok = (srcParams.get("testeToken") || "").trim();
+      const testStorageKey = `pitako_storefront_test_token_${slug}`;
+      if (rawTestTok) {
+        window.sessionStorage.setItem(testStorageKey, rawTestTok);
+        setTestModeToken(rawTestTok);
+      } else {
+        const storedTest = window.sessionStorage.getItem(testStorageKey);
+        if (storedTest) setTestModeToken(storedTest);
+      }
+    }
 
     async function load() {
       const [storeRes, menuRes, cartRes] = await Promise.all([
@@ -465,6 +489,9 @@ export default function PublicStorefrontPage() {
           changeForAmount: payload.changeForAmount,
           cardLast4: payload.cardLast4,
           cardBrand: payload.cardBrand,
+          channel: orderSourceChannel,
+          testModeToken: testModeToken || undefined,
+          isTestOrder: Boolean(testModeToken),
           lgpdConsentAccepted: payload.lgpdConsentAccepted,
           clearCartAfterCheckout: true
         })
@@ -690,6 +717,41 @@ export default function PublicStorefrontPage() {
 
   return (
     <StoreBrandShell theme={theme} hideOpsNav hideTopHeader>
+      {testModeToken && (
+        <>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center overflow-hidden select-none"
+          >
+            <div className="rotate-[-24deg] text-6xl font-black tracking-[0.35em] text-amber-500/12 sm:text-8xl">
+              MODO TESTE · ADMIN
+            </div>
+          </div>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-amber-400 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-950 shadow-sm">
+            <span>
+              <strong className="mr-1.5 rounded bg-amber-500 px-2 py-0.5 text-[10px] font-black uppercase text-white">
+                TESTE
+              </strong>
+              MODO PEDIDO TESTE (ADMIN): Sem baixa de estoque e sem cobrança real. Pedido será gravado com prefixo{" "}
+              <code>TESTE-</code>.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setTestModeToken(null);
+                if (typeof window !== "undefined") {
+                  window.sessionStorage.removeItem(`pitako_storefront_test_token_${slug}`);
+                }
+                showToast("Modo pedido teste encerrado.");
+              }}
+              className="rounded-lg border border-amber-400 bg-white px-3 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100"
+            >
+              Sair do Modo Teste
+            </button>
+          </div>
+        </>
+      )}
+
       {/* Toast flutuante */}
       {toastMsg && (
         <div className="fixed right-4 top-6 z-40 rounded-2xl bg-slate-900 px-4 py-3 text-xs font-bold text-white shadow-xl">
@@ -1303,6 +1365,7 @@ export default function PublicStorefrontPage() {
         onClose={() => setDrawerOpen(false)}
         cart={cart}
         storeTradeName={storeInfo?.tradeName || theme.tradeName}
+        isTestMode={Boolean(testModeToken)}
         allowDelivery={menu?.delivery ? menu.delivery.isDeliveryEnabled : true}
         allowPickup={menu?.delivery ? menu.delivery.allowPickup : true}
         onEditCartItem={handleOpenEditCartItem}
