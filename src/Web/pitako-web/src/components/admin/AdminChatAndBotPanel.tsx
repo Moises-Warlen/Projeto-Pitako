@@ -113,20 +113,20 @@ export interface WhatsAppDashboardDto {
   } | null;
 }
 
-const SEGMENT_PRESET_OPTIONS = [
-  { code: "acaiteria", label: "Açaiteria" },
-  { code: "adega", label: "Adega & Bebidas" },
-  { code: "pizzaria", label: "Pizzaria" },
-  { code: "hamburgueria", label: "Hamburgueria" },
-  { code: "lanchonete", label: "Lanchonete" },
-  { code: "restaurante", label: "Restaurante" },
-  { code: "marmitex", label: "Marmitex" },
-  { code: "padaria", label: "Padaria" },
-  { code: "sorveteria", label: "Sorveteria" },
-  { code: "pastelaria", label: "Pastelaria" },
-  { code: "doceria", label: "Doceria" },
-  { code: "rotisseria", label: "Rotisseria" }
-];
+const SEGMENT_LABELS: Record<string, string> = {
+  acaiteria: "Açaiteria",
+  adega: "Adega & Bebidas",
+  pizzaria: "Pizzaria",
+  hamburgueria: "Hamburgueria",
+  lanchonete: "Lanchonete",
+  restaurante: "Restaurante",
+  marmitex: "Marmitex",
+  padaria: "Padaria",
+  sorveteria: "Sorveteria",
+  pastelaria: "Pastelaria",
+  doceria: "Doceria",
+  rotisseria: "Rotisseria"
+};
 
 const CHAT_SHORTCUTS = [
   { label: "🔥 Em Preparo", text: "Seu pedido já entrou em preparo na nossa cozinha! Logo sairá quentinho." },
@@ -629,6 +629,7 @@ export function AdminWhatsAppBotPanel({
   async function handleApplyCategoryPreset() {
     setApplyingPreset(true);
     try {
+      const targetSeg = data?.segmentCode || presetSegment;
       const res = await apiFetch<{
         segmentCode?: string;
         publicMenuUrl?: string;
@@ -640,7 +641,7 @@ export function AdminWhatsAppBotPanel({
           storeKnowledgeNotes: string;
           faqs: Array<{ id: string; questionTitle: string; keywordsCsv: string; answerText: string; isActive: boolean }>;
         };
-      }>(`/api/v1/whatsapp/training/preset?segmentCode=${encodeURIComponent(presetSegment)}`, {}, token);
+      }>(`/api/v1/whatsapp/training/preset?segmentCode=${encodeURIComponent(targetSeg)}`, {}, token);
 
       if (!res.ok || !res.data?.training) {
         onNotify(res.errorMessage || "Não foi possível carregar o treinamento desta categoria.");
@@ -1171,25 +1172,18 @@ export function AdminWhatsAppBotPanel({
               <RefreshCw className={`h-3.5 w-3.5 ${syncingCatalog ? "animate-spin" : ""}`} />
               {syncingCatalog ? "Atualizando..." : "Atualizar Cardápio na IA"}
             </button>
-            <select
-              aria-label="Categoria para treinamento base"
-              value={presetSegment}
-              onChange={(e) => setPresetSegment(e.target.value)}
-              className="rounded-xl border border-violet-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800"
-            >
-              {SEGMENT_PRESET_OPTIONS.map((opt) => (
-                <option key={opt.code} value={opt.code}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+            <span className="rounded-xl border border-violet-200 bg-violet-50/70 px-3 py-1.5 text-xs font-extrabold text-violet-900">
+              Segmento: {SEGMENT_LABELS[(data?.segmentCode || presetSegment || "").toLowerCase()] || "Personalizado"}
+            </span>
             <button
               type="button"
               disabled={applyingPreset}
               onClick={() => void handleApplyCategoryPreset()}
               className="rounded-xl border border-violet-300 bg-violet-50 px-3 py-1.5 text-xs font-bold text-violet-800 hover:bg-violet-100 disabled:opacity-50"
             >
-              {applyingPreset ? "Aplicando..." : "Aplicar Treinamento Base da Categoria"}
+              {applyingPreset
+                ? "Aplicando..."
+                : `Aplicar Treinamento Base (${SEGMENT_LABELS[(data?.segmentCode || presetSegment || "").toLowerCase()] || "da Loja"})`}
             </button>
             <button
               type="button"

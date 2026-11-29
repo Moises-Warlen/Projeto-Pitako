@@ -1054,9 +1054,7 @@ public static partial class PitakoStoreSuiteEndpoints
             var moderation = PitakoBotTrainingHelper.EvaluateMessageModeration(text, tenant.TradeName, $"{publicMenuUrl.TrimEnd('/')}?origem=whatsapp", clock.UtcNow);
             var lowerIncoming = text.Trim().ToLowerInvariant();
             var wantsHuman = lowerIncoming.Contains("atendente") || lowerIncoming.Contains("humano") || lowerIncoming.Contains("gerente");
-            var hasOrderClosingDetails =
-                (lowerIncoming.Contains("quero pedir") || lowerIncoming.Contains("fechar pedido") || lowerIncoming.Contains("fazer pedido") || lowerIncoming.Contains("meu pedido"))
-                && (lowerIncoming.Contains("rua") || lowerIncoming.Contains("av") || lowerIncoming.Contains("retira") || lowerIncoming.Contains("pix") || lowerIncoming.Contains("cartao") || lowerIncoming.Contains("cartão") || lowerIncoming.Contains("dinheiro"));
+            var hasOrderClosingDetails = PitakoBotTrainingHelper.HasWhatsAppOrderClosingSignals(text);
 
             string? outgoingReply = null;
             if (moderation.Triggered)

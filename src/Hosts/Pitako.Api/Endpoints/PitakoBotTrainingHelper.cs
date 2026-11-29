@@ -1214,8 +1214,107 @@ internal static class PitakoBotTrainingHelper
         "nutela" => "nutella",
         "musarela" or "mucarela" or "mussarela" => "mussarela",
         "calabreza" => "calabresa",
+        "sujestao" or "sujestoes" or "sugestao" or "sugestoes" or "sugestaoes" => "sugestoes",
+        "indika" or "indicacao" or "indikacao" => "indica",
+        "recomenda" or "recomendacao" => "recomenda",
+        "breja" or "cerva" or "serveja" => "cerveja",
+        "uisque" or "whiski" or "wisky" => "whisky",
+        "energetiko" => "energetico",
+        "carvao" => "carvao",
         _ => token
     };
+
+    public static bool HasWhatsAppOrderClosingSignals(string? text)
+    {
+        var norm = NormalizeSearchText(text);
+        if (string.IsNullOrWhiteSpace(norm)) return false;
+        var hasFulfillment = norm.Contains("rua ") || norm.Contains("av ") || norm.Contains("avenida") || norm.Contains("bairro")
+            || norm.Contains("entregar") || norm.Contains("retira") || norm.Contains("balcao");
+        var hasPayment = norm.Contains("pix") || norm.Contains("cartao") || norm.Contains("credito")
+            || norm.Contains("debito") || norm.Contains("dinheiro") || norm.Contains("troco");
+        var hasOrderIntent = norm.Contains("quero") || norm.Contains("manda") || norm.Contains("pedir")
+            || norm.Contains("fechar") || norm.Contains("pedido") || norm.Any(char.IsDigit);
+        return hasOrderIntent && (hasFulfillment || (hasPayment && norm.Split(' ', StringSplitOptions.RemoveEmptyEntries).Length >= 3));
+    }
+
+    private static string FormatProductSummary(Product p)
+    {
+        if (p.Variations.Count > 0)
+        {
+            var vars = string.Join(" / ", p.Variations.Where(v => v.IsActive).Take(3).Select(v => $"{v.Name}: R$ {v.Price.Amount:0.00}"));
+            if (!string.IsNullOrWhiteSpace(vars))
+                return $"• {p.Name} ({vars})";
+        }
+        var effectivePrice = (p.PromotionalPrice ?? p.BasePrice).Amount;
+        return p.PromotionalPrice is not null
+            ? $"• {p.Name} (de R$ {p.BasePrice.Amount:0.00} por R$ {effectivePrice:0.00})"
+            : $"• {p.Name} (R$ {effectivePrice:0.00})";
+    }
+
+    private static List<Product> PickDiverseSuggestions(
+        IReadOnlyList<Product> activeProducts,
+        int takeCount,
+        int skipCount = 0)
+    {
+        if (activeProducts.Count == 0) return [];
+
+        var prioritized = activeProducts
+            .OrderByDescending(p => p.PromotionalPrice is not null)
+            .ThenByDescending(p => (p.TagsCsv ?? string.Empty).Contains("destaque", StringComparison.OrdinalIgnoreCase) || (p.TagsCsv ?? string.Empty).Contains("combo", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        var orderedDiverse = new List<Product>(prioritized.Count);
+        var byCategory = prioritized.GroupBy(p => p.CategoryId).Select(g => g.ToList()).ToList();
+        var round = 0;
+        while (orderedDiverse.Count < prioritized.Count)
+        {
+            var addedThisRound = false;
+            foreach (var bucket in byCategory)
+            {
+                if (round < bucket.Count)
+                {
+                    orderedDiverse.Add(bucket[round]);
+                    addedThisRound = true;
+                }
+            }
+            if (!addedThisRound) break;
+            round++;
+        }
+
+        var skipped = orderedDiverse.Skip(skipCount).Take(takeCount).ToList();
+        if (skipped.Count == 0)
+            skipped = orderedDiverse.Take(takeCount).ToList();
+        return skipped;
+    }
+
+    private static List<Product> FindMatchingProducts(
+        string normalizedText,
+        IReadOnlyList<string> words,
+        IReadOnlyList<Product> activeProducts,
+        IReadOnlyList<Category>? categories)
+    {
+        var stopWords = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "quero", "pedir", "comprar", "compra", "fechar", "como", "fazer", "pedido",
+            "outra", "coisa", "algo", "mais", "opcoes", "voces", "voce", "tem", "qual",
+            "quais", "indica", "sugestoes", "sugere", "recomenda", "para", "pelo",
+            "whatsapp", "zap", "mandar", "quanto", "custa", "valor", "preco",
+            "entrega", "endereco", "pagamento", "retirada", "finalizar"
+        };
+        var usefulWords = words.Where(w => w.Length >= 3 && !stopWords.Contains(w)).ToList();
+        if (usefulWords.Count == 0) return [];
+
+        var catNamesById = (categories ?? []).ToDictionary(c => c.Id, c => c.Name);
+        var usefulQuery = string.Join(' ', usefulWords);
+        return activeProducts
+            .Where(p =>
+                FuzzyTextMatchesKeywords(usefulQuery, usefulWords, p.Name) ||
+                (!string.IsNullOrWhiteSpace(p.Description) && usefulWords.Any(w => w.Length >= 4 && FuzzyTextMatchesKeywords(NormalizeSearchText(p.Description), SplitNormalizedWords(NormalizeSearchText(p.Description)), w))) ||
+                (catNamesById.TryGetValue(p.CategoryId, out var cName) && FuzzyTextMatchesKeywords(usefulQuery, usefulWords, cName)) ||
+                p.Variations.Any(v => FuzzyTextMatchesKeywords(usefulQuery, usefulWords, v.Name)))
+            .Take(5)
+            .ToList();
+    }
 
     private static bool FuzzyTokenMatches(string candidateWord, string queryWord)
     {
@@ -1552,8 +1651,52 @@ internal static class PitakoBotTrainingHelper
 
         var normalizedText = NormalizeSearchText(messageText);
         var words = SplitNormalizedWords(normalizedText);
+        var matchedProducts = FindMatchingProducts(normalizedText, words, activeProducts, categories);
 
-        // 1. Check trained FAQs by accent-free & typo-tolerant keywords or title words
+        // 1. Suggestions / Recommendations / "O que me indica comprar?" / "Outra coisa"
+        var asksDifferent = normalizedText.Contains("outra coisa") || normalizedText.Contains("outras opcoes")
+            || normalizedText.Contains("mais opcoes") || normalizedText.Contains("algo diferente")
+            || (words.Count <= 4 && HasAnyFuzzyWord(words, "outro", "outra", "outros", "outras", "diferente"));
+        var asksSuggestions = asksDifferent
+            || normalizedText.Contains("o que tem") || normalizedText.Contains("tem o que")
+            || normalizedText.Contains("o que vende") || normalizedText.Contains("me indica")
+            || normalizedText.Contains("voce indica") || normalizedText.Contains("qual indica")
+            || HasAnyFuzzyWord(words, "indica", "indicar", "sugestoes", "sugestao", "sugere", "sugerir", "recomenda", "recomendacao", "opcoes", "destaques", "vendido");
+
+        if (asksSuggestions && matchedProducts.Count == 0)
+        {
+            var suggested = PickDiverseSuggestions(activeProducts, takeCount: 5, skipCount: asksDifferent ? 4 : 0);
+            if (suggested.Count > 0)
+            {
+                var catLine = categories is { Count: > 1 }
+                    ? $"\nCategorias disponíveis: {string.Join(", ", categories.Take(6).Select(c => c.Name))}."
+                    : string.Empty;
+                var listLines = string.Join("\n", suggested.Select(FormatProductSummary));
+                var header = asksDifferent
+                    ? $"{timeGreeting}! Tenho estas outras ótimas opções na {tenant.TradeName}:"
+                    : $"{timeGreeting}! Para hoje na {tenant.TradeName}, recomendo estas opções:";
+                return ($"{header}\n{listLines}{catLine}\n\n📲 Peça pelo link com fotos e PIX: {menuOriginUrl}\n💬 Ou feche direto aqui no WhatsApp: responda com **itens + endereço (ou Retirada) + pagamento (PIX, Cartão ou Dinheiro)**!", null, false);
+            }
+        }
+
+        // 2. Customer already sent WhatsApp order closing details (items + address/pickup or payment)
+        if (matchedProducts.Count > 0 && HasWhatsAppOrderClosingSignals(messageText))
+        {
+            var lines = string.Join("\n", matchedProducts.Select(FormatProductSummary));
+            var feeNote = deliveryPolicy is not null
+                ? $"Taxa base de entrega: R$ {deliveryPolicy.BaseFee.Amount:0.00} (ou grátis na retirada)."
+                : "Confirme se será Entrega (com endereço completo) ou Retirada.";
+            return ($"{timeGreeting}! Anotei os itens encontrados para o seu pedido na {tenant.TradeName}:\n{lines}\n\n{feeNote}\n✅ Já encaminhei seu resumo para nossa equipe confirmar aqui no WhatsApp na hora e enviar o PIX / separação! Se preferir finalizar automático na tela: {menuOriginUrl}", null, true);
+        }
+
+        // 3. Direct search for a specific Product / Category mentioned by customer
+        if (matchedProducts.Count > 0)
+        {
+            var lines = string.Join("\n", matchedProducts.Select(FormatProductSummary));
+            return ($"{timeGreeting}! Encontrei estas opções na {tenant.TradeName}:\n{lines}\n\nQuer pedir algum deles (ou escolher outra coisa)?\n• Pelo cardápio completo: {menuOriginUrl}\n• Ou envie aqui: **item + quantidade + endereço (ou Retirada) + PIX/Cartão/Dinheiro** para fecharmos pelo WhatsApp!", null, false);
+        }
+
+        // 4. Check trained FAQs by accent-free & typo-tolerant keywords or title words
         foreach (var faq in training.Faqs.Where(f => f.IsActive))
         {
             var triggers = (faq.KeywordsCsv ?? string.Empty)
@@ -1570,42 +1713,51 @@ internal static class PitakoBotTrainingHelper
             }
         }
 
-        // 2. Pure greetings ("oi", "olá", "bom dia", "boa tarde", "tudo bem")
+        // 5. Pure greetings ("oi", "olá", "bom dia", "boa tarde", "tudo bem")
         var greetingTokens = new[] { "oi", "ola", "bom", "boa", "eai", "tudo", "opa", "salve", "hello" };
         if (words.Count is > 0 and <= 4 && words.All(w => greetingTokens.Contains(w) || w is "dia" or "tarde" or "noite" or "bem" or "td" or "blz"))
         {
             var customG = (training.WelcomeGreeting ?? string.Empty).Trim();
+            var topSuggestions = PickDiverseSuggestions(activeProducts, 3);
+            var previewPart = topSuggestions.Count > 0
+                ? $"\nDestaques de hoje:\n{string.Join("\n", topSuggestions.Select(FormatProductSummary))}"
+                : string.Empty;
             var intro = !string.IsNullOrWhiteSpace(customG)
                 ? (customG.Contains(menuUrl, StringComparison.OrdinalIgnoreCase)
-                    ? $"{timeGreeting}! {customG}"
-                    : $"{timeGreeting}! {customG} Acesse nosso cardápio digital: {menuOriginUrl}")
-                : $"{timeGreeting}! Bem-vindo(a) à {tenant.TradeName}! Veja o cardápio completo e peça em segundos por aqui: {menuOriginUrl} — ou me diga o que deseja pedir!";
+                    ? $"{timeGreeting}! {customG}{previewPart}"
+                    : $"{timeGreeting}! {customG}{previewPart}\n📲 Cardápio completo: {menuOriginUrl}")
+                : $"{timeGreeting}! Bem-vindo(a) à {tenant.TradeName}!{previewPart}\n📲 Peça pelo link: {menuOriginUrl}\n💬 Ou diga \"me indica algo\" / mande seu pedido por aqui!";
             return (intro, null, !string.IsNullOrWhiteSpace(customG));
         }
 
-        // 3. Explicit Link / Cardápio / Site request (with typo tolerance: cadapio, cardpio, catalago, mennu)
+        // 6. Explicit Link / Cardápio / Site request
         if (HasAnyFuzzyWord(words, "link", "cardapio", "menu", "catalogo", "vitrine", "site"))
         {
-            var showcase = activeProducts.Take(4).Select(p => $"{p.Name} (R$ {(p.PromotionalPrice ?? p.BasePrice).Amount:0.00})");
-            var highlight = activeProducts.Count > 0 ? $" Destaques de hoje: {string.Join(", ", showcase)}." : string.Empty;
-            return ($"{timeGreeting}! Aqui está o link oficial do cardápio digital da {tenant.TradeName}: {menuOriginUrl} — você escolhe seus itens, calcula a entrega na hora e finaliza com PIX ou Cartão.{highlight}", null, true);
+            var showcase = PickDiverseSuggestions(activeProducts, 4).Select(FormatProductSummary);
+            var highlight = activeProducts.Count > 0 ? $"\nDestaques de hoje:\n{string.Join("\n", showcase)}" : string.Empty;
+            return ($"{timeGreeting}! Aqui está o link oficial do cardápio digital da {tenant.TradeName}: {menuOriginUrl}{highlight}\n\nSe quiser outra coisa ou preferir fechar direto pelo WhatsApp, basta me dizer o item, endereço e pagamento!", null, true);
         }
 
-        // 4. Order tracking query (only when asking status or referencing existing order)
+        // 7. Order tracking query
         if (HasAnyFuzzyWord(words, "status", "cade", "rastrear", "acompanhar")
             && customerLastOrder is not null)
         {
             return ($"{timeGreeting}! Seu último pedido conosco é o {customerLastOrder.OrderNumber} no valor de R$ {customerLastOrder.TotalAmount.Amount:0.00} e está com status: {customerLastOrder.Status}. Acompanhe ao vivo em: {menuUrl}?pedido={customerLastOrder.OrderNumber}", null, true);
         }
 
-        // 5. Direct WhatsApp order / buy intent ("quero pedir", "comprar", "fazer pedido", "encomendar")
+        // 8. How to buy / close purchase on WhatsApp ("quero pedir", "comprar", "fechar compra", "como compro")
         if (normalizedText.Contains("quero pedir") || normalizedText.Contains("fazer pedido") || normalizedText.Contains("pedir pelo whatsapp")
-            || normalizedText.Contains("fechar pedido") || HasAnyFuzzyWord(words, "comprar", "encomendar"))
+            || normalizedText.Contains("fechar pedido") || normalizedText.Contains("fechar compra")
+            || HasAnyFuzzyWord(words, "comprar", "compra", "encomendar", "finalizar"))
         {
-            return ($"{timeGreeting}! Na {tenant.TradeName} você pode pedir de 2 formas:\n1) Pelo cardápio digital (mais rápido, com fotos e PIX automático): {menuOriginUrl}\n2) Aqui mesmo pelo WhatsApp: envie os itens/tamanhos + endereço completo (ou Retirada) + pagamento (PIX, Cartão ou Dinheiro) que nossa equipe já confirma na hora!", null, true);
+            var quickPicks = PickDiverseSuggestions(activeProducts, 3);
+            var picksBlock = quickPicks.Count > 0
+                ? $"\n\nAlgumas sugestões prontas:\n{string.Join("\n", quickPicks.Select(FormatProductSummary))}"
+                : string.Empty;
+            return ($"{timeGreeting}! Você pode fechar sua compra na {tenant.TradeName} do jeito que preferir:\n\n1️⃣ **Cardápio Digital (PIX automático na tela):** {menuOriginUrl}\n2️⃣ **Direto aqui no WhatsApp:** envie em 1 mensagem:\n• **Itens / quantidade** (ou pergunte qualquer produto/outra coisa)\n• **Endereço completo** (ou Retirada no balcão)\n• **Pagamento:** PIX, Cartão ou Dinheiro (informe se precisa de troco){picksBlock}", null, true);
         }
 
-        // 6. Delivery fee / time / payment rules
+        // 9. Delivery fee / time / payment rules
         if (HasAnyFuzzyWord(words, "entrega", "entregam", "taxa", "frete", "demora", "tempo", "motoboy"))
         {
             var policyMsg = deliveryPolicy is not null
@@ -1617,7 +1769,7 @@ internal static class PitakoBotTrainingHelper
             return (policyMsg, null, !string.IsNullOrWhiteSpace(training.StoreKnowledgeNotes));
         }
 
-        // 7. Payment methods
+        // 10. Payment methods
         if (HasAnyFuzzyWord(words, "pix", "cartao", "credito", "debito", "dinheiro", "pagar", "pagamento", "troco"))
         {
             var payMsg = $"{timeGreeting}! Na {tenant.TradeName} aceitamos PIX instantâneo na tela (ao fechar em {menuOriginUrl}), Cartão de Crédito/Débito e Dinheiro (com campo para troco).";
@@ -1626,18 +1778,18 @@ internal static class PitakoBotTrainingHelper
             return (payMsg, null, true);
         }
 
-        // 8. Coupons / Promotions
+        // 11. Coupons / Promotions
         if (HasAnyFuzzyWord(words, "cupom", "cupons", "desconto", "promocao", "promo", "oferta"))
         {
             var promos = activeProducts.Where(p => p.PromotionalPrice is not null || (p.TagsCsv ?? "").Contains("promo", StringComparison.OrdinalIgnoreCase)).Take(3).ToList();
-            var promoPart = promos.Count > 0 ? $" Destaques em oferta: {string.Join(", ", promos.Select(p => $"{p.Name} (R$ {(p.PromotionalPrice ?? p.BasePrice).Amount:0.00})"))}" : "";
+            var promoPart = promos.Count > 0 ? $"\nDestaques em oferta:\n{string.Join("\n", promos.Select(FormatProductSummary))}" : "";
             var msg = activeCoupons.Count > 0
-                ? $"{timeGreeting}! Aqui na {tenant.TradeName} temos o cupom ativo {activeCoupons[0].Code} para usar no carrinho em {menuOriginUrl}.{promoPart}"
-                : $"{timeGreeting}! Confira nossas ofertas e combos especiais direto no cardápio da {tenant.TradeName}: {menuOriginUrl}{promoPart}";
+                ? $"{timeGreeting}! Aqui na {tenant.TradeName} temos o cupom ativo **{activeCoupons[0].Code}** para usar no carrinho em {menuOriginUrl}.{promoPart}"
+                : $"{timeGreeting}! Confira nossas ofertas especiais no cardápio da {tenant.TradeName}: {menuOriginUrl}{promoPart}";
             return (msg, null, false);
         }
 
-        // 9. Hours / Address
+        // 12. Hours / Address
         if (HasAnyFuzzyWord(words, "hora", "horario", "aberto", "aberta", "fechado", "fechada", "funciona", "onde", "endereco", "local"))
         {
             var info = $"{timeGreeting}! Aqui na {tenant.TradeName} {(isOpenNow ? "estamos abertos agora e preparando pedidos!" : $"estamos fechados no momento ({statusDetailText}).")} {(string.IsNullOrWhiteSpace(tenant.Address) ? "" : $"Nosso endereço fica em {tenant.Address}.")} Peça em: {menuOriginUrl}";
@@ -1646,7 +1798,7 @@ internal static class PitakoBotTrainingHelper
             return (info.Trim(), null, !string.IsNullOrWhiteSpace(training.StoreKnowledgeNotes));
         }
 
-        // 10. Modifier / Addon / Topping / Flavor search (typo tolerant + accent free)
+        // 13. Modifier / Addon / Topping / Flavor search
         if (modifierGroups is { Count: > 0 } && words.Any(w => w.Length >= 4))
         {
             var matchedMods = modifierGroups
@@ -1660,57 +1812,21 @@ internal static class PitakoBotTrainingHelper
                     x.Option.AdditionalPrice.Amount > 0
                         ? $"{x.Option.Name} (+R$ {x.Option.AdditionalPrice.Amount:0.00})"
                         : $"{x.Option.Name} ({x.Group.Name})"));
-                return ($"{timeGreeting}! Sim, trabalhamos com: {modList}. Monte e finalize seu pedido em {menuOriginUrl} ou me envie os itens por aqui!", null, false);
+                return ($"{timeGreeting}! Sim, trabalhamos com: {modList}. Monte e finalize seu pedido em {menuOriginUrl} ou me envie os itens + endereço + pagamento por aqui!", null, false);
             }
         }
 
-        // 11. Product / Category / Sizes search across full catalog (typo tolerant + accent free)
-        var catNamesById = (categories ?? []).ToDictionary(c => c.Id, c => c.Name);
-        var matchingProducts = activeProducts
-            .Where(p =>
-                FuzzyTextMatchesKeywords(normalizedText, words, p.Name) ||
-                (!string.IsNullOrWhiteSpace(p.Description) && words.Any(w => w.Length >= 4 && FuzzyTextMatchesKeywords(NormalizeSearchText(p.Description), SplitNormalizedWords(NormalizeSearchText(p.Description)), w))) ||
-                (catNamesById.TryGetValue(p.CategoryId, out var cName) && FuzzyTextMatchesKeywords(normalizedText, words, cName)) ||
-                p.Variations.Any(v => FuzzyTextMatchesKeywords(normalizedText, words, v.Name)))
-            .Take(4)
-            .ToList();
-
-        if (matchingProducts.Count > 0)
-        {
-            var formattedMatches = string.Join("; ", matchingProducts.Select(p =>
-            {
-                if (p.Variations.Count > 0)
-                {
-                    var varList = string.Join(" / ", p.Variations.Where(v => v.IsActive).Take(4).Select(v => $"{v.Name}: R$ {v.Price.Amount:0.00}"));
-                    return $"{p.Name} ({varList})";
-                }
-                return $"{p.Name} (R$ {p.BasePrice.Amount:0.00})";
-            }));
-            return ($"{timeGreeting}! Encontrei no cardápio da {tenant.TradeName}: {formattedMatches}. Peça agora pelo link {menuOriginUrl} ou mande seu pedido + endereço + pagamento aqui no WhatsApp!", null, false);
-        }
-
-        // 12. General welcoming employee showcase
-        var showcaseAll = activeProducts.Take(4).ToList();
+        // 14. General helpful fallback — always suggest real items + crystal-clear closing instructions
+        var showcaseAll = PickDiverseSuggestions(activeProducts, 4);
         var itemsText = showcaseAll.Count > 0
-            ? string.Join(", ", showcaseAll.Select(p => $"{p.Name} (R$ {p.BasePrice.Amount:0.00})"))
-            : "todos os itens fresquinhos do nosso cardápio";
-
-        var customGreeting = (training.WelcomeGreeting ?? string.Empty).Trim();
-        var prefix = !string.IsNullOrWhiteSpace(customGreeting)
-            ? (customGreeting.StartsWith("bom ", StringComparison.OrdinalIgnoreCase) || customGreeting.StartsWith("boa ", StringComparison.OrdinalIgnoreCase)
-                ? customGreeting
-                : $"{timeGreeting}! {customGreeting}")
-            : $"{timeGreeting}! Aqui quem fala é o(a) {training.EmployeeRoleTitle} da {tenant.TradeName}! Temos opções deliciosas como: {itemsText}";
-
-        var directivePart = !string.IsNullOrWhiteSpace(training.EmployeeDirectives)
-            ? $" {training.EmployeeDirectives.Trim()}"
+            ? $"\nSugestões da {tenant.TradeName} agora:\n{string.Join("\n", showcaseAll.Select(FormatProductSummary))}"
             : string.Empty;
 
-        var cta = prefix.Contains(menuUrl, StringComparison.OrdinalIgnoreCase)
-            ? $"Você também pode mandar itens + endereço + pagamento aqui no WhatsApp ou digitar \"atendente\"!"
-            : $"Peça no cardápio digital {menuOriginUrl}, mande seu pedido aqui pelo Zap ou digite \"atendente\"!";
+        var directivePart = !string.IsNullOrWhiteSpace(training.EmployeeDirectives)
+            ? $"\n{training.EmployeeDirectives.Trim()}"
+            : string.Empty;
 
-        return ($"{prefix}.{directivePart} {cta}".Trim(), null, !string.IsNullOrWhiteSpace(customGreeting) || !string.IsNullOrWhiteSpace(directivePart));
+        return ($"{timeGreeting}! Aqui é o(a) {training.EmployeeRoleTitle} da {tenant.TradeName}!{itemsText}{directivePart}\n\n📲 Veja tudo e finalize com PIX: {menuOriginUrl}\n💬 Quer pedir algum item, saber outra coisa ou fechar pelo WhatsApp? Basta me responder com os itens + endereço (ou Retirada) + forma de pagamento (ou digite \"atendente\")!", null, !string.IsNullOrWhiteSpace(directivePart));
     }
 
     private static List<string> SplitChunks(string input, int maxChunkSize)
