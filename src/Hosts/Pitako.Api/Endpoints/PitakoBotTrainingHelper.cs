@@ -94,10 +94,266 @@ internal static class PitakoBotTrainingHelper
     public const string GlobalWaBridgeSecretKey = "platform.wa_bridge_apikey_protected";
     public const string GlobalWaBridgeMaskedKey = "platform.wa_bridge_apikey_masked";
 
+    private sealed record CategoryPresetSpec(
+        string RoleTitle,
+        string Persona,
+        string Emoji,
+        string SpecialtyHook,
+        string Directives,
+        string Notes,
+        string SpecialtyFaqTitle,
+        string SpecialtyKeywords,
+        string SpecialtyAnswer);
+
+    private static readonly IReadOnlyDictionary<string, CategoryPresetSpec> CategoryPresets =
+        new Dictionary<string, CategoryPresetSpec>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["acaiteria"] = new(
+                "Vendedor / Consultor de Cardápio",
+                "Amigável e Acolhedor",
+                "🍧",
+                "açaís cremosos, copos 300ml/500ml/700ml e barcas completas",
+                "Pergunte o tamanho (300ml, 500ml ou 700ml), sugira acompanhamentos grátis e adicionais premium (Nutella, Morango, Ninho) e conduza para o link do cardápio ou pedido direto com endereço e PIX/Cartão.",
+                "Nosso açaí vai super cremoso e gelado! Entregamos em embalagem térmica. Aceitamos PIX na tela, Cartão e Dinheiro com troco.",
+                "Tamanhos, Cremes e Adicionais",
+                "tamanho, 300ml, 500ml, 700ml, barca, adicional, cobertura, nutella, leite ninho, granola",
+                "Temos opções do copo individual à barca família, com acompanhamentos inclusos e adicionais extras! Monte do seu jeito em {MENU_URL} ou diga o tamanho e sabores aqui mesmo."),
+            ["adega"] = new(
+                "Vendedor / Consultor de Cardápio",
+                "Rápido e Direto",
+                "🍻",
+                "bebidas geladas, combos de destilados, gelo de sabor e tabacaria",
+                "Sugira combos com energético/gelo de sabor, confirme se prefere bebida já gelada e conduza rapidamente para o link do cardápio ou pedido direto com endereço e forma de pagamento (PIX/Cartão/Dinheiro).",
+                "Bebidas trincando de geladas! Venda de bebidas alcoólicas apenas para maiores de 18 anos. Aceitamos PIX, Cartão e Dinheiro.",
+                "Bebidas Geladas, Combos & Gelo",
+                "gelada, combo, whisky, vodka, gin, cerveja, heineken, energético, energetico, gelo, carvao, carvão",
+                "Temos cervejas, combos completos com energético/refrigerante e gelo! Confira os combos gelados em {MENU_URL} ou me diga o que quer pedir com endereço e pagamento."),
+            ["pizzaria"] = new(
+                "Atendente Balcão & Delivery",
+                "Amigável e Acolhedor",
+                "🍕",
+                "pizzas artesanais assadas na hora e bordas recheadas",
+                "Pergunte o tamanho (Broto, Média, Grande ou Família), se deseja meio a meio (2 sabores) e borda recheada + bebida. Envie o link do cardápio ou feche o pedido no chat com endereço e pagamento.",
+                "Massa fresca assada na hora com ingredientes selecionados. Entregas em caixa térmica. Aceitamos PIX, Cartão e Dinheiro.",
+                "Pizzas Meia-a-Meia & Borda Recheada",
+                "meia, meio a meio, metade, borda, catupiry, cheddar, tamanho, broto, grande, familia",
+                "Fazemos pizzas meio-a-meia (2 sabores) e temos bordas recheadas deliciosas! Escolha os sabores e tamanho em {MENU_URL} ou mande aqui os sabores, borda, endereço e pagamento."),
+            ["hamburgueria"] = new(
+                "Vendedor / Consultor de Cardápio",
+                "Vendedor / Sugestivo",
+                "🍔",
+                "burgers artesanais na chapa, combos com fritas e molhos especiais",
+                "Ofereça transformar o lanche em combo com batata frita + bebida, pergunte adicionais (bacon, cheddar extra) e encaminhe o link do cardápio ou anote itens, endereço e pagamento.",
+                "Burgers feitos na hora com blend artesanal suculento! Entrega rápida. Aceitamos PIX, Cartão e Dinheiro.",
+                "Combos, Batata Frita & Adicionais",
+                "combo, batata, fritas, bacon, cheddar, duplo, artesanal, molho, refrigerante",
+                "Você pode pedir o burger avulso ou turbinar com Combo (Fritas + Refri) e adicionais extras! Monte em {MENU_URL} ou informe os lanches, endereço e pagamento aqui no WhatsApp."),
+            ["lanchonete"] = new(
+                "Atendente Balcão & Delivery",
+                "Rápido e Direto",
+                "🥪",
+                "lanches prensados, porções quentinhas, sucos e combos",
+                "Ajude a escolher o lanche ou porção, sugira bebida gelada e envie o link do cardápio digital ou feche no chat com endereço e pagamento.",
+                "Tudo preparado na hora com entrega ágil e opção de retirada no balcão. Aceitamos PIX, Cartão e Dinheiro.",
+                "Lanches, Porções & Bebidas",
+                "lanche, xis, x-bacon, x-tudo, cachorro quente, porcao, porção, suco, refrigerante",
+                "Preparamos lanches completos, porções e bebidas geladas na hora! Veja todas as opções e preços em {MENU_URL} ou mande seu pedido completo por aqui."),
+            ["restaurante"] = new(
+                "Garçom Digital",
+                "Amigável e Acolhedor",
+                "🍽️",
+                "pratos executivos, porções da casa, refeições e sobremesas",
+                "Apresente os pratos principais e acompanhamentos do dia, pergunte se é entrega ou retirada/salão e envie o link do cardápio ou anote o pedido com endereço e pagamento.",
+                "Comida caseira feita no capricho todos os dias! Embalamos tudo bem lacrado e quentinho. PIX, Cartão, Vale/Dinheiro.",
+                "Pratos Executivos, Porções & Acompanhamentos",
+                "prato, executivo, almoco, almoço, jantar, comida, porcao, porção, sobremesa",
+                "Servimos pratos completos, porções generosas e bebidas! Acesse o cardápio atualizado em {MENU_URL} ou escreva aqui seu prato, endereço e pagamento."),
+            ["marmitex"] = new(
+                "Atendente Balcão & Delivery",
+                "Rápido e Direto",
+                "🍱",
+                "marmitas fresquinhas nos tamanhos P, M e G com cardápio do dia",
+                "Pergunte o tamanho da marmita (P, M ou G), mistura escolhida e se deseja adicionar bebida/sobremesa. Envie o link do cardápio ou feche no chat com endereço e PIX/Cartão.",
+                "Marmitas montadas na hora com comida fresquinha e bem servida! Entregamos em toda a região com agilidade.",
+                "Tamanhos de Marmita & Cardápio do Dia",
+                "marmita, marmitex, tamanho, mistura, mistura extra, hoje, cardapio do dia, almoco",
+                "Temos marmitex em vários tamanhos e opções de mistura do dia! Escolha sua montagem em {MENU_URL} ou mande aqui tamanho, mistura, endereço e forma de pagamento."),
+            ["padaria"] = new(
+                "Atendente Virtual",
+                "Amigável e Acolhedor",
+                "🥐",
+                "pães quentinhos, bolos, salgados, cafés e encomendas",
+                "Informe sobre pães, bolos, salgados e combos de café; pergunte horário de retirada ou entrega e envie o link do cardápio ou anote o pedido com endereço e pagamento.",
+                "Tudo fresquinho com fornadas diárias! Fazemos entregas rápidas e aceitamos encomendas. PIX, Cartão e Dinheiro.",
+                "Fornadas, Salgados & Encomendas",
+                "pao, pão, bolo, salgado, cafe, café, encomenda, kit festa, misto",
+                "Temos pães quentinhos, salgados, bolos e cafés! Veja os itens disponíveis agora em {MENU_URL} ou nos diga o que deseja encomendar/pedir."),
+            ["sorveteria"] = new(
+                "Vendedor / Consultor de Cardápio",
+                "Amigável e Acolhedor",
+                "🍨",
+                "sorvetes artesanais, potes família, picolés e milkshakes",
+                "Pergunte quantas bolas/tamanho do pote, sabores favoritos e coberturas; envie o link do cardápio ou feche no chat com endereço e pagamento.",
+                "Sorvetes cremosos enviados em embalagem térmica para chegar geladinho! Aceitamos PIX, Cartão e Dinheiro.",
+                "Sabores, Potes & Milkshakes",
+                "sorvete, pote, bola, milkshake, picole, picolé, casquinha, cobertura, calda",
+                "Temos potes, massas artesanais, milkshakes e acompanhamentos! Escolha seus sabores em {MENU_URL} ou me diga quais deseja com endereço e pagamento."),
+            ["pastelaria"] = new(
+                "Atendente Balcão & Delivery",
+                "Rápido e Direto",
+                "🥟",
+                "pastéis sequinhos fritos na hora, doces, salgados e caldo de cana",
+                "Sugira pastéis tradicionais/especiais + bebida (caldo de cana ou refrigerante) e envie o link do cardápio ou feche no WhatsApp com endereço e pagamento.",
+                "Pastel crocante e sequinho frito apenas quando seu pedido entra! PIX, Cartão e Dinheiro.",
+                "Pastéis Salgados, Doces & Bebidas",
+                "pastel, pasteis, pastéis, frito, queijo, carne, frango, caldo de cana, doce",
+                "Todos os pastéis são recheados e fritos na hora! Veja todos os sabores em {MENU_URL} ou mande aqui os sabores, bebida, endereço e pagamento."),
+            ["doceria"] = new(
+                "Vendedor / Consultor de Cardápio",
+                "Amigável e Acolhedor",
+                "🍰",
+                "bolos no pote, doces gourmet, brigadeiros e kits presente",
+                "Ajude a escolher sabores e kits, pergunte se é presente (recado especial) e envie o link do cardápio ou anote pedido, endereço e pagamento.",
+                "Doces artesanais feitos diariamente com ingredientes nobres! Aceitamos PIX, Cartão e Dinheiro.",
+                "Bolos, Brigadeiros & Encomendas",
+                "doce, bolo, brigadeiro, torta, brownie, presente, caixa, cento, encomenda",
+                "Temos doces artesanais, fatias de bolo e caixas presentes! Confira as delícias de hoje em {MENU_URL} ou diga o que procura aqui no chat."),
+            ["rotisseria"] = new(
+                "Atendente Balcão & Delivery",
+                "Amigável e Acolhedor",
+                "🍗",
+                "massas frescas, carnes assadas, frango assado e acompanhamentos",
+                "Informe disponibilidade de assados e porções por peso/unidade, confirme horário de entrega ou retirada e envie o link do cardápio ou feche no WhatsApp.",
+                "Assados suculentos e massas artesanais prontos para a mesa da família! Aceitamos PIX, Cartão e Dinheiro.",
+                "Assados, Massas & Reservas",
+                "frango, assado, carne, massa, lasanha, maionese, farofa, domingo, reserva",
+                "Preparamos assados, massas e acompanhamentos sob medida para sua família! Confira em {MENU_URL} ou envie seu pedido aqui para reservar/entregar.")
+        };
+
+    public static async Task<string> ResolveStoreMenuUrlAsync(
+        IGlobalSettingRepository repo,
+        IConfiguration? configuration,
+        HttpContext? http,
+        string? slug,
+        CancellationToken ct)
+    {
+        var safeSlug = string.IsNullOrWhiteSpace(slug) ? "loja" : slug.Trim().ToLowerInvariant();
+        string? candidate =
+            configuration?["Frontend:PublicBaseUrl"]
+            ?? Environment.GetEnvironmentVariable("PITAKO_PUBLIC_WEB_URL");
+
+        if (string.IsNullOrWhiteSpace(candidate))
+        {
+            var smtpSetting = await repo.FindByKeyAsync("email:smtp", ct);
+            if (smtpSetting is not null && !string.IsNullOrWhiteSpace(smtpSetting.Value))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(smtpSetting.Value);
+                    if (doc.RootElement.TryGetProperty("publicWebBaseUrl", out var pubEl))
+                        candidate = pubEl.GetString();
+                }
+                catch { }
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(candidate) && http is not null)
+        {
+            var originHeader = http.Request.Headers.Origin.FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(originHeader))
+                candidate = originHeader;
+        }
+
+        if (string.IsNullOrWhiteSpace(candidate))
+        {
+            var cors = (Environment.GetEnvironmentVariable("CORS_ALLOWED_ORIGINS") ?? string.Empty)
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            candidate = cors.FirstOrDefault(u => u.StartsWith("https://", StringComparison.OrdinalIgnoreCase) && !u.Contains("localhost", StringComparison.OrdinalIgnoreCase))
+                ?? cors.FirstOrDefault();
+        }
+
+        if (!string.IsNullOrWhiteSpace(candidate) && Uri.TryCreate(candidate.Trim(), UriKind.Absolute, out var parsedUri)
+            && (parsedUri.Scheme == Uri.UriSchemeHttp || parsedUri.Scheme == Uri.UriSchemeHttps))
+        {
+            var origin = parsedUri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
+            return $"{origin}/loja/{safeSlug}";
+        }
+
+        return $"https://projeto-pitako.vercel.app/loja/{safeSlug}";
+    }
+
+    public static BotTrainingBundleDto BuildDefaultTrainingForSegment(string? segmentCode, string tradeName, string storeMenuUrl)
+    {
+        var key = (segmentCode ?? string.Empty).Trim().ToLowerInvariant();
+        var spec = CategoryPresets.TryGetValue(key, out var matched)
+            ? matched
+            : new CategoryPresetSpec(
+                "Vendedor / Consultor de Cardápio",
+                "Amigável e Acolhedor",
+                "✨",
+                "produtos selecionados com atendimento rápido",
+                "Cumprimente o cliente, envie o link do cardápio digital e ofereça ajudar a montar o pedido aqui no WhatsApp informando itens, endereço e pagamento (PIX/Cartão/Dinheiro).",
+                "Entregamos com agilidade na região e também temos retirada no balcão. Aceitamos PIX, Cartão e Dinheiro.",
+                "Destaques & Promoções do Dia",
+                "destaque, promocao, promoção, oferta, novidade, melhor, indica",
+                "Temos ótimas opções hoje! Acesse nosso cardápio atualizado em {MENU_URL} ou me diga o que você está procurando que eu te indico.");
+
+        var cleanName = string.IsNullOrWhiteSpace(tradeName) ? "nossa loja" : tradeName.Trim();
+        var cleanUrl = string.IsNullOrWhiteSpace(storeMenuUrl) ? "https://projeto-pitako.vercel.app" : storeMenuUrl.Trim();
+        var withUrl = (string template) => template.Replace("{MENU_URL}", cleanUrl, StringComparison.Ordinal);
+
+        var greeting = $"Olá! Bem-vindo(a) à {cleanName}! {spec.Emoji} Aqui temos {spec.SpecialtyHook}. Peça direto no cardápio digital: {cleanUrl} ou me mande seu pedido por aqui!";
+        if (greeting.Length > 340) greeting = greeting[..340];
+
+        var faqs = new List<BotTrainingFaqEntry>
+        {
+            new(
+                Guid.NewGuid(),
+                "Link do Cardápio Digital",
+                "cardapio, cardápio, menu, link, catalogo, catálogo, vitrine, site, ver opcoes",
+                $"Acesse nosso cardápio oficial atualizado com fotos e preços por aqui: {cleanUrl}?origem=whatsapp — você escolhe tudo rapidinho e finaliza com PIX ou Cartão!",
+                true),
+            new(
+                Guid.NewGuid(),
+                "Como Comprar / Pedir pelo WhatsApp",
+                "comprar, fazer pedido, quero pedir, pedir pelo zap, encomendar, whatsapp, zap, montar pedido",
+                $"Você pode pedir de 2 jeitos: 1) Pelo link rápido {cleanUrl}?origem=whatsapp (com fotos e PIX na tela); ou 2) Me envie aqui: itens/tamanhos + endereço completo (ou retirada) + pagamento (PIX, Cartão ou Dinheiro)!",
+                true),
+            new(
+                Guid.NewGuid(),
+                "Taxa de Entrega, Prazo e Rastreio",
+                "taxa, frete, entrega, demora, tempo, bairro, rastrear, acompanhar, status",
+                $"Fazemos entrega na região e retirada no balcão! Você confere a taxa exata do seu endereço e acompanha seu pedido em tempo real pelo link: {cleanUrl}",
+                true),
+            new(
+                Guid.NewGuid(),
+                "Formas de Pagamento & PIX",
+                "pix, cartao, cartão, credito, crédito, debito, débito, dinheiro, troco, pagar",
+                "Aceitamos PIX automático (Copia e Cola / QR na tela ao fechar pelo link), Cartão Crédito/Débito na entrega e Dinheiro (basta informar se precisa de troco)!",
+                true),
+            new(
+                Guid.NewGuid(),
+                spec.SpecialtyFaqTitle,
+                spec.SpecialtyKeywords,
+                withUrl(spec.SpecialtyAnswer),
+                true)
+        };
+
+        return new BotTrainingBundleDto(
+            spec.Persona,
+            greeting,
+            spec.Notes,
+            faqs,
+            spec.RoleTitle,
+            spec.Directives);
+    }
+
     public static async Task<BotTrainingBundleDto> LoadTrainingAsync(
         IGlobalSettingRepository repo,
         Guid tenantId,
-        CancellationToken ct)
+        CancellationToken ct,
+        Tenant? tenant = null,
+        string? publicMenuUrl = null)
     {
         var profileSetting = await repo.FindByKeyAsync($"wa_train:{tenantId:N}", ct);
         BotTrainingProfileState profile = new();
@@ -121,6 +377,12 @@ internal static class PitakoBotTrainingHelper
                 if (chunk is { Count: > 0 }) faqs.AddRange(chunk);
             }
             catch { }
+        }
+
+        if (profileSetting is null && faqs.Count == 0 && tenant is not null)
+        {
+            var resolvedUrl = string.IsNullOrWhiteSpace(publicMenuUrl) ? $"https://projeto-pitako.vercel.app/loja/{tenant.Slug}" : publicMenuUrl;
+            return BuildDefaultTrainingForSegment(tenant.SegmentCode, tenant.TradeName, resolvedUrl);
         }
 
         return new BotTrainingBundleDto(
@@ -702,8 +964,13 @@ internal static class PitakoBotTrainingHelper
         IConfiguration? configuration,
         IReadOnlyList<string>? recentHistoryLines,
         DateTimeOffset utcNow,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? publicMenuUrl = null)
     {
+        var effectiveMenuUrl = string.IsNullOrWhiteSpace(publicMenuUrl)
+            ? await ResolveStoreMenuUrlAsync(settingRepo, configuration, null, tenant.Slug, ct)
+            : publicMenuUrl;
+
         var resolvedKey = await ResolveEffectiveAiKeyAsync(settingRepo, protector, configuration, tenant.Id, ct);
         if (!string.IsNullOrWhiteSpace(resolvedKey))
         {
@@ -718,7 +985,8 @@ internal static class PitakoBotTrainingHelper
                 activeCoupons,
                 customerLastOrder,
                 training,
-                utcNow);
+                utcNow,
+                effectiveMenuUrl);
 
             var (ok, llmReply, providerLabel) = await TryCallExternalLlmAsync(
                 resolvedKey,
@@ -744,7 +1012,8 @@ internal static class PitakoBotTrainingHelper
             categories,
             modifierGroups,
             deliveryPolicy,
-            customerLastOrder);
+            customerLastOrder,
+            effectiveMenuUrl);
 
         return new BotSmartReplyResult(local.ReplyText, local.MatchedFaqTitle, local.UsedTraining, false, "Motor Local (Cardápio Completo)");
     }
@@ -760,8 +1029,12 @@ internal static class PitakoBotTrainingHelper
         IReadOnlyList<Coupon> activeCoupons,
         Order? customerLastOrder,
         BotTrainingBundleDto training,
-        DateTimeOffset utcNow)
+        DateTimeOffset utcNow,
+        string? publicMenuUrl = null)
     {
+        var menuUrl = string.IsNullOrWhiteSpace(publicMenuUrl)
+            ? $"https://projeto-pitako.vercel.app/loja/{tenant.Slug}"
+            : publicMenuUrl.TrimEnd('/');
         var greeting = GetBrazilGreeting(utcNow);
         var catMap = categories.ToDictionary(c => c.Id, c => c.Name);
         var grpMap = modifierGroups.ToDictionary(g => g.Id, g => g);
@@ -771,11 +1044,13 @@ internal static class PitakoBotTrainingHelper
         sb.AppendLine($"Tom de voz desejado: {training.AssistantPersona}. Cumprimento atual pelo fuso do Brasil: \"{greeting}\".");
         sb.AppendLine("REGRAS ESTRITAS DE CONDUTA:");
         sb.AppendLine("1. Responda APENAS com base nos dados reais deste estabelecimento abaixo. Nunca invente produtos, preços, promoções, ingredientes, taxas ou prazos.");
-        sb.AppendLine("2. Atue exatamente como um(a) funcionário(a) prestativo(a): tire dúvidas sobre o cardápio, ajude a montar/escolher tamanhos e adicionais, informe taxa de entrega, horários e formas de pagamento (PIX na tela, Cartão, Dinheiro) e informe o link do cardápio digital para finalizar o pedido.");
-        sb.AppendLine($"3. Link oficial do cardápio desta loja: /loja/{tenant.Slug}");
+        sb.AppendLine($"2. Atue exatamente como um(a) funcionário(a) prestativo(a): ajude a escolher itens/tamanhos/adicionais, informe taxa de entrega, horários e formas de pagamento (PIX, Cartão, Dinheiro) e envie SEMPRE o link completo clicável do cardápio: {menuUrl}?origem=whatsapp");
+        sb.AppendLine("3. Se o cliente quiser fechar o pedido diretamente no WhatsApp (sem entrar no site), anote/confirme: itens + endereço completo (ou retirada) + forma de pagamento (PIX/Cartão/Dinheiro) e avise que nossa equipe está confirmando o pedido na hora.");
         sb.AppendLine("4. Se o cliente pedir algo fora de contexto, com reclamação grave, ou pedir humano/gerente, oriente que está chamando um atendente humano.");
+        if (!string.IsNullOrWhiteSpace(training.WelcomeGreeting))
+            sb.AppendLine($"5. Saudação padrão da loja: {training.WelcomeGreeting}");
         if (!string.IsNullOrWhiteSpace(training.EmployeeDirectives))
-            sb.AppendLine($"5. Diretrizes específicas desta loja: {training.EmployeeDirectives}");
+            sb.AppendLine($"6. Diretrizes específicas desta loja: {training.EmployeeDirectives}");
         if (!string.IsNullOrWhiteSpace(training.StoreKnowledgeNotes))
             sb.AppendLine($"Notas da loja: {training.StoreKnowledgeNotes}");
 
@@ -797,7 +1072,7 @@ internal static class PitakoBotTrainingHelper
             sb.AppendLine($"Cupons ativos: {string.Join(", ", activeCoupons.Select(c => c.Code))}.");
 
         if (customerLastOrder is not null)
-            sb.AppendLine($"Último pedido deste cliente: {customerLastOrder.OrderNumber} | Status: {customerLastOrder.Status} | Total: R$ {customerLastOrder.TotalAmount.Amount:0.00} | Rastreio: /loja/{tenant.Slug}?pedido={customerLastOrder.OrderNumber}");
+            sb.AppendLine($"Último pedido deste cliente: {customerLastOrder.OrderNumber} | Status: {customerLastOrder.Status} | Total: R$ {customerLastOrder.TotalAmount.Amount:0.00} | Rastreio: {menuUrl}?pedido={customerLastOrder.OrderNumber}");
 
         sb.AppendLine();
         sb.AppendLine("--- CARDÁPIO COMPLETO DA LOJA ---");
@@ -931,13 +1206,17 @@ internal static class PitakoBotTrainingHelper
         IReadOnlyList<Category>? categories = null,
         IReadOnlyList<ModifierGroup>? modifierGroups = null,
         DeliveryPolicy? deliveryPolicy = null,
-        Order? customerLastOrder = null)
+        Order? customerLastOrder = null,
+        string? publicMenuUrl = null)
     {
         var now = utcNow ?? DateTimeOffset.UtcNow;
         var timeGreeting = GetBrazilGreeting(now);
+        var menuUrl = string.IsNullOrWhiteSpace(publicMenuUrl)
+            ? $"https://projeto-pitako.vercel.app/loja/{tenant.Slug}"
+            : publicMenuUrl.TrimEnd('/');
+        var menuOriginUrl = $"{menuUrl}?origem=whatsapp";
         var lowerText = (messageText ?? string.Empty).Trim().ToLowerInvariant();
         var words = lowerText.Split([' ', ',', '.', '?', '!', ';', ':'], StringSplitOptions.RemoveEmptyEntries);
-        var rolePrefix = !string.IsNullOrWhiteSpace(training.EmployeeRoleTitle) ? $"({training.EmployeeRoleTitle}) " : string.Empty;
 
         // 1. Check trained FAQs by explicit keywords or question words
         foreach (var faq in training.Faqs.Where(f => f.IsActive))
@@ -960,54 +1239,85 @@ internal static class PitakoBotTrainingHelper
             }
         }
 
-        // 2. Order tracking query
-        if ((lowerText.Contains("pedido") || lowerText.Contains("status") || lowerText.Contains("cadê") || lowerText.Contains("cade") || lowerText.Contains("onde está")) && customerLastOrder is not null)
+        // 2. Pure greetings ("oi", "olá", "bom dia", "boa tarde", "tudo bem")
+        var greetingTokens = new[] { "oi", "ola", "olá", "bom", "boa", "eai", "e aí", "tudo", "opa", "salve" };
+        if (words.Length is > 0 and <= 4 && words.All(w => greetingTokens.Contains(w) || w is "dia" or "tarde" or "noite" or "bem"))
         {
-            return ($"{timeGreeting}! Seu último pedido conosco é o {customerLastOrder.OrderNumber} no valor de R$ {customerLastOrder.TotalAmount.Amount:0.00} e está com status: {customerLastOrder.Status}. Você pode acompanhar ao vivo em: /loja/{tenant.Slug}?pedido={customerLastOrder.OrderNumber}", null, true);
+            var customG = (training.WelcomeGreeting ?? string.Empty).Trim();
+            var intro = !string.IsNullOrWhiteSpace(customG)
+                ? (customG.Contains(menuUrl, StringComparison.OrdinalIgnoreCase)
+                    ? $"{timeGreeting}! {customG}"
+                    : $"{timeGreeting}! {customG} Acesse nosso cardápio digital: {menuOriginUrl}")
+                : $"{timeGreeting}! Bem-vindo(a) à {tenant.TradeName}! Veja o cardápio completo e peça em segundos por aqui: {menuOriginUrl} — ou me diga o que deseja pedir!";
+            return (intro, null, !string.IsNullOrWhiteSpace(customG));
         }
 
-        // 3. Delivery fee / time / payment rules
+        // 3. Explicit Link / Cardápio / Site request
+        if (lowerText.Contains("link") || lowerText.Contains("cardapio") || lowerText.Contains("cardápio")
+            || lowerText.Contains("menu") || lowerText.Contains("catalogo") || lowerText.Contains("catálogo")
+            || lowerText.Contains("site"))
+        {
+            var showcase = activeProducts.Take(4).Select(p => $"{p.Name} (R$ {(p.PromotionalPrice ?? p.BasePrice).Amount:0.00})");
+            var highlight = activeProducts.Count > 0 ? $" Destaques de hoje: {string.Join(", ", showcase)}." : string.Empty;
+            return ($"{timeGreeting}! Aqui está o link oficial do cardápio digital da {tenant.TradeName}: {menuOriginUrl} — você escolhe seus itens, calcula a entrega na hora e finaliza com PIX ou Cartão.{highlight}", null, true);
+        }
+
+        // 4. Order tracking query (only when asking status or referencing existing order)
+        if ((lowerText.Contains("status") || lowerText.Contains("cadê") || lowerText.Contains("cade") || lowerText.Contains("onde está") || lowerText.Contains("rastrear") || lowerText.Contains("acompanhar"))
+            && customerLastOrder is not null)
+        {
+            return ($"{timeGreeting}! Seu último pedido conosco é o {customerLastOrder.OrderNumber} no valor de R$ {customerLastOrder.TotalAmount.Amount:0.00} e está com status: {customerLastOrder.Status}. Acompanhe ao vivo em: {menuUrl}?pedido={customerLastOrder.OrderNumber}", null, true);
+        }
+
+        // 5. Direct WhatsApp order / buy intent ("quero pedir", "comprar", "fazer pedido")
+        if (lowerText.Contains("quero pedir") || lowerText.Contains("fazer pedido") || lowerText.Contains("comprar")
+            || lowerText.Contains("pedir pelo zap") || lowerText.Contains("fechar pedido") || lowerText.Contains("encomendar"))
+        {
+            return ($"{timeGreeting}! Na {tenant.TradeName} você pode pedir de 2 formas:\n1) Pelo cardápio digital (mais rápido, com fotos e PIX automático): {menuOriginUrl}\n2) Aqui mesmo pelo WhatsApp: envie os itens/tamanhos + endereço completo (ou Retirada) + pagamento (PIX, Cartão ou Dinheiro) que nossa equipe já confirma na hora!", null, true);
+        }
+
+        // 6. Delivery fee / time / payment rules
         if (lowerText.Contains("entrega") || lowerText.Contains("taxa") || lowerText.Contains("frete") || lowerText.Contains("demora") || lowerText.Contains("tempo"))
         {
             var policyMsg = deliveryPolicy is not null
                 ? $"{timeGreeting}! Aqui na {tenant.TradeName} entregamos em um raio de até {deliveryPolicy.MaxRadiusKm} km com tempo estimado de {deliveryPolicy.BaseEstimatedMinutes} min. A taxa base é R$ {deliveryPolicy.BaseFee.Amount:0.00}" +
-                  (deliveryPolicy.FreeShippingThreshold is not null ? $" e o frete sai GRÁTIS em pedidos acima de R$ {deliveryPolicy.FreeShippingThreshold.Amount:0.00}!" : "!")
-                : $"{timeGreeting}! Realizamos entregas na região e você confere a taxa exata ao preencher seu endereço no carrinho em /loja/{tenant.Slug}.";
+                  (deliveryPolicy.FreeShippingThreshold is not null ? $" e o frete sai GRÁTIS em pedidos acima de R$ {deliveryPolicy.FreeShippingThreshold.Amount:0.00}!" : "!") + $" Simule no link: {menuOriginUrl}"
+                : $"{timeGreeting}! Realizamos entregas na região e você confere a taxa exata ao preencher seu endereço no carrinho em {menuOriginUrl}.";
             if (!string.IsNullOrWhiteSpace(training.StoreKnowledgeNotes))
                 policyMsg += $" {training.StoreKnowledgeNotes.Trim()}";
             return (policyMsg, null, !string.IsNullOrWhiteSpace(training.StoreKnowledgeNotes));
         }
 
-        // 4. Payment methods
+        // 7. Payment methods
         if (lowerText.Contains("pix") || lowerText.Contains("cartão") || lowerText.Contains("cartao") || lowerText.Contains("dinheiro") || lowerText.Contains("paga"))
         {
-            var payMsg = $"{timeGreeting}! Na {tenant.TradeName} aceitamos PIX instantâneo na tela, Cartão de Crédito/Débito e Dinheiro (com campo para troco).";
+            var payMsg = $"{timeGreeting}! Na {tenant.TradeName} aceitamos PIX instantâneo na tela (ao fechar em {menuOriginUrl}), Cartão de Crédito/Débito e Dinheiro (com campo para troco).";
             if (!string.IsNullOrWhiteSpace(training.EmployeeDirectives))
                 payMsg += $" {training.EmployeeDirectives.Trim()}";
             return (payMsg, null, true);
         }
 
-        // 5. Coupons / Promotions
+        // 8. Coupons / Promotions
         if (lowerText.Contains("cupom") || lowerText.Contains("desconto") || lowerText.Contains("promo"))
         {
             var promos = activeProducts.Where(p => p.PromotionalPrice is not null || (p.TagsCsv ?? "").Contains("promo", StringComparison.OrdinalIgnoreCase)).Take(3).ToList();
             var promoPart = promos.Count > 0 ? $" Destaques em oferta: {string.Join(", ", promos.Select(p => $"{p.Name} (R$ {(p.PromotionalPrice ?? p.BasePrice).Amount:0.00})"))}" : "";
             var msg = activeCoupons.Count > 0
-                ? $"{timeGreeting}! Aqui na {tenant.TradeName} temos o cupom ativo {activeCoupons[0].Code} para usar no carrinho.{promoPart}"
-                : $"{timeGreeting}! Confira nossas ofertas e combos especiais direto no cardápio da {tenant.TradeName}!{promoPart}";
+                ? $"{timeGreeting}! Aqui na {tenant.TradeName} temos o cupom ativo {activeCoupons[0].Code} para usar no carrinho em {menuOriginUrl}.{promoPart}"
+                : $"{timeGreeting}! Confira nossas ofertas e combos especiais direto no cardápio da {tenant.TradeName}: {menuOriginUrl}{promoPart}";
             return (msg, null, false);
         }
 
-        // 6. Hours / Address
+        // 9. Hours / Address
         if (lowerText.Contains("hora") || lowerText.Contains("abert") || lowerText.Contains("fech") || lowerText.Contains("onde") || lowerText.Contains("endere"))
         {
-            var info = $"{timeGreeting}! Aqui na {tenant.TradeName} {(isOpenNow ? "estamos abertos agora e preparando pedidos!" : $"estamos fechados no momento ({statusDetailText}).")} {(string.IsNullOrWhiteSpace(tenant.Address) ? "" : $"Nosso endereço fica em {tenant.Address}.")}";
+            var info = $"{timeGreeting}! Aqui na {tenant.TradeName} {(isOpenNow ? "estamos abertos agora e preparando pedidos!" : $"estamos fechados no momento ({statusDetailText}).")} {(string.IsNullOrWhiteSpace(tenant.Address) ? "" : $"Nosso endereço fica em {tenant.Address}.")} Peça em: {menuOriginUrl}";
             if (!string.IsNullOrWhiteSpace(training.StoreKnowledgeNotes))
                 info += $" {training.StoreKnowledgeNotes.Trim()}";
             return (info.Trim(), null, !string.IsNullOrWhiteSpace(training.StoreKnowledgeNotes));
         }
 
-        // 7. Modifier / Addon / Topping / Flavor search
+        // 10. Modifier / Addon / Topping / Flavor search
         if (modifierGroups is { Count: > 0 } && words.Any(w => w.Length >= 4))
         {
             var matchedMods = modifierGroups
@@ -1021,11 +1331,11 @@ internal static class PitakoBotTrainingHelper
                     x.Option.AdditionalPrice.Amount > 0
                         ? $"{x.Option.Name} (+R$ {x.Option.AdditionalPrice.Amount:0.00})"
                         : $"{x.Option.Name} ({x.Group.Name})"));
-                return ($"{timeGreeting}! Sim, trabalhamos com: {modList}. Você escolhe na hora de montar seu pedido em /loja/{tenant.Slug}?origem=whatsapp!", null, false);
+                return ($"{timeGreeting}! Sim, trabalhamos com: {modList}. Monte e finalize seu pedido em {menuOriginUrl} ou me envie os itens por aqui!", null, false);
             }
         }
 
-        // 8. Product / Category / Sizes search across full catalog
+        // 11. Product / Category / Sizes search across full catalog
         var catNamesById = (categories ?? []).ToDictionary(c => c.Id, c => c.Name);
         var matchingProducts = activeProducts
             .Where(p => words.Any(w => w.Length >= 4 && (
@@ -1047,13 +1357,13 @@ internal static class PitakoBotTrainingHelper
                 }
                 return $"{p.Name} (R$ {p.BasePrice.Amount:0.00})";
             }));
-            return ($"{timeGreeting}! Encontrei no nosso cardápio da {tenant.TradeName}: {formattedMatches}. Para montar ou pedir agora, acesse /loja/{tenant.Slug}?origem=whatsapp!", null, false);
+            return ($"{timeGreeting}! Encontrei no cardápio da {tenant.TradeName}: {formattedMatches}. Peça agora pelo link {menuOriginUrl} ou mande seu pedido + endereço + pagamento aqui no WhatsApp!", null, false);
         }
 
-        // 9. General welcoming employee showcase
-        var showcase = activeProducts.Take(4).ToList();
-        var itemsText = showcase.Count > 0
-            ? string.Join(", ", showcase.Select(p => $"{p.Name} (R$ {p.BasePrice.Amount:0.00})"))
+        // 12. General welcoming employee showcase
+        var showcaseAll = activeProducts.Take(4).ToList();
+        var itemsText = showcaseAll.Count > 0
+            ? string.Join(", ", showcaseAll.Select(p => $"{p.Name} (R$ {p.BasePrice.Amount:0.00})"))
             : "todos os itens fresquinhos do nosso cardápio";
 
         var customGreeting = (training.WelcomeGreeting ?? string.Empty).Trim();
@@ -1061,15 +1371,15 @@ internal static class PitakoBotTrainingHelper
             ? (customGreeting.StartsWith("bom ", StringComparison.OrdinalIgnoreCase) || customGreeting.StartsWith("boa ", StringComparison.OrdinalIgnoreCase)
                 ? customGreeting
                 : $"{timeGreeting}! {customGreeting}")
-            : $"{timeGreeting}! Aqui quem fala é o(a) {training.EmployeeRoleTitle} da {tenant.TradeName}! Que prazer atender você. Temos opções deliciosas como: {itemsText}";
+            : $"{timeGreeting}! Aqui quem fala é o(a) {training.EmployeeRoleTitle} da {tenant.TradeName}! Temos opções deliciosas como: {itemsText}";
 
         var directivePart = !string.IsNullOrWhiteSpace(training.EmployeeDirectives)
             ? $" {training.EmployeeDirectives.Trim()}"
             : string.Empty;
 
-        var cta = training.AssistantPersona.Contains("Direto", StringComparison.OrdinalIgnoreCase)
-            ? $"Peça direto em /loja/{tenant.Slug}?origem=whatsapp ou digite \"atendente\"."
-            : $"Você pode escolher tamanhos e adicionais em /loja/{tenant.Slug}?origem=whatsapp, perguntar qualquer dúvida sobre sabores/frete/pedidos ou digitar \"atendente\" para falar com nossa equipe!";
+        var cta = prefix.Contains(menuUrl, StringComparison.OrdinalIgnoreCase)
+            ? $"Você também pode mandar itens + endereço + pagamento aqui no WhatsApp ou digitar \"atendente\"!"
+            : $"Peça no cardápio digital {menuOriginUrl}, mande seu pedido aqui pelo Zap ou digite \"atendente\"!";
 
         return ($"{prefix}.{directivePart} {cta}".Trim(), null, !string.IsNullOrWhiteSpace(customGreeting) || !string.IsNullOrWhiteSpace(directivePart));
     }

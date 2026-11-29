@@ -6,6 +6,7 @@ using Pitako.Api.Composition;
 using Pitako.Api.Endpoints;
 using Pitako.Api.Realtime;
 using Pitako.Api.Security;
+using Pitako.Api.Services;
 
 namespace Pitako.Api;
 
@@ -62,6 +63,8 @@ public static class PitakoApiHostBuilder
         });
 
         builder.Services.AddPitakoModularMonolith(builder.Configuration, builder.Environment, sharedSqliteConnection);
+        if (!builder.Environment.IsEnvironment("Testing"))
+            builder.Services.AddHostedService<PitakoBridgeKeepAliveService>();
         overrideServices?.Invoke(builder.Services);
 
         var app = builder.Build();

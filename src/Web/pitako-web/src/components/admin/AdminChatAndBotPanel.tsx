@@ -1,6 +1,6 @@
 "use client";
 
-import { Bot, Brain, Check, Clock3, Megaphone, MessageCircle, Plus, Power, QrCode, RefreshCw, Search, Send, Sparkles, Trash2 } from "lucide-react";
+import { Bot, Brain, Check, Clock3, Copy, Megaphone, MessageCircle, Plus, Power, QrCode, RefreshCw, Search, Send, Sparkles, Trash2 } from "lucide-react";
 import QRCode from "qrcode";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { QrCodeMatrix } from "@/components/QrCodeMatrix";
@@ -18,6 +18,9 @@ export interface WhatsAppDashboardDto {
     lastWebhookUtc?: string | null;
   } | null;
   chatAgentName: string;
+  storeSlug?: string | null;
+  segmentCode?: string | null;
+  publicMenuUrl?: string | null;
   aiEnabled: boolean;
   hasGeminiApiKey: boolean;
   hasGlobalAiKey?: boolean;
@@ -102,6 +105,21 @@ export interface WhatsAppDashboardDto {
     faqs: Array<{ id: string; questionTitle: string; keywordsCsv: string; answerText: string; isActive: boolean }>;
   } | null;
 }
+
+const SEGMENT_PRESET_OPTIONS = [
+  { code: "acaiteria", label: "Açaiteria" },
+  { code: "adega", label: "Adega & Bebidas" },
+  { code: "pizzaria", label: "Pizzaria" },
+  { code: "hamburgueria", label: "Hamburgueria" },
+  { code: "lanchonete", label: "Lanchonete" },
+  { code: "restaurante", label: "Restaurante" },
+  { code: "marmitex", label: "Marmitex" },
+  { code: "padaria", label: "Padaria" },
+  { code: "sorveteria", label: "Sorveteria" },
+  { code: "pastelaria", label: "Pastelaria" },
+  { code: "doceria", label: "Doceria" },
+  { code: "rotisseria", label: "Rotisseria" }
+];
 
 const CHAT_SHORTCUTS = [
   { label: "🔥 Em Preparo", text: "Seu pedido já entrou em preparo na nossa cozinha! Logo sairá quentinho." },
@@ -330,6 +348,31 @@ export function AdminCustomerChatPanel({
         <div className="border-t border-slate-200 bg-white p-3">
           <div className="mb-2 flex flex-wrap items-center gap-1.5">
             <span className="text-[11px] font-bold text-slate-500">⚡ Atalhos:</span>
+            <button
+              type="button"
+              onClick={() => {
+                const url = data?.publicMenuUrl || (data?.storeSlug ? `${window.location.origin}/loja/${data.storeSlug}` : "");
+                setReplyText(
+                  url
+                    ? `Aqui está o link oficial do nosso cardápio digital para montar e finalizar seu pedido: ${url}?origem=whatsapp`
+                    : "Você pode fazer seu pedido direto pelo nosso cardápio digital ou enviar os itens, endereço e forma de pagamento por aqui!"
+                );
+              }}
+              className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100"
+            >
+              📲 Link Cardápio
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setReplyText(
+                  "Para fechar seu pedido aqui mesmo pelo WhatsApp, me envie: 1) Itens e tamanhos; 2) Endereço completo (ou Retirada); 3) Forma de pagamento (PIX, Cartão ou Dinheiro com troco)."
+                )
+              }
+              className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
+            >
+              🧾 Fechar no Zap
+            </button>
             {CHAT_SHORTCUTS.map((sc) => (
               <button
                 key={sc.label}
@@ -399,6 +442,8 @@ export function AdminWhatsAppBotPanel({
   const [botDirectives, setBotDirectives] = useState("");
   const [botGreeting, setBotGreeting] = useState("");
   const [botNotes, setBotNotes] = useState("");
+  const [presetSegment, setPresetSegment] = useState("acaiteria");
+  const [applyingPreset, setApplyingPreset] = useState(false);
   const [botFaqs, setBotFaqs] = useState<Array<{ id: string; questionTitle: string; keywordsCsv: string; answerText: string; isActive: boolean }>>([]);
   const [newFaqTitle, setNewFaqTitle] = useState("");
   const [newFaqKeywords, setNewFaqKeywords] = useState("");
@@ -452,6 +497,9 @@ export function AdminWhatsAppBotPanel({
       if (res.data.bridgeConfig) {
         setBridgeUrl(res.data.bridgeConfig.bridgeUrl || "");
         setBridgeInstance(res.data.bridgeConfig.instanceName || "");
+      }
+      if (res.data.segmentCode) {
+        setPresetSegment(res.data.segmentCode);
       }
       if (res.data.training) {
         setBotPersona(res.data.training.assistantPersona || "Amigável e Acolhedor");
@@ -567,6 +615,61 @@ export function AdminWhatsAppBotPanel({
       onNotify(err);
     } finally {
       setQrBusy(false);
+    }
+  }
+
+  async function handleApplyCategoryPreset() {
+    setApplyingPreset(true);
+    try {
+      const res = await apiFetch<{
+        segmentCode?: string;
+        publicMenuUrl?: string;
+        training?: {
+          assistantPersona: string;
+          employeeRoleTitle?: string;
+          employeeDirectives?: string;
+          welcomeGreeting: string;
+          storeKnowledgeNotes: string;
+          faqs: Array<{ id: string; questionTitle: string; keywordsCsv: string; answerText: string; isActive: boolean }>;
+        };
+      }>(`/api/v1/whatsapp/training/preset?segmentCode=${encodeURIComponent(presetSegment)}`, {}, token);
+
+      if (!res.ok || !res.data?.training) {
+        onNotify(res.errorMessage || "Não foi possível carregar o treinamento desta categoria.");
+        return;
+      }
+
+      const preset = res.data.training;
+      setBotPersona(preset.assistantPersona || "Amigável e Acolhedor");
+      setBotRoleTitle(preset.employeeRoleTitle || "Atendente Virtual");
+      setBotDirectives(preset.employeeDirectives || "");
+      setBotGreeting(preset.welcomeGreeting || "");
+      setBotNotes(preset.storeKnowledgeNotes || "");
+      setBotFaqs(preset.faqs || []);
+
+      const saveRes = await apiFetch<{ saved: boolean }>(
+        "/api/v1/whatsapp/training",
+        {
+          method: "PUT",
+          body: JSON.stringify({
+            assistantPersona: preset.assistantPersona || "Amigável e Acolhedor",
+            employeeRoleTitle: preset.employeeRoleTitle || "Atendente Virtual",
+            employeeDirectives: preset.employeeDirectives || "",
+            welcomeGreeting: preset.welcomeGreeting || "",
+            storeKnowledgeNotes: preset.storeKnowledgeNotes || "",
+            faqs: preset.faqs || []
+          })
+        },
+        token
+      );
+      if (saveRes.ok) {
+        onNotify("Treinamento base da categoria aplicado e salvo com saudação, links e regras de venda!");
+        await load();
+      } else {
+        onNotify("Treinamento preenchido! Clique em 'Salvar Treinamento do Bot' para confirmar.");
+      }
+    } finally {
+      setApplyingPreset(false);
     }
   }
 
@@ -1015,35 +1118,26 @@ export function AdminWhatsAppBotPanel({
               Ensine o tom de atendimento, regras da loja (frete, PIX, alergênicos) e respostas automáticas por palavra-chave usadas no Chat e WhatsApp.
             </p>
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Categoria para treinamento base"
+              value={presetSegment}
+              onChange={(e) => setPresetSegment(e.target.value)}
+              className="rounded-xl border border-violet-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800"
+            >
+              {SEGMENT_PRESET_OPTIONS.map((opt) => (
+                <option key={opt.code} value={opt.code}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
             <button
               type="button"
-              onClick={() => {
-                setBotGreeting((prev) => prev || `Olá! Bem-vindo à ${storeTradeName}! 🍧 Veja nossos destaques de hoje:`);
-                setBotNotes((prev) => prev || "Entregamos em toda a cidade com tempo médio de 30-45 min. Aceitamos PIX, Cartão e Dinheiro com troco.");
-                if (botFaqs.length === 0) {
-                  setBotFaqs([
-                    {
-                      id: crypto.randomUUID(),
-                      questionTitle: "Taxa e Tempo de Entrega",
-                      keywordsCsv: "taxa, frete, entrega, demora",
-                      answerText: "Entregamos em toda a região! A taxa é calculada no carrinho pelo endereço/bairro e o tempo médio é de 30 a 45 minutos.",
-                      isActive: true
-                    },
-                    {
-                      id: crypto.randomUUID(),
-                      questionTitle: "Formas de Pagamento & PIX",
-                      keywordsCsv: "pix, cartao, cartão, dinheiro, pagamento",
-                      answerText: "Aceitamos PIX automático (Copia e Cola na tela), Cartão Crédito/Débito na entrega e Dinheiro com opção de troco!",
-                      isActive: true
-                    }
-                  ]);
-                }
-                onNotify("Exemplos de treinamento preenchidos! Clique em Salvar Treinamento para aplicar.");
-              }}
-              className="rounded-xl border border-violet-300 bg-violet-50 px-3 py-1.5 text-xs font-bold text-violet-800 hover:bg-violet-100"
+              disabled={applyingPreset}
+              onClick={() => void handleApplyCategoryPreset()}
+              className="rounded-xl border border-violet-300 bg-violet-50 px-3 py-1.5 text-xs font-bold text-violet-800 hover:bg-violet-100 disabled:opacity-50"
             >
-              Carregar Exemplos Prontos
+              {applyingPreset ? "Aplicando..." : "Aplicar Treinamento Base da Categoria"}
             </button>
             <button
               type="button"
@@ -1055,6 +1149,28 @@ export function AdminWhatsAppBotPanel({
             </button>
           </div>
         </div>
+
+        {(data?.publicMenuUrl || data?.storeSlug) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-xs">
+            <div className="min-w-0 flex-1">
+              <p className="font-extrabold text-emerald-900">🔗 Link Oficial do Cardápio Digital (usado automaticamente pelo Bot nas respostas):</p>
+              <p className="truncate font-mono text-[11px] font-bold text-emerald-800">
+                {data?.publicMenuUrl || `${typeof window !== "undefined" ? window.location.origin : ""}/loja/${data?.storeSlug}`}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const link = data?.publicMenuUrl || `${window.location.origin}/loja/${data?.storeSlug}`;
+                void navigator.clipboard?.writeText(link);
+                onNotify("Link do cardápio digital copiado!");
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-emerald-300 bg-white px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
+            >
+              <Copy className="h-3.5 w-3.5" /> Copiar Link
+            </button>
+          </div>
+        )}
 
         <div className="grid gap-5 lg:grid-cols-2">
           <div className="space-y-3 text-xs">
@@ -1216,7 +1332,7 @@ export function AdminWhatsAppBotPanel({
             <div className="max-h-56 space-y-2 overflow-y-auto">
               {botFaqs.length === 0 ? (
                 <p className="rounded-xl border border-dashed border-slate-200 p-4 text-center text-slate-400">
-                  Nenhuma FAQ treinada ainda. Adicione regras acima ou clique em &quot;Carregar Exemplos Prontos&quot;.
+                  Nenhuma FAQ treinada ainda. Adicione regras acima ou clique em &quot;Aplicar Treinamento Base da Categoria&quot;.
                 </p>
               ) : (
                 botFaqs.map((f) => (

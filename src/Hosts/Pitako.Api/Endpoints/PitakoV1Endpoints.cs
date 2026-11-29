@@ -92,7 +92,7 @@ public static class PitakoV1Endpoints
 
     private static void MapHealthAndOpenApi(IEndpointRouteBuilder app)
     {
-        app.MapGet("/health", async (SecurityDbContext secDb, IConfiguration config, CancellationToken ct) =>
+        app.MapMethods("/health", ["GET", "HEAD"], async (SecurityDbContext secDb, IConfiguration config, CancellationToken ct) =>
         {
             var canConnectDb = await secDb.Database.CanConnectAsync(ct);
             var redisConn = config.GetConnectionString("Redis");
