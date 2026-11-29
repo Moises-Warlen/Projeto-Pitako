@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -81,6 +82,19 @@ internal sealed record BotSmartReplyResult(
     bool UsedTraining,
     bool UsedExternalLlm,
     string AiEngineLabel);
+
+internal sealed record BotModerationResult(
+    bool Triggered,
+    string Category,
+    string NeutralReply,
+    bool ShouldCountAsOffensive);
+
+internal sealed record CatalogSyncSummaryDto(
+    int CategoriesCount,
+    int ProductsCount,
+    int ModifierGroupsCount,
+    IReadOnlyList<string> CategoryNames,
+    DateTimeOffset? LastSyncedAtUtc);
 
 internal static class PitakoBotTrainingHelper
 {
@@ -947,6 +961,259 @@ internal static class PitakoBotTrainingHelper
         return "Boa noite";
     }
 
+    public static async Task<DateTimeOffset?> LoadCatalogSyncTimestampAsync(
+        IGlobalSettingRepository repo,
+        Guid tenantId,
+        CancellationToken ct)
+    {
+        var item = await repo.FindByKeyAsync($"wa_catalog_sync:{tenantId:N}", ct);
+        if (item is not null && DateTimeOffset.TryParse(item.Value, out var dt))
+            return dt;
+        return null;
+    }
+
+    public static async Task<(BotTrainingBundleDto Training, CatalogSyncSummaryDto Summary)> SyncCatalogToTrainingAsync(
+        IGlobalSettingRepository repo,
+        Tenant tenant,
+        IReadOnlyList<Category> categories,
+        IReadOnlyList<Product> activeProducts,
+        IReadOnlyList<ModifierGroup> modifierGroups,
+        string publicMenuUrl,
+        DateTimeOffset utcNow,
+        CancellationToken ct)
+    {
+        var current = await LoadTrainingAsync(repo, tenant.Id, ct, tenant, publicMenuUrl);
+        var cleanUrl = string.IsNullOrWhiteSpace(publicMenuUrl)
+            ? $"https://projeto-pitako.vercel.app/loja/{tenant.Slug}"
+            : publicMenuUrl.TrimEnd('/');
+        var menuOriginUrl = $"{cleanUrl}?origem=whatsapp";
+
+        const string SyncFaqTitle = "Categorias & Novidades do Cardápio (Atualizado)";
+        var catNames = categories
+            .Where(c => !string.IsNullOrWhiteSpace(c.Name))
+            .Select(c => c.Name.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var newestProducts = activeProducts
+            .Take(8)
+            .Select(p => $"{p.Name} (R$ {(p.PromotionalPrice ?? p.BasePrice).Amount:0.00})")
+            .ToList();
+
+        var kwTerms = new List<string> { "novidade", "lancamento", "lançamento", "novo", "categorias", "secoes", "seções", "tudo" };
+        kwTerms.AddRange(catNames.Take(10));
+        kwTerms.AddRange(activeProducts.Take(8).Select(p => p.Name));
+        var keywordsCsv = string.Join(", ", kwTerms.Where(k => !string.IsNullOrWhiteSpace(k)).Distinct(StringComparer.OrdinalIgnoreCase));
+        if (keywordsCsv.Length > 210) keywordsCsv = keywordsCsv[..210].TrimEnd(',', ' ');
+
+        var catLabel = catNames.Count > 0 ? string.Join(", ", catNames.Take(12)) : "cardápio completo";
+        var prodLabel = newestProducts.Count > 0 ? $" Destaques: {string.Join("; ", newestProducts.Take(4))}." : string.Empty;
+        var answerText = $"Nosso cardápio está atualizado com {catNames.Count} categoria(s): {catLabel}.{prodLabel} Veja tudo com fotos em: {menuOriginUrl}";
+        if (answerText.Length > 470) answerText = answerText[..470];
+
+        var updatedFaqs = current.Faqs
+            .Where(f => !string.Equals(f.QuestionTitle, SyncFaqTitle, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        updatedFaqs.Insert(0, new BotTrainingFaqEntry(
+            Guid.NewGuid(),
+            SyncFaqTitle,
+            keywordsCsv,
+            answerText,
+            true));
+
+        var updatedBundle = current with { Faqs = updatedFaqs };
+        await SaveTrainingAsync(repo, tenant.Id, updatedBundle, utcNow, ct);
+        await UpsertSettingAsync(repo, $"wa_catalog_sync:{tenant.Id:N}", utcNow.ToString("O"), $"Sync catálogo IA {tenant.Slug}", utcNow, ct);
+        await repo.SaveChangesAsync(ct);
+
+        var summary = new CatalogSyncSummaryDto(catNames.Count, activeProducts.Count, modifierGroups.Count, catNames, utcNow);
+        return (updatedBundle, summary);
+    }
+
+    private static readonly HashSet<string> ProfanityTokens = new(StringComparer.Ordinal)
+    {
+        "porra", "caralho", "krl", "merda", "bosta", "fdp", "puta", "puto", "vadia", "vagabunda",
+        "vagabundo", "desgraca", "arrombado", "arrombada", "babaca", "otario", "otaria", "idiota",
+        "imbecil", "corno", "pau", "cu", "cuzão", "cuzao", "foda", "foder", "fuder", "vsf", "tnc",
+        "pqp", "lixo", "escrot", "escroto", "escrota", "piranha", "cachorra"
+    };
+
+    private static readonly string[] ProfanityPhrases =
+    [
+        "vai se foder", "vai tomar no cu", "filho da puta", "filha da puta", "vai pro inferno",
+        "seu lixo", "atendimento lixo", "voce e um lixo"
+    ];
+
+    private static readonly HashSet<string> HateSpeechTokens = new(StringComparer.Ordinal)
+    {
+        "macaco", "macaca", "pretoimundo", "crioulo", "tição", "ticao", "viado", "viadinho",
+        "bicha", "sapatão", "sapatao", "traveco", "boiola", "bichona", "baitola", "nigger",
+        "nazista", "fascista", "racista", "homofobico", "homofobia", "mongoloide", "retardado"
+    };
+
+    private static readonly string[] HateSpeechPhrases =
+    [
+        "preto sujo", "preto imundo", "coisa de preto", "gente de cor", "volta pra senzala",
+        "odeio gay", "odeio gays", "tudo viado", "raça ruim", "raca ruim", "lugar de mulher"
+    ];
+
+    private static readonly HashSet<string> PoliticsTokens = new(StringComparer.Ordinal)
+    {
+        "bolsonaro", "lula", "lulista", "bolsonarista", "petista", "comunista", "esquerdista",
+        "direitista", "eleicao", "eleicoes", "eleição", "eleições", "politica", "politico",
+        "partido", "impeachment", "stf", "congresso", "senado", "vereador", "prefeito",
+        "presidente", "governador", "deputado", "urna", "voto", "pt", "pl", "psol", "psdb"
+    };
+
+    private static readonly string[] PoliticsPhrases =
+    [
+        "faz o l", "fazueli", "fora lula", "fora bolsonaro", "mito 22", "lula 13",
+        "esquerda ou direita", "em quem voce vota", "quem voce apoia"
+    ];
+
+    public static BotModerationResult EvaluateMessageModeration(
+        string? text,
+        string tradeName,
+        string menuOriginUrl,
+        DateTimeOffset utcNow)
+    {
+        var normalized = NormalizeSearchText(text);
+        if (string.IsNullOrWhiteSpace(normalized))
+            return new BotModerationResult(false, "None", string.Empty, false);
+
+        var tokens = SplitNormalizedWords(normalized);
+        var greeting = GetBrazilGreeting(utcNow);
+        var safeName = string.IsNullOrWhiteSpace(tradeName) ? "nossa loja" : tradeName.Trim();
+
+        if (HateSpeechPhrases.Any(normalized.Contains) || tokens.Any(HateSpeechTokens.Contains))
+        {
+            return new BotModerationResult(
+                true,
+                "HateSpeech",
+                $"{greeting}. Nosso atendimento é pautado pelo respeito a todas as pessoas e não toleramos ofensas ou discriminação. Não daremos continuidade a esse assunto; caso precise fazer um pedido ou consultar nosso cardápio na {safeName}, seguimos à disposição com cordialidade: {menuOriginUrl}",
+                true);
+        }
+
+        if (ProfanityPhrases.Any(normalized.Contains) || tokens.Any(ProfanityTokens.Contains))
+        {
+            return new BotModerationResult(
+                true,
+                "Profanity",
+                $"{greeting}. Compreendo se houver algum imprevisto, mas peço por gentileza que mantenhamos o respeito neste canal para que eu possa te ajudar da melhor forma com seu pedido na {safeName}.",
+                true);
+        }
+
+        if (PoliticsPhrases.Any(normalized.Contains) || tokens.Any(PoliticsTokens.Contains))
+        {
+            return new BotModerationResult(
+                true,
+                "Politics",
+                $"{greeting}! Nosso canal atende exclusivamente cardápio, pedidos e entregas da {safeName} — não comentamos nem debatemos política ou temas externos. Posso te ajudar com algum produto ou enviar o link do cardápio ({menuOriginUrl})?",
+                false);
+        }
+
+        return new BotModerationResult(false, "None", string.Empty, false);
+    }
+
+    public static string NormalizeSearchText(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return string.Empty;
+
+        var formD = raw.Trim().ToLowerInvariant().Normalize(NormalizationForm.FormD);
+        var sb = new StringBuilder(formD.Length);
+        foreach (var ch in formD)
+        {
+            if (CharUnicodeInfo.GetUnicodeCategory(ch) == UnicodeCategory.NonSpacingMark)
+                continue;
+
+            sb.Append(char.IsLetterOrDigit(ch) || ch == ' ' ? ch : ' ');
+        }
+
+        return sb.ToString();
+    }
+
+    private static List<string> SplitNormalizedWords(string normalizedText)
+    {
+        if (string.IsNullOrWhiteSpace(normalizedText))
+            return [];
+
+        return normalizedText
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(MapCommonBrazilianTypo)
+            .ToList();
+    }
+
+    private static string MapCommonBrazilianTypo(string token) => token switch
+    {
+        "vc" or "vce" => "voce",
+        "pq" => "porque",
+        "pfv" or "pfvr" => "porfavor",
+        "zap" => "whatsapp",
+        "refri" => "refrigerante",
+        "piks" or "pics" => "pix",
+        "cadapio" or "cardpio" or "cardapo" => "cardapio",
+        "ambuguer" or "hamburge" or "hambuguer" or "burger" or "burguer" => "hamburguer",
+        "heneken" or "haeneken" or "heineke" => "heineken",
+        "nutela" => "nutella",
+        "musarela" or "mucarela" or "mussarela" => "mussarela",
+        "calabreza" => "calabresa",
+        _ => token
+    };
+
+    private static bool FuzzyTokenMatches(string candidateWord, string queryWord)
+    {
+        if (candidateWord == queryWord) return true;
+        if (queryWord.Length >= 4 && candidateWord.Contains(queryWord, StringComparison.Ordinal)) return true;
+        if (candidateWord.Length >= 4 && queryWord.Contains(candidateWord, StringComparison.Ordinal)) return true;
+        if (queryWord.Length < 4 || candidateWord.Length < 4) return false;
+
+        var maxDist = Math.Max(candidateWord.Length, queryWord.Length) >= 7 ? 2 : 1;
+        if (Math.Abs(candidateWord.Length - queryWord.Length) > maxDist) return false;
+        return ComputeLevenshtein(candidateWord, queryWord) <= maxDist;
+    }
+
+    private static bool FuzzyTextMatchesKeywords(string normalizedMessage, IReadOnlyList<string> messageWords, string targetTextOrPhrase)
+    {
+        var normTarget = NormalizeSearchText(targetTextOrPhrase);
+        if (string.IsNullOrWhiteSpace(normTarget)) return false;
+        if (normalizedMessage.Contains(normTarget, StringComparison.Ordinal)) return true;
+
+        var targetWords = SplitNormalizedWords(normTarget).Where(w => w.Length >= 3).ToList();
+        if (targetWords.Count == 0) return false;
+
+        if (targetWords.Count == 1)
+            return messageWords.Any(mw => FuzzyTokenMatches(targetWords[0], mw));
+
+        var hitCount = targetWords.Count(tw => messageWords.Any(mw => FuzzyTokenMatches(tw, mw)));
+        return hitCount >= Math.Min(2, targetWords.Count);
+    }
+
+    private static bool HasAnyFuzzyWord(IReadOnlyList<string> messageWords, params string[] expectedTokens) =>
+        messageWords.Any(mw => expectedTokens.Any(exp => FuzzyTokenMatches(exp, mw)));
+
+    private static int ComputeLevenshtein(string s, string t)
+    {
+        var n = s.Length;
+        var m = t.Length;
+        var prev = new int[m + 1];
+        var curr = new int[m + 1];
+        for (var j = 0; j <= m; j++) prev[j] = j;
+
+        for (var i = 1; i <= n; i++)
+        {
+            curr[0] = i;
+            for (var j = 1; j <= m; j++)
+            {
+                var cost = s[i - 1] == t[j - 1] ? 0 : 1;
+                curr[j] = Math.Min(Math.Min(curr[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost);
+            }
+            (prev, curr) = (curr, prev);
+        }
+        return prev[m];
+    }
+
     public static async Task<BotSmartReplyResult> GenerateAiEmployeeReplyAsync(
         string messageText,
         Tenant tenant,
@@ -970,6 +1237,10 @@ internal static class PitakoBotTrainingHelper
         var effectiveMenuUrl = string.IsNullOrWhiteSpace(publicMenuUrl)
             ? await ResolveStoreMenuUrlAsync(settingRepo, configuration, null, tenant.Slug, ct)
             : publicMenuUrl;
+
+        var moderation = EvaluateMessageModeration(messageText, tenant.TradeName, $"{effectiveMenuUrl.TrimEnd('/')}?origem=whatsapp", utcNow);
+        if (moderation.Triggered)
+            return new BotSmartReplyResult(moderation.NeutralReply, $"Moderação Neutra ({moderation.Category})", true, false, "Guardrail Educado (Sem Discussão)");
 
         var resolvedKey = await ResolveEffectiveAiKeyAsync(settingRepo, protector, configuration, tenant.Id, ct);
         if (!string.IsNullOrWhiteSpace(resolvedKey))
@@ -1046,11 +1317,13 @@ internal static class PitakoBotTrainingHelper
         sb.AppendLine("1. Responda APENAS com base nos dados reais deste estabelecimento abaixo. Nunca invente produtos, preços, promoções, ingredientes, taxas ou prazos.");
         sb.AppendLine($"2. Atue exatamente como um(a) funcionário(a) prestativo(a): ajude a escolher itens/tamanhos/adicionais, informe taxa de entrega, horários e formas de pagamento (PIX, Cartão, Dinheiro) e envie SEMPRE o link completo clicável do cardápio: {menuUrl}?origem=whatsapp");
         sb.AppendLine("3. Se o cliente quiser fechar o pedido diretamente no WhatsApp (sem entrar no site), anote/confirme: itens + endereço completo (ou retirada) + forma de pagamento (PIX/Cartão/Dinheiro) e avise que nossa equipe está confirmando o pedido na hora.");
-        sb.AppendLine("4. Se o cliente pedir algo fora de contexto, com reclamação grave, ou pedir humano/gerente, oriente que está chamando um atendente humano.");
+        sb.AppendLine("4. Entenda naturalmente erros de ortografia, digitação, falta de acento e gírias brasileiras do cliente (ex: 'cadapio', 'heneken', 'ambuguer', 'piks') sem corrigir nem criticar.");
+        sb.AppendLine("5. REGRA ZERO DE DEBATE: Nunca discuta, dê sermão, tome partido ou responda provocações sobre política, eleições, racismo, homofobia, religião ou xingamentos. Responda com uma única frase neutra, educada e firme dizendo que o canal trata apenas de cardápio e pedidos.");
+        sb.AppendLine("6. Se o cliente pedir algo fora de contexto, com reclamação grave, ou pedir humano/gerente, oriente que está chamando um atendente humano.");
         if (!string.IsNullOrWhiteSpace(training.WelcomeGreeting))
-            sb.AppendLine($"5. Saudação padrão da loja: {training.WelcomeGreeting}");
+            sb.AppendLine($"7. Saudação padrão da loja: {training.WelcomeGreeting}");
         if (!string.IsNullOrWhiteSpace(training.EmployeeDirectives))
-            sb.AppendLine($"6. Diretrizes específicas desta loja: {training.EmployeeDirectives}");
+            sb.AppendLine($"8. Diretrizes específicas desta loja: {training.EmployeeDirectives}");
         if (!string.IsNullOrWhiteSpace(training.StoreKnowledgeNotes))
             sb.AppendLine($"Notas da loja: {training.StoreKnowledgeNotes}");
 
@@ -1075,8 +1348,10 @@ internal static class PitakoBotTrainingHelper
             sb.AppendLine($"Último pedido deste cliente: {customerLastOrder.OrderNumber} | Status: {customerLastOrder.Status} | Total: R$ {customerLastOrder.TotalAmount.Amount:0.00} | Rastreio: {menuUrl}?pedido={customerLastOrder.OrderNumber}");
 
         sb.AppendLine();
+        if (categories.Count > 0)
+            sb.AppendLine($"--- CATEGORIAS ATIVAS ({categories.Count}) ---\n{string.Join(", ", categories.Select(c => c.Name))}");
         sb.AppendLine("--- CARDÁPIO COMPLETO DA LOJA ---");
-        foreach (var prod in activeProducts.Take(60))
+        foreach (var prod in activeProducts.Take(120))
         {
             var catName = catMap.TryGetValue(prod.CategoryId, out var cn) ? cn : "Cardápio";
             var priceStr = prod.PromotionalPrice is not null
@@ -1106,7 +1381,7 @@ internal static class PitakoBotTrainingHelper
         {
             sb.AppendLine();
             sb.AppendLine("--- COMPLEMENTOS / ADICIONAIS DISPONÍVEIS ---");
-            foreach (var grp in modifierGroups.Take(15))
+            foreach (var grp in modifierGroups.Take(30))
             {
                 var opts = string.Join(", ", grp.Options.Take(20).Select(o =>
                     o.AdditionalPrice.Amount > 0 ? $"{o.Name} (+R$ {o.AdditionalPrice.Amount:0.00})" : o.Name));
@@ -1215,10 +1490,15 @@ internal static class PitakoBotTrainingHelper
             ? $"https://projeto-pitako.vercel.app/loja/{tenant.Slug}"
             : publicMenuUrl.TrimEnd('/');
         var menuOriginUrl = $"{menuUrl}?origem=whatsapp";
-        var lowerText = (messageText ?? string.Empty).Trim().ToLowerInvariant();
-        var words = lowerText.Split([' ', ',', '.', '?', '!', ';', ':'], StringSplitOptions.RemoveEmptyEntries);
 
-        // 1. Check trained FAQs by explicit keywords or question words
+        var moderation = EvaluateMessageModeration(messageText, tenant.TradeName, menuOriginUrl, now);
+        if (moderation.Triggered)
+            return (moderation.NeutralReply, $"Moderação Neutra ({moderation.Category})", true);
+
+        var normalizedText = NormalizeSearchText(messageText);
+        var words = SplitNormalizedWords(normalizedText);
+
+        // 1. Check trained FAQs by accent-free & typo-tolerant keywords or title words
         foreach (var faq in training.Faqs.Where(f => f.IsActive))
         {
             var triggers = (faq.KeywordsCsv ?? string.Empty)
@@ -1226,12 +1506,8 @@ internal static class PitakoBotTrainingHelper
                 .Where(t => t.Length >= 2)
                 .ToList();
 
-            var keywordHit = triggers.Any(t => lowerText.Contains(t.ToLowerInvariant(), StringComparison.OrdinalIgnoreCase));
-            var titleWords = faq.QuestionTitle.ToLowerInvariant()
-                .Split([' ', '?', '!', ','], StringSplitOptions.RemoveEmptyEntries)
-                .Where(w => w.Length >= 4)
-                .ToList();
-            var titleHit = titleWords.Count > 0 && titleWords.Count(w => lowerText.Contains(w, StringComparison.OrdinalIgnoreCase)) >= Math.Min(2, titleWords.Count);
+            var keywordHit = triggers.Any(t => FuzzyTextMatchesKeywords(normalizedText, words, t));
+            var titleHit = FuzzyTextMatchesKeywords(normalizedText, words, faq.QuestionTitle);
 
             if (keywordHit || titleHit)
             {
@@ -1240,8 +1516,8 @@ internal static class PitakoBotTrainingHelper
         }
 
         // 2. Pure greetings ("oi", "olá", "bom dia", "boa tarde", "tudo bem")
-        var greetingTokens = new[] { "oi", "ola", "olá", "bom", "boa", "eai", "e aí", "tudo", "opa", "salve" };
-        if (words.Length is > 0 and <= 4 && words.All(w => greetingTokens.Contains(w) || w is "dia" or "tarde" or "noite" or "bem"))
+        var greetingTokens = new[] { "oi", "ola", "bom", "boa", "eai", "tudo", "opa", "salve", "hello" };
+        if (words.Count is > 0 and <= 4 && words.All(w => greetingTokens.Contains(w) || w is "dia" or "tarde" or "noite" or "bem" or "td" or "blz"))
         {
             var customG = (training.WelcomeGreeting ?? string.Empty).Trim();
             var intro = !string.IsNullOrWhiteSpace(customG)
@@ -1252,10 +1528,8 @@ internal static class PitakoBotTrainingHelper
             return (intro, null, !string.IsNullOrWhiteSpace(customG));
         }
 
-        // 3. Explicit Link / Cardápio / Site request
-        if (lowerText.Contains("link") || lowerText.Contains("cardapio") || lowerText.Contains("cardápio")
-            || lowerText.Contains("menu") || lowerText.Contains("catalogo") || lowerText.Contains("catálogo")
-            || lowerText.Contains("site"))
+        // 3. Explicit Link / Cardápio / Site request (with typo tolerance: cadapio, cardpio, catalago, mennu)
+        if (HasAnyFuzzyWord(words, "link", "cardapio", "menu", "catalogo", "vitrine", "site"))
         {
             var showcase = activeProducts.Take(4).Select(p => $"{p.Name} (R$ {(p.PromotionalPrice ?? p.BasePrice).Amount:0.00})");
             var highlight = activeProducts.Count > 0 ? $" Destaques de hoje: {string.Join(", ", showcase)}." : string.Empty;
@@ -1263,21 +1537,21 @@ internal static class PitakoBotTrainingHelper
         }
 
         // 4. Order tracking query (only when asking status or referencing existing order)
-        if ((lowerText.Contains("status") || lowerText.Contains("cadê") || lowerText.Contains("cade") || lowerText.Contains("onde está") || lowerText.Contains("rastrear") || lowerText.Contains("acompanhar"))
+        if (HasAnyFuzzyWord(words, "status", "cade", "rastrear", "acompanhar")
             && customerLastOrder is not null)
         {
             return ($"{timeGreeting}! Seu último pedido conosco é o {customerLastOrder.OrderNumber} no valor de R$ {customerLastOrder.TotalAmount.Amount:0.00} e está com status: {customerLastOrder.Status}. Acompanhe ao vivo em: {menuUrl}?pedido={customerLastOrder.OrderNumber}", null, true);
         }
 
-        // 5. Direct WhatsApp order / buy intent ("quero pedir", "comprar", "fazer pedido")
-        if (lowerText.Contains("quero pedir") || lowerText.Contains("fazer pedido") || lowerText.Contains("comprar")
-            || lowerText.Contains("pedir pelo zap") || lowerText.Contains("fechar pedido") || lowerText.Contains("encomendar"))
+        // 5. Direct WhatsApp order / buy intent ("quero pedir", "comprar", "fazer pedido", "encomendar")
+        if (normalizedText.Contains("quero pedir") || normalizedText.Contains("fazer pedido") || normalizedText.Contains("pedir pelo whatsapp")
+            || normalizedText.Contains("fechar pedido") || HasAnyFuzzyWord(words, "comprar", "encomendar"))
         {
             return ($"{timeGreeting}! Na {tenant.TradeName} você pode pedir de 2 formas:\n1) Pelo cardápio digital (mais rápido, com fotos e PIX automático): {menuOriginUrl}\n2) Aqui mesmo pelo WhatsApp: envie os itens/tamanhos + endereço completo (ou Retirada) + pagamento (PIX, Cartão ou Dinheiro) que nossa equipe já confirma na hora!", null, true);
         }
 
         // 6. Delivery fee / time / payment rules
-        if (lowerText.Contains("entrega") || lowerText.Contains("taxa") || lowerText.Contains("frete") || lowerText.Contains("demora") || lowerText.Contains("tempo"))
+        if (HasAnyFuzzyWord(words, "entrega", "entregam", "taxa", "frete", "demora", "tempo", "motoboy"))
         {
             var policyMsg = deliveryPolicy is not null
                 ? $"{timeGreeting}! Aqui na {tenant.TradeName} entregamos em um raio de até {deliveryPolicy.MaxRadiusKm} km com tempo estimado de {deliveryPolicy.BaseEstimatedMinutes} min. A taxa base é R$ {deliveryPolicy.BaseFee.Amount:0.00}" +
@@ -1289,7 +1563,7 @@ internal static class PitakoBotTrainingHelper
         }
 
         // 7. Payment methods
-        if (lowerText.Contains("pix") || lowerText.Contains("cartão") || lowerText.Contains("cartao") || lowerText.Contains("dinheiro") || lowerText.Contains("paga"))
+        if (HasAnyFuzzyWord(words, "pix", "cartao", "credito", "debito", "dinheiro", "pagar", "pagamento", "troco"))
         {
             var payMsg = $"{timeGreeting}! Na {tenant.TradeName} aceitamos PIX instantâneo na tela (ao fechar em {menuOriginUrl}), Cartão de Crédito/Débito e Dinheiro (com campo para troco).";
             if (!string.IsNullOrWhiteSpace(training.EmployeeDirectives))
@@ -1298,7 +1572,7 @@ internal static class PitakoBotTrainingHelper
         }
 
         // 8. Coupons / Promotions
-        if (lowerText.Contains("cupom") || lowerText.Contains("desconto") || lowerText.Contains("promo"))
+        if (HasAnyFuzzyWord(words, "cupom", "cupons", "desconto", "promocao", "promo", "oferta"))
         {
             var promos = activeProducts.Where(p => p.PromotionalPrice is not null || (p.TagsCsv ?? "").Contains("promo", StringComparison.OrdinalIgnoreCase)).Take(3).ToList();
             var promoPart = promos.Count > 0 ? $" Destaques em oferta: {string.Join(", ", promos.Select(p => $"{p.Name} (R$ {(p.PromotionalPrice ?? p.BasePrice).Amount:0.00})"))}" : "";
@@ -1309,7 +1583,7 @@ internal static class PitakoBotTrainingHelper
         }
 
         // 9. Hours / Address
-        if (lowerText.Contains("hora") || lowerText.Contains("abert") || lowerText.Contains("fech") || lowerText.Contains("onde") || lowerText.Contains("endere"))
+        if (HasAnyFuzzyWord(words, "hora", "horario", "aberto", "aberta", "fechado", "fechada", "funciona", "onde", "endereco", "local"))
         {
             var info = $"{timeGreeting}! Aqui na {tenant.TradeName} {(isOpenNow ? "estamos abertos agora e preparando pedidos!" : $"estamos fechados no momento ({statusDetailText}).")} {(string.IsNullOrWhiteSpace(tenant.Address) ? "" : $"Nosso endereço fica em {tenant.Address}.")} Peça em: {menuOriginUrl}";
             if (!string.IsNullOrWhiteSpace(training.StoreKnowledgeNotes))
@@ -1317,12 +1591,12 @@ internal static class PitakoBotTrainingHelper
             return (info.Trim(), null, !string.IsNullOrWhiteSpace(training.StoreKnowledgeNotes));
         }
 
-        // 10. Modifier / Addon / Topping / Flavor search
+        // 10. Modifier / Addon / Topping / Flavor search (typo tolerant + accent free)
         if (modifierGroups is { Count: > 0 } && words.Any(w => w.Length >= 4))
         {
             var matchedMods = modifierGroups
                 .SelectMany(g => g.Options.Select(o => (Group: g, Option: o)))
-                .Where(x => words.Any(w => w.Length >= 4 && (x.Option.Name.Contains(w, StringComparison.OrdinalIgnoreCase) || x.Group.Name.Contains(w, StringComparison.OrdinalIgnoreCase))))
+                .Where(x => FuzzyTextMatchesKeywords(normalizedText, words, x.Option.Name) || FuzzyTextMatchesKeywords(normalizedText, words, x.Group.Name))
                 .Take(5)
                 .ToList();
             if (matchedMods.Count > 0)
@@ -1335,14 +1609,14 @@ internal static class PitakoBotTrainingHelper
             }
         }
 
-        // 11. Product / Category / Sizes search across full catalog
+        // 11. Product / Category / Sizes search across full catalog (typo tolerant + accent free)
         var catNamesById = (categories ?? []).ToDictionary(c => c.Id, c => c.Name);
         var matchingProducts = activeProducts
-            .Where(p => words.Any(w => w.Length >= 4 && (
-                p.Name.Contains(w, StringComparison.OrdinalIgnoreCase) ||
-                (p.Description ?? string.Empty).Contains(w, StringComparison.OrdinalIgnoreCase) ||
-                (catNamesById.TryGetValue(p.CategoryId, out var cName) && cName.Contains(w, StringComparison.OrdinalIgnoreCase)) ||
-                p.Variations.Any(v => v.Name.Contains(w, StringComparison.OrdinalIgnoreCase)))))
+            .Where(p =>
+                FuzzyTextMatchesKeywords(normalizedText, words, p.Name) ||
+                (!string.IsNullOrWhiteSpace(p.Description) && words.Any(w => w.Length >= 4 && FuzzyTextMatchesKeywords(NormalizeSearchText(p.Description), SplitNormalizedWords(NormalizeSearchText(p.Description)), w))) ||
+                (catNamesById.TryGetValue(p.CategoryId, out var cName) && FuzzyTextMatchesKeywords(normalizedText, words, cName)) ||
+                p.Variations.Any(v => FuzzyTextMatchesKeywords(normalizedText, words, v.Name)))
             .Take(4)
             .ToList();
 

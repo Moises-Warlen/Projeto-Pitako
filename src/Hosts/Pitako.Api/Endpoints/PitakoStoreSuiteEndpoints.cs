@@ -34,11 +34,6 @@ public static partial class PitakoStoreSuiteEndpoints
 {
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
 
-    private static readonly string[] ProfanityTerms =
-    [
-        "porra", "caralho", "merda", "fdp", "puta", "desgraca", "desgraça", "arrombado", "vai se foder", "lixo"
-    ];
-
     public static void MapStoreSuiteExtensions(RouteGroupBuilder v1)
     {
         MapCatalogKitAndBestSellersEndpoints(v1);
@@ -147,6 +142,9 @@ public static partial class PitakoStoreSuiteEndpoints
             IGlobalSettingRepository settingRepo,
             IWhatsAppSecretProtector protector,
             ITenantRepository tenantRepo,
+            ICategoryRepository categoryRepo,
+            IProductRepository productRepo,
+            IModifierGroupRepository modifierRepo,
             ISecurityAuditRepository auditRepo,
             IConfiguration configuration,
             HttpContext http,
@@ -164,6 +162,16 @@ public static partial class PitakoStoreSuiteEndpoints
             var botState = await LoadBotOpsStateAsync(settingRepo, tenantId, ct);
             var publicMenuUrl = await PitakoBotTrainingHelper.ResolveStoreMenuUrlAsync(settingRepo, configuration, http, tenant?.Slug, ct);
             var training = await PitakoBotTrainingHelper.LoadTrainingAsync(settingRepo, tenantId, ct, tenant, publicMenuUrl);
+            var allCategories = await categoryRepo.ListOrderedAsync(ct);
+            var activeProducts = (await productRepo.ListAllOrderedAsync(ct)).Where(p => p.Status == CatalogItemStatus.Active).ToList();
+            var allModifiers = await modifierRepo.ListAllAsync(ct);
+            var lastSyncedAtUtc = await PitakoBotTrainingHelper.LoadCatalogSyncTimestampAsync(settingRepo, tenantId, ct);
+            var catalogSync = new CatalogSyncSummaryDto(
+                allCategories.Count,
+                activeProducts.Count,
+                allModifiers.Count,
+                allCategories.Select(c => c.Name).Take(12).ToList(),
+                lastSyncedAtUtc);
             var qrSession = await PitakoBotTrainingHelper.LoadQrSessionAsync(settingRepo, tenantId, ct);
             var (bridgeCfg, bridgeKey, fromEnv) = await PitakoBotTrainingHelper.LoadBridgeConfigAsync(
                 settingRepo, protector, configuration, tenantId, tenant?.Slug, ct);
@@ -250,6 +258,7 @@ public static partial class PitakoStoreSuiteEndpoints
                 },
                 feedbacks,
                 training,
+                catalogSync,
                 qrSession,
                 bridgeConfig = new
                 {
@@ -496,6 +505,36 @@ public static partial class PitakoStoreSuiteEndpoints
             var publicMenuUrl = await PitakoBotTrainingHelper.ResolveStoreMenuUrlAsync(settingRepo, configuration, http, slug, ct);
             var preset = PitakoBotTrainingHelper.BuildDefaultTrainingForSegment(effectiveSegment, tradeName, publicMenuUrl);
             return Results.Ok(new { segmentCode = effectiveSegment, publicMenuUrl, training = preset });
+        });
+
+        wa.MapPost("/training/sync-catalog", async (
+            ApiSecurityGuard guard,
+            ITenantRepository tenantRepo,
+            ICategoryRepository categoryRepo,
+            IProductRepository productRepo,
+            IModifierGroupRepository modifierRepo,
+            IGlobalSettingRepository settingRepo,
+            IConfiguration configuration,
+            IClock clock,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, ct);
+            if (err is not null) return err;
+
+            var tenant = await tenantRepo.FindByIdAsync(user!.TenantId!.Value, ct);
+            if (tenant is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Tenant.NotFound", "Loja não encontrada."));
+
+            var allCategories = await categoryRepo.ListOrderedAsync(ct);
+            var activeProducts = (await productRepo.ListAllOrderedAsync(ct)).Where(p => p.Status == CatalogItemStatus.Active).ToList();
+            var allModifiers = await modifierRepo.ListAllAsync(ct);
+            var publicMenuUrl = await PitakoBotTrainingHelper.ResolveStoreMenuUrlAsync(settingRepo, configuration, http, tenant.Slug, ct);
+
+            var (training, catalogSync) = await PitakoBotTrainingHelper.SyncCatalogToTrainingAsync(
+                settingRepo, tenant, allCategories, activeProducts, allModifiers, publicMenuUrl, clock.UtcNow, ct);
+
+            return Results.Ok(new { synced = true, publicMenuUrl, catalogSync, training });
         });
 
         wa.MapPost("/training/test", async (
@@ -974,6 +1013,7 @@ public static partial class PitakoStoreSuiteEndpoints
 
             var botState = await LoadBotOpsStateAsync(settingRepo, tenant.Id, ct);
             var publicMenuUrl = await PitakoBotTrainingHelper.ResolveStoreMenuUrlAsync(settingRepo, configuration, null, tenant.Slug, ct);
+            var moderation = PitakoBotTrainingHelper.EvaluateMessageModeration(text, tenant.TradeName, $"{publicMenuUrl.TrimEnd('/')}?origem=whatsapp", clock.UtcNow);
             var lowerIncoming = text.Trim().ToLowerInvariant();
             var wantsHuman = lowerIncoming.Contains("atendente") || lowerIncoming.Contains("humano") || lowerIncoming.Contains("gerente");
             var hasOrderClosingDetails =
@@ -981,7 +1021,17 @@ public static partial class PitakoStoreSuiteEndpoints
                 && (lowerIncoming.Contains("rua") || lowerIncoming.Contains("av") || lowerIncoming.Contains("retira") || lowerIncoming.Contains("pix") || lowerIncoming.Contains("cartao") || lowerIncoming.Contains("cartão") || lowerIncoming.Contains("dinheiro"));
 
             string? outgoingReply = null;
-            if (wantsHuman)
+            if (moderation.Triggered)
+            {
+                if (moderation.ShouldCountAsOffensive)
+                {
+                    botState.ProfanityBlockedCount += 1;
+                    await SaveBotOpsStateAsync(settingRepo, tenant.Id, botState, clock.UtcNow, ct);
+                }
+                outgoingReply = moderation.NeutralReply;
+                conv.RecordOutbound(WhatsAppMessageDirection.OutboundTraditionalBot, null, outgoingReply, true, null, true, clock.UtcNow);
+            }
+            else if (wantsHuman)
             {
                 var greeting = PitakoBotTrainingHelper.GetBrazilGreeting(clock.UtcNow);
                 conv.RequestHumanHandoff("Cliente solicitou atendimento humano no WhatsApp", clock.UtcNow);
@@ -1155,8 +1205,10 @@ public static partial class PitakoStoreSuiteEndpoints
             var textTrimmed = req.Message.Trim();
             var lowerText = textTrimmed.ToLowerInvariant();
             var botState = await LoadBotOpsStateAsync(settingRepo, tenant.Id, ct);
+            var publicMenuUrl = await PitakoBotTrainingHelper.ResolveStoreMenuUrlAsync(settingRepo, configuration, http, tenant.Slug, ct);
+            var moderation = PitakoBotTrainingHelper.EvaluateMessageModeration(textTrimmed, tenant.TradeName, $"{publicMenuUrl.TrimEnd('/')}?origem=whatsapp", clock.UtcNow);
 
-            if (ContainsProfanity(textTrimmed))
+            if (moderation.Triggered && moderation.ShouldCountAsOffensive)
             {
                 var ip = http.Connection.RemoteIpAddress?.ToString() ?? "WebChat";
                 await auditRepo.AddAsync(new SecurityAuditLog(
@@ -1169,7 +1221,7 @@ public static partial class PitakoStoreSuiteEndpoints
                     cleanPhone,
                     ip,
                     false,
-                    $"Linguagem ofensiva bloqueada no chat web do remetente {cleanPhone}.",
+                    $"Linguagem ofensiva moderada ({moderation.Category}) no chat web do remetente {cleanPhone}.",
                     clock.UtcNow), ct);
                 await secDb.SaveChangesAsync(ct);
 
@@ -1214,9 +1266,9 @@ public static partial class PitakoStoreSuiteEndpoints
             }
             conv.RecordInbound($"web-{Guid.NewGuid():N}", textTrimmed, clock.UtcNow);
 
-            if (ContainsProfanity(textTrimmed))
+            if (moderation.Triggered)
             {
-                conv.RecordOutbound(WhatsAppMessageDirection.OutboundTraditionalBot, null, "Por favor, mantenha o respeito no atendimento. Nossa equipe está pronta para ajudar de forma cordial!", true, null, true, clock.UtcNow);
+                conv.RecordOutbound(WhatsAppMessageDirection.OutboundTraditionalBot, null, moderation.NeutralReply, true, null, true, clock.UtcNow);
             }
             else if (!opStatus.IsOpenNow && ops.AutoReplyWhenClosedEnabled && !string.IsNullOrWhiteSpace(ops.AutoReplyWhenClosedMessage))
             {
@@ -1245,7 +1297,6 @@ public static partial class PitakoStoreSuiteEndpoints
                 var allModifiers = await modifierRepo.ListAllAsync(ct);
                 var deliveryPolicy = await deliveryPolicyRepo.FindEffectivePolicyAsync(null, ct);
                 var activeCoupons = (await couponRepo.ListAllAsync(ct)).Where(c => c.IsActive).ToList();
-                var publicMenuUrl = await PitakoBotTrainingHelper.ResolveStoreMenuUrlAsync(settingRepo, configuration, http, tenant.Slug, ct);
                 var training = await PitakoBotTrainingHelper.LoadTrainingAsync(settingRepo, tenant.Id, ct, tenant, publicMenuUrl);
                 var recentOrders = await orderRepo.ListRecentAllAsync(40, ct);
                 var customerLastOrder = !string.IsNullOrWhiteSpace(cleanPhone)
@@ -2275,12 +2326,6 @@ public static partial class PitakoStoreSuiteEndpoints
 
     private static string NormalizeDigits(string? raw) =>
         string.IsNullOrWhiteSpace(raw) ? string.Empty : NonDigitsRegex().Replace(raw, string.Empty);
-
-    private static bool ContainsProfanity(string text)
-    {
-        var lower = text.ToLowerInvariant();
-        return ProfanityTerms.Any(term => lower.Contains(term, StringComparison.Ordinal));
-    }
 
     private static string MaskSecret(string secret) =>
         secret.Length <= 8 ? "********" : $"{secret[..4]}********{secret[^4..]}";

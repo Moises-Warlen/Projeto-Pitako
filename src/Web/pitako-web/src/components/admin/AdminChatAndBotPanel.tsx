@@ -104,6 +104,13 @@ export interface WhatsAppDashboardDto {
     storeKnowledgeNotes: string;
     faqs: Array<{ id: string; questionTitle: string; keywordsCsv: string; answerText: string; isActive: boolean }>;
   } | null;
+  catalogSync?: {
+    categoriesCount: number;
+    productsCount: number;
+    modifierGroupsCount: number;
+    categoryNames: string[];
+    lastSyncedAtUtc?: string | null;
+  } | null;
 }
 
 const SEGMENT_PRESET_OPTIONS = [
@@ -444,6 +451,7 @@ export function AdminWhatsAppBotPanel({
   const [botNotes, setBotNotes] = useState("");
   const [presetSegment, setPresetSegment] = useState("acaiteria");
   const [applyingPreset, setApplyingPreset] = useState(false);
+  const [syncingCatalog, setSyncingCatalog] = useState(false);
   const [botFaqs, setBotFaqs] = useState<Array<{ id: string; questionTitle: string; keywordsCsv: string; answerText: string; isActive: boolean }>>([]);
   const [newFaqTitle, setNewFaqTitle] = useState("");
   const [newFaqKeywords, setNewFaqKeywords] = useState("");
@@ -670,6 +678,32 @@ export function AdminWhatsAppBotPanel({
       }
     } finally {
       setApplyingPreset(false);
+    }
+  }
+
+  async function handleSyncCatalogToBot() {
+    setSyncingCatalog(true);
+    try {
+      const res = await apiFetch<{
+        synced: boolean;
+        catalogSync?: WhatsAppDashboardDto["catalogSync"];
+        training?: WhatsAppDashboardDto["training"];
+      }>("/api/v1/whatsapp/training/sync-catalog", { method: "POST" }, token);
+
+      if (res.ok && res.data) {
+        if (res.data.training?.faqs) setBotFaqs(res.data.training.faqs);
+        const cs = res.data.catalogSync;
+        onNotify(
+          cs
+            ? `Cardápio sincronizado! O Bot agora reconhece ${cs.categoriesCount} categorias e ${cs.productsCount} produtos ativos.`
+            : "Cardápio atualizado e sincronizado no Bot!"
+        );
+        await load();
+      } else {
+        onNotify(res.errorMessage || "Erro ao atualizar cardápio na IA.");
+      }
+    } finally {
+      setSyncingCatalog(false);
     }
   }
 
@@ -1024,7 +1058,16 @@ export function AdminWhatsAppBotPanel({
             <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
               <Sparkles className="h-4 w-4 text-violet-600" /> Cérebro com Inteligência Artificial
             </h3>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={syncingCatalog}
+                onClick={() => void handleSyncCatalogToBot()}
+                className="inline-flex items-center gap-1 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-extrabold text-sky-800 hover:bg-sky-100 disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncingCatalog ? "animate-spin" : ""}`} />
+                {syncingCatalog ? "Atualizando..." : "Atualizar Cardápio"}
+              </button>
               <button
                 type="button"
                 onClick={() => trainingSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}
@@ -1047,10 +1090,10 @@ export function AdminWhatsAppBotPanel({
           </div>
 
           <ul className="mt-3 space-y-1.5 rounded-xl bg-slate-50 p-3.5 text-xs text-slate-700">
-            <li>• <strong>Catálogo em Tempo Real:</strong> preços e itens oficiais da loja.</li>
-            <li>• <strong>Rastreio Automático:</strong> identifica pedidos pelo telefone do cliente.</li>
-            <li>• <strong>Venda Ativa (Upsell):</strong> sugere adicionais, combos e cupons.</li>
-            <li>• <strong>Transbordo Humano:</strong> solicita gerente no Chat de Clientes quando necessário.</li>
+            <li>• <strong>Catálogo em Tempo Real:</strong> lê categorias, produtos, variações e adicionais ao vivo.</li>
+            <li>• <strong>Ortografia Inteligente:</strong> entende erros de digitação, abreviações e falta de acento naturalmente.</li>
+            <li>• <strong>Moderação Neutra (Zero Debate):</strong> responde com educação e firmeza a palavrões, política, racismo ou homofobia sem discutir.</li>
+            <li>• <strong>Rastreio &amp; Vendas:</strong> acompanha pedidos pelo telefone, envia link clicável e auxilia pedidos pelo Zap.</li>
           </ul>
 
           <div className="mt-3">
@@ -1119,6 +1162,15 @@ export function AdminWhatsAppBotPanel({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={syncingCatalog}
+              onClick={() => void handleSyncCatalogToBot()}
+              className="inline-flex items-center gap-1 rounded-xl border border-sky-300 bg-sky-50 px-3 py-1.5 text-xs font-extrabold text-sky-900 hover:bg-sky-100 disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncingCatalog ? "animate-spin" : ""}`} />
+              {syncingCatalog ? "Atualizando..." : "Atualizar Cardápio na IA"}
+            </button>
             <select
               aria-label="Categoria para treinamento base"
               value={presetSegment}
@@ -1169,6 +1221,26 @@ export function AdminWhatsAppBotPanel({
             >
               <Copy className="h-3.5 w-3.5" /> Copiar Link
             </button>
+          </div>
+        )}
+
+        {data?.catalogSync && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50/70 px-3.5 py-2 text-xs text-sky-950">
+            <div>
+              <strong>📦 Cardápio ativo lido pelo Bot:</strong>{" "}
+              {data.catalogSync.categoriesCount} categoria(s) • {data.catalogSync.productsCount} produto(s) • {data.catalogSync.modifierGroupsCount} grupo(s) de adicionais
+              {data.catalogSync.categoryNames?.length > 0 && (
+                <span className="ml-1 text-[11px] text-sky-800">
+                  ({data.catalogSync.categoryNames.slice(0, 6).join(", ")}
+                  {data.catalogSync.categoryNames.length > 6 ? "..." : ""})
+                </span>
+              )}
+            </div>
+            {data.catalogSync.lastSyncedAtUtc && (
+              <span className="font-mono text-[10px] font-bold text-sky-700">
+                Sincronizado em {new Date(data.catalogSync.lastSyncedAtUtc).toLocaleString("pt-BR")}
+              </span>
+            )}
           </div>
         )}
 

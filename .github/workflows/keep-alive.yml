@@ -1,0 +1,37 @@
+name: Keep Alive System and WhatsApp Bot
+
+on:
+  schedule:
+    # Runs every 5 minutes in the cloud (GitHub best-effort scheduler)
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping-services:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping Pitako API Health
+        env:
+          PITAKO_API_HEALTH_URL: ${{ vars.PITAKO_API_HEALTH_URL || secrets.PITAKO_API_HEALTH_URL }}
+        run: |
+          if [ -n "$PITAKO_API_HEALTH_URL" ]; then
+            echo "Pinging Pitako API: $PITAKO_API_HEALTH_URL"
+            curl -fsSL --retry 1 --max-time 60 "$PITAKO_API_HEALTH_URL" || echo "Pitako API ping returned non-200 (container may still be waking)"
+          else
+            echo "PITAKO_API_HEALTH_URL not configured in GitHub Repository Variables/Secrets yet."
+          fi
+
+      - name: Ping Evolution API WhatsApp Bot (Render)
+        env:
+          EVOLUTION_BOT_URL: ${{ vars.EVOLUTION_BOT_URL || 'https://evolution-api-latest-kmap.onrender.com/' }}
+        run: |
+          echo "Pinging Evolution API: $EVOLUTION_BOT_URL"
+          curl -fsSL --retry 1 --max-time 60 "$EVOLUTION_BOT_URL" >/dev/null || echo "Evolution API ping returned non-200 (container may still be waking)"
+
+      - name: Ping Pitako Storefront (Vercel)
+        env:
+          PITAKO_WEB_URL: ${{ vars.PITAKO_WEB_URL || 'https://projeto-pitako.vercel.app/' }}
+        run: |
+          echo "Pinging Frontend: $PITAKO_WEB_URL"
+          curl -fsSL --max-time 30 "$PITAKO_WEB_URL" >/dev/null || true
