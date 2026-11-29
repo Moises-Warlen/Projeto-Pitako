@@ -1469,15 +1469,16 @@ internal static class PitakoBotTrainingHelper
         sb.AppendLine($"Tom de voz desejado: {training.AssistantPersona}. Cumprimento atual pelo fuso do Brasil: \"{greeting}\".");
         sb.AppendLine("REGRAS ESTRITAS DE CONDUTA:");
         sb.AppendLine("1. Responda APENAS com base nos dados reais deste estabelecimento abaixo. Nunca invente produtos, preços, promoções, ingredientes, taxas ou prazos.");
-        sb.AppendLine($"2. Atue exatamente como um(a) funcionário(a) prestativo(a): ajude a escolher itens/tamanhos/adicionais, informe taxa de entrega, horários e formas de pagamento (PIX, Cartão, Dinheiro) e envie SEMPRE o link completo clicável do cardápio: {menuUrl}?origem=whatsapp");
-        sb.AppendLine("3. Se o cliente quiser fechar o pedido diretamente no WhatsApp (sem entrar no site), anote/confirme: itens + endereço completo (ou retirada) + forma de pagamento (PIX/Cartão/Dinheiro) e avise que nossa equipe está confirmando o pedido na hora.");
-        sb.AppendLine("4. Entenda naturalmente erros de ortografia, digitação, falta de acento e gírias brasileiras do cliente (ex: 'cadapio', 'heneken', 'ambuguer', 'piks') sem corrigir nem criticar.");
-        sb.AppendLine("5. REGRA ZERO DE DEBATE: Nunca discuta, dê sermão, tome partido ou responda provocações sobre política, eleições, racismo, homofobia, religião ou xingamentos. Responda com uma única frase neutra, educada e firme dizendo que o canal trata apenas de cardápio e pedidos.");
-        sb.AppendLine("6. Se o cliente pedir algo fora de contexto, com reclamação grave, ou pedir humano/gerente, oriente que está chamando um atendente humano.");
+        sb.AppendLine($"2. Converse com calor humano, naturalidade e empatia, como um(a) atendente experiente no balcão/WhatsApp: ao mostrar o cardápio ou dar sugestões, cite opções reais com preço e sempre pergunte qual o cliente mais gostou; envie sempre o link completo clicável: {menuUrl}?origem=whatsapp");
+        sb.AppendLine("3. Se o cliente perguntar qual é mais barato, em conta, vantajoso ou vale mais a pena, compare os preços reais e promoções/tamanhos abaixo explicando o benefício e pergunte qual prefere.");
+        sb.AppendLine("4. Se o cliente pedir exemplos ou não souber fechar compra pelo WhatsApp, ensine o passo a passo natural com um exemplo pronto usando um produto real do cardápio (item + endereço/retirada + PIX/Cartão/Dinheiro).");
+        sb.AppendLine("5. Entenda naturalmente erros de ortografia, digitação, falta de acento e gírias brasileiras do cliente (ex: 'cadapio', 'heneken', 'ambuguer', 'piks') sem corrigir nem criticar.");
+        sb.AppendLine("6. REGRA ZERO DE DEBATE: Nunca discuta, dê sermão, tome partido ou responda provocações sobre política, eleições, racismo, homofobia, religião ou xingamentos. Responda com uma única frase neutra, educada e firme dizendo que o canal trata apenas de cardápio e pedidos.");
+        sb.AppendLine("7. Se o cliente pedir humano/gerente/atendente, avise que transferiu para a equipe e lembre que pode digitar VOLTAR ou SAIR a qualquer momento para retornar ao atendimento automático.");
         if (!string.IsNullOrWhiteSpace(training.WelcomeGreeting))
-            sb.AppendLine($"7. Saudação padrão da loja: {training.WelcomeGreeting}");
+            sb.AppendLine($"8. Saudação padrão da loja: {training.WelcomeGreeting}");
         if (!string.IsNullOrWhiteSpace(training.EmployeeDirectives))
-            sb.AppendLine($"8. Diretrizes específicas desta loja: {training.EmployeeDirectives}");
+            sb.AppendLine($"9. Diretrizes específicas desta loja: {training.EmployeeDirectives}");
         if (!string.IsNullOrWhiteSpace(training.StoreKnowledgeNotes))
             sb.AppendLine($"Notas da loja: {training.StoreKnowledgeNotes}");
 
@@ -1593,28 +1594,41 @@ internal static class PitakoBotTrainingHelper
             }
             else
             {
-                var url = $"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={Uri.EscapeDataString(apiKey.Trim())}";
-                using var req = new HttpRequestMessage(HttpMethod.Post, url);
-                req.Content = new StringContent(JsonSerializer.Serialize(new
+                var cleanKey = apiKey.Trim();
+                var payloadJson = JsonSerializer.Serialize(new
                 {
                     systemInstruction = new { parts = new[] { new { text = systemPrompt } } },
                     contents = new[]
                     {
                         new { role = "user", parts = new[] { new { text = historyBlock } } }
                     },
-                    generationConfig = new { temperature = 0.35, maxOutputTokens = 450 }
-                }), Encoding.UTF8, "application/json");
+                    generationConfig = new { temperature = 0.55, maxOutputTokens = 500 }
+                });
 
-                using var res = await SharedHttp.SendAsync(req, ct);
-                if (!res.IsSuccessStatusCode) return (false, null, "Gemini (Erro)");
-
-                using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));
-                if (doc.RootElement.TryGetProperty("candidates", out var cands) && cands.GetArrayLength() > 0)
+                foreach (var modelId in new[] { "gemini-3-flash-preview", "gemini-3.1-flash-lite-preview", "gemini-2.5-flash", "gemini-flash-latest" })
                 {
-                    var text = cands[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString();
-                    return (!string.IsNullOrWhiteSpace(text), text, "Google Gemini");
+                    var url = $"https://generativelanguage.googleapis.com/v1beta/models/{modelId}:generateContent?key={Uri.EscapeDataString(cleanKey)}";
+                    using var req = new HttpRequestMessage(HttpMethod.Post, url);
+                    req.Headers.TryAddWithoutValidation("x-goog-api-key", cleanKey);
+                    req.Content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
+
+                    using var res = await SharedHttp.SendAsync(req, ct);
+                    if (!res.IsSuccessStatusCode)
+                    {
+                        if (res.StatusCode == System.Net.HttpStatusCode.NotFound || (int)res.StatusCode == 503)
+                            continue;
+                        return (false, null, $"Gemini ({(int)res.StatusCode})");
+                    }
+
+                    using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));
+                    if (doc.RootElement.TryGetProperty("candidates", out var cands) && cands.GetArrayLength() > 0)
+                    {
+                        var text = cands[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString();
+                        if (!string.IsNullOrWhiteSpace(text))
+                            return (true, text, $"Google Gemini ({modelId})");
+                    }
                 }
-                return (false, null, "Gemini");
+                return (false, null, "Gemini (Erro)");
             }
         }
         catch
@@ -1653,6 +1667,42 @@ internal static class PitakoBotTrainingHelper
         var words = SplitNormalizedWords(normalizedText);
         var matchedProducts = FindMatchingProducts(normalizedText, words, activeProducts, categories);
 
+        // 0.5. Cheapest / Most Advantageous / Best Value queries
+        var asksCheapest = normalizedText.Contains("mais barato") || normalizedText.Contains("mais em conta")
+            || normalizedText.Contains("menor preco") || normalizedText.Contains("baratinho")
+            || normalizedText.Contains("mais economico") || HasAnyFuzzyWord(words, "barato", "barata", "baratinho", "economico");
+        var asksBestValue = normalizedText.Contains("mais vantajoso") || normalizedText.Contains("vale mais a pena")
+            || normalizedText.Contains("vale a pena") || normalizedText.Contains("custo beneficio")
+            || normalizedText.Contains("melhor custo") || HasAnyFuzzyWord(words, "vantajoso", "vantajosa", "compensa");
+
+        if ((asksCheapest || asksBestValue) && activeProducts.Count > 0)
+        {
+            static decimal EffectiveMinPrice(Product p) =>
+                p.PromotionalPrice?.Amount
+                ?? (p.Variations.Any(v => v.IsActive) ? p.Variations.Where(v => v.IsActive).Min(v => v.Price.Amount) : p.BasePrice.Amount);
+
+            if (asksCheapest && !asksBestValue)
+            {
+                var cheapest = activeProducts.OrderBy(EffectiveMinPrice).Take(4).ToList();
+                var listLines = string.Join("\n", cheapest.Select(FormatProductSummary));
+                return ($"{timeGreeting}! Se você quer economizar hoje na {tenant.TradeName}, essas são as opções mais baratas do nosso cardápio:\n{listLines}\n\nQual dessas opções você mais gostou? 😊 Se quiser fechar por aqui, é só mandar o item + endereço (ou Retirada) + pagamento, ou pedir direto em: {menuOriginUrl}", null, false);
+            }
+
+            var bestValue = activeProducts
+                .OrderByDescending(p => p.PromotionalPrice is not null ? (p.BasePrice.Amount - p.PromotionalPrice.Amount) : 0m)
+                .ThenByDescending(p => (p.TagsCsv ?? "").Contains("combo", StringComparison.OrdinalIgnoreCase) || p.Name.Contains("combo", StringComparison.OrdinalIgnoreCase) || p.Variations.Count > 1)
+                .ThenBy(EffectiveMinPrice)
+                .Take(4)
+                .ToList();
+            var valueLines = string.Join("\n", bestValue.Select(p =>
+            {
+                if (p.PromotionalPrice is not null)
+                    return $"• {p.Name} — de R$ {p.BasePrice.Amount:0.00} por R$ {p.PromotionalPrice.Amount:0.00} (economia de R$ {(p.BasePrice.Amount - p.PromotionalPrice.Amount):0.00}!)";
+                return FormatProductSummary(p);
+            }));
+            return ($"{timeGreeting}! Pensando em custo-benefício, as opções mais vantajosas da {tenant.TradeName} agora são:\n{valueLines}\n\nE aí, qual desses você mais gostou? 😊 Posso fechar por aqui mesmo com você ou te mandar o link com fotos: {menuOriginUrl}", null, false);
+        }
+
         // 1. Suggestions / Recommendations / "O que me indica comprar?" / "Outra coisa"
         var asksDifferent = normalizedText.Contains("outra coisa") || normalizedText.Contains("outras opcoes")
             || normalizedText.Contains("mais opcoes") || normalizedText.Contains("algo diferente")
@@ -1674,9 +1724,31 @@ internal static class PitakoBotTrainingHelper
                 var listLines = string.Join("\n", suggested.Select(FormatProductSummary));
                 var header = asksDifferent
                     ? $"{timeGreeting}! Tenho estas outras ótimas opções na {tenant.TradeName}:"
-                    : $"{timeGreeting}! Para hoje na {tenant.TradeName}, recomendo estas opções:";
-                return ($"{header}\n{listLines}{catLine}\n\n📲 Peça pelo link com fotos e PIX: {menuOriginUrl}\n💬 Ou feche direto aqui no WhatsApp: responda com **itens + endereço (ou Retirada) + pagamento (PIX, Cartão ou Dinheiro)**!", null, false);
+                    : $"{timeGreeting}! Olha só o que eu mais recomendo hoje na {tenant.TradeName}:";
+                return ($"{header}\n{listLines}{catLine}\n\nE aí, qual desses você mais gostou? 😊 Se quiser, também posso te mostrar o **mais barato** ou o **mais vantajoso**, fechar seu pedido por aqui mesmo ou mandar pelo link: {menuOriginUrl}", null, false);
             }
+        }
+
+        // 1.5. Show Menu directly when customer asks to see it ("ver cardápio", "mostrar cardápio", "manda o cardápio")
+        if (normalizedText.Contains("ver cardapio") || normalizedText.Contains("ver o cardapio")
+            || normalizedText.Contains("mostrar cardapio") || normalizedText.Contains("mostrar o cardapio")
+            || normalizedText.Contains("manda o cardapio") || normalizedText.Contains("mandar o cardapio")
+            || normalizedText.Contains("ver menu"))
+        {
+            var showcase = PickDiverseSuggestions(activeProducts, 6).Select(FormatProductSummary);
+            var catLine = categories is { Count: > 1 }
+                ? $"\nCategorias: {string.Join(", ", categories.Take(8).Select(c => c.Name))}."
+                : string.Empty;
+            var highlight = activeProducts.Count > 0 ? $"\nPrincipais itens do nosso cardápio agora:\n{string.Join("\n", showcase)}" : string.Empty;
+            return ($"{timeGreeting}! Claro! Aqui estão alguns itens do cardápio da {tenant.TradeName}:{catLine}{highlight}\n\n📲 Para ver tudo completo com fotos: {menuOriginUrl}\n\nQual desses você mais gostou? 😊 Se quiser saber o mais barato, o mais vantajoso ou fechar por aqui mesmo, é só me falar!", null, false);
+        }
+
+        // 1.6. Step-by-step tutorial & real example ("exemplo", "passo a passo", "como funciona", "me ensina")
+        if (normalizedText.Contains("passo a passo") || normalizedText.Contains("nao sei")
+            || normalizedText.Contains("como funciona")
+            || HasAnyFuzzyWord(words, "exemplo", "exemplos", "ensina"))
+        {
+            return (FormatWhatsAppBuyTutorial(timeGreeting, menuOriginUrl, activeProducts), null, false);
         }
 
         // 2. Customer already sent WhatsApp order closing details (items + address/pickup or payment)
@@ -1730,12 +1802,15 @@ internal static class PitakoBotTrainingHelper
             return (intro, null, !string.IsNullOrWhiteSpace(customG));
         }
 
-        // 6. Explicit Link / Cardápio / Site request
+        // 6. Explicit Link / Ver Cardápio / Menu request -> show real items + clickable link + ask which they liked
         if (HasAnyFuzzyWord(words, "link", "cardapio", "menu", "catalogo", "vitrine", "site"))
         {
-            var showcase = PickDiverseSuggestions(activeProducts, 4).Select(FormatProductSummary);
-            var highlight = activeProducts.Count > 0 ? $"\nDestaques de hoje:\n{string.Join("\n", showcase)}" : string.Empty;
-            return ($"{timeGreeting}! Aqui está o link oficial do cardápio digital da {tenant.TradeName}: {menuOriginUrl}{highlight}\n\nSe quiser outra coisa ou preferir fechar direto pelo WhatsApp, basta me dizer o item, endereço e pagamento!", null, true);
+            var showcase = PickDiverseSuggestions(activeProducts, 6).Select(FormatProductSummary);
+            var catLine = categories is { Count: > 1 }
+                ? $"\nCategorias: {string.Join(", ", categories.Take(8).Select(c => c.Name))}."
+                : string.Empty;
+            var highlight = activeProducts.Count > 0 ? $"\nPrincipais itens do nosso cardápio agora:\n{string.Join("\n", showcase)}" : string.Empty;
+            return ($"{timeGreeting}! Claro! Aqui estão alguns itens do cardápio da {tenant.TradeName}:{catLine}{highlight}\n\n📲 Para ver tudo completo com fotos: {menuOriginUrl}\n\nQual desses você mais gostou? 😊 Se quiser saber o mais barato, o mais vantajoso ou fechar por aqui mesmo, é só me falar!", null, true);
         }
 
         // 7. Order tracking query
@@ -1745,16 +1820,13 @@ internal static class PitakoBotTrainingHelper
             return ($"{timeGreeting}! Seu último pedido conosco é o {customerLastOrder.OrderNumber} no valor de R$ {customerLastOrder.TotalAmount.Amount:0.00} e está com status: {customerLastOrder.Status}. Acompanhe ao vivo em: {menuUrl}?pedido={customerLastOrder.OrderNumber}", null, true);
         }
 
-        // 8. How to buy / close purchase on WhatsApp ("quero pedir", "comprar", "fechar compra", "como compro")
+        // 8. Step-by-step WhatsApp buy tutorial & real example
         if (normalizedText.Contains("quero pedir") || normalizedText.Contains("fazer pedido") || normalizedText.Contains("pedir pelo whatsapp")
             || normalizedText.Contains("fechar pedido") || normalizedText.Contains("fechar compra")
-            || HasAnyFuzzyWord(words, "comprar", "compra", "encomendar", "finalizar"))
+            || normalizedText.Contains("passo a passo") || normalizedText.Contains("nao sei")
+            || HasAnyFuzzyWord(words, "exemplo", "exemplos", "ensina", "comprar", "compra", "encomendar", "finalizar"))
         {
-            var quickPicks = PickDiverseSuggestions(activeProducts, 3);
-            var picksBlock = quickPicks.Count > 0
-                ? $"\n\nAlgumas sugestões prontas:\n{string.Join("\n", quickPicks.Select(FormatProductSummary))}"
-                : string.Empty;
-            return ($"{timeGreeting}! Você pode fechar sua compra na {tenant.TradeName} do jeito que preferir:\n\n1️⃣ **Cardápio Digital (PIX automático na tela):** {menuOriginUrl}\n2️⃣ **Direto aqui no WhatsApp:** envie em 1 mensagem:\n• **Itens / quantidade** (ou pergunte qualquer produto/outra coisa)\n• **Endereço completo** (ou Retirada no balcão)\n• **Pagamento:** PIX, Cartão ou Dinheiro (informe se precisa de troco){picksBlock}", null, true);
+            return (FormatWhatsAppBuyTutorial(timeGreeting, menuOriginUrl, activeProducts), null, true);
         }
 
         // 9. Delivery fee / time / payment rules
@@ -1827,6 +1899,17 @@ internal static class PitakoBotTrainingHelper
             : string.Empty;
 
         return ($"{timeGreeting}! Aqui é o(a) {training.EmployeeRoleTitle} da {tenant.TradeName}!{itemsText}{directivePart}\n\n📲 Veja tudo e finalize com PIX: {menuOriginUrl}\n💬 Quer pedir algum item, saber outra coisa ou fechar pelo WhatsApp? Basta me responder com os itens + endereço (ou Retirada) + forma de pagamento (ou digite \"atendente\")!", null, !string.IsNullOrWhiteSpace(directivePart));
+    }
+
+    private static string FormatWhatsAppBuyTutorial(string timeGreeting, string menuOriginUrl, IReadOnlyList<Product> activeProducts)
+    {
+        var exampleProd = activeProducts.FirstOrDefault();
+        var exampleItemText = exampleProd is null
+            ? "1x Combo Especial"
+            : (exampleProd.Variations.Any(v => v.IsActive)
+                ? $"1x {exampleProd.Name} ({exampleProd.Variations.First(v => v.IsActive).Name})"
+                : $"1x {exampleProd.Name}");
+        return $"{timeGreeting}! É super fácil comprar aqui pelo WhatsApp! Veja o passo a passo:\n\n1️⃣ Escolha o produto e quantidade (se quiser ver fotos ou montar, acesse {menuOriginUrl})\n2️⃣ Me informe seu **endereço completo** (ou diga **Retirada no balcão**)\n3️⃣ Diga a forma de pagamento: **PIX**, **Cartão** ou **Dinheiro** (com troco se precisar)\n\n📌 **Exemplo pronto de mensagem que você pode mandar aqui:**\n👉 \"Quero {exampleItemText}, entregar na Rua Exemplo nº 120 (Centro), pago no PIX\"\n\nQual item do cardápio você quer que eu separe para você? 😊";
     }
 
     private static List<string> SplitChunks(string input, int maxChunkSize)

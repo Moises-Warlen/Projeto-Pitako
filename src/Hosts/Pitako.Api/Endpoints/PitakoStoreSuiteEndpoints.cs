@@ -1053,8 +1053,12 @@ public static partial class PitakoStoreSuiteEndpoints
             var publicMenuUrl = await PitakoBotTrainingHelper.ResolveStoreMenuUrlAsync(settingRepo, configuration, null, tenant.Slug, ct);
             var moderation = PitakoBotTrainingHelper.EvaluateMessageModeration(text, tenant.TradeName, $"{publicMenuUrl.TrimEnd('/')}?origem=whatsapp", clock.UtcNow);
             var lowerIncoming = text.Trim().ToLowerInvariant();
-            var wantsHuman = lowerIncoming.Contains("atendente") || lowerIncoming.Contains("humano") || lowerIncoming.Contains("gerente");
-            var hasOrderClosingDetails = PitakoBotTrainingHelper.HasWhatsAppOrderClosingSignals(text);
+            var normIncoming = PitakoBotTrainingHelper.NormalizeSearchText(text);
+            var wantsExitToBot = normIncoming is "sair" or "voltar" or "menu" or "bot"
+                || normIncoming.Contains("voltar pro bot") || normIncoming.Contains("voltar ao bot")
+                || normIncoming.Contains("sair do atendimento") || normIncoming.Contains("cancelar atendimento");
+            var wantsHuman = !wantsExitToBot && (lowerIncoming.Contains("atendente") || lowerIncoming.Contains("humano") || lowerIncoming.Contains("gerente") || normIncoming.Contains("falar com alguem"));
+            var hasOrderClosingDetails = !wantsExitToBot && PitakoBotTrainingHelper.HasWhatsAppOrderClosingSignals(text);
 
             string? outgoingReply = null;
             if (moderation.Triggered)
@@ -1067,12 +1071,33 @@ public static partial class PitakoStoreSuiteEndpoints
                 outgoingReply = moderation.NeutralReply;
                 conv.RecordOutbound(WhatsAppMessageDirection.OutboundTraditionalBot, null, outgoingReply, true, null, true, clock.UtcNow);
             }
+            else if (wantsExitToBot)
+            {
+                var greeting = PitakoBotTrainingHelper.GetBrazilGreeting(clock.UtcNow);
+                var wasInHumanQueue = conv.Status is WhatsAppConversationStatus.WaitingHuman or WhatsAppConversationStatus.AssignedHuman;
+                if (wasInHumanQueue)
+                    conv.Resolve(clock.UtcNow);
+                else if (normIncoming == "sair")
+                {
+                    botState.OptOutCount += 1;
+                    await SaveBotOpsStateAsync(settingRepo, tenant.Id, botState, clock.UtcNow, ct);
+                }
+                outgoingReply = wasInHumanQueue
+                    ? $"{greeting}! Tudo bem — saí da fila de atendimento humano e voltei com você aqui no atendimento automático da {tenant.TradeName}. 😊 Posso te mostrar o cardápio, dar sugestões ou te ajudar a fechar um pedido: {publicMenuUrl}?origem=whatsapp"
+                    : $"{greeting}! Tudo certo! Se não quiser receber novidades promocionais, já anotei seu pedido. Quando quiser consultar nosso cardápio ou pedir na {tenant.TradeName}, é só mandar um oi por aqui ou acessar: {publicMenuUrl}?origem=whatsapp";
+                conv.RecordOutbound(WhatsAppMessageDirection.OutboundTraditionalBot, null, outgoingReply, true, null, true, clock.UtcNow);
+            }
             else if (wantsHuman)
             {
                 var greeting = PitakoBotTrainingHelper.GetBrazilGreeting(clock.UtcNow);
                 conv.RequestHumanHandoff("Cliente solicitou atendimento humano no WhatsApp", clock.UtcNow);
-                outgoingReply = $"{greeting}! Encaminhei seu atendimento para nossa equipe da {tenant.TradeName}. Já vamos te responder por aqui! Se preferir agilizar, acesse o cardápio: {publicMenuUrl}?origem=whatsapp";
+                outgoingReply = $"{greeting}! Já avisei nossa equipe e transferi sua conversa para um atendente humano da {tenant.TradeName} — em instantes alguém já fala com você por aqui!\n\nSe não quiser esperar e preferir sair da fila para voltar comigo no automático, basta digitar *VOLTAR* ou *SAIR*, ou pedir direto no cardápio: {publicMenuUrl}?origem=whatsapp";
                 conv.RecordOutbound(WhatsAppMessageDirection.OutboundTraditionalBot, null, outgoingReply, true, null, true, clock.UtcNow);
+            }
+            else if (conv.Status == WhatsAppConversationStatus.AssignedHuman)
+            {
+                // Human attendant is actively chatting; stay silent unless customer types VOLTAR/SAIR
+                outgoingReply = null;
             }
             else if (botState.AiEnabled && channel.IsActive && channel.AutoReplyMode != WhatsAppAutoReplyMode.HumanOnly)
             {
@@ -1308,6 +1333,22 @@ public static partial class PitakoStoreSuiteEndpoints
             {
                 conv.RecordOutbound(WhatsAppMessageDirection.OutboundTraditionalBot, null, moderation.NeutralReply, true, null, true, clock.UtcNow);
             }
+            else if (PitakoBotTrainingHelper.NormalizeSearchText(textTrimmed) is "sair" or "voltar" or "menu" or "bot"
+                || PitakoBotTrainingHelper.NormalizeSearchText(textTrimmed).Contains("voltar pro bot")
+                || PitakoBotTrainingHelper.NormalizeSearchText(textTrimmed).Contains("sair do atendimento"))
+            {
+                var greeting = PitakoBotTrainingHelper.GetBrazilGreeting(clock.UtcNow);
+                if (conv.Status is WhatsAppConversationStatus.WaitingHuman or WhatsAppConversationStatus.AssignedHuman)
+                    conv.Resolve(clock.UtcNow);
+                conv.RecordOutbound(
+                    WhatsAppMessageDirection.OutboundTraditionalBot,
+                    null,
+                    $"{greeting}! Você voltou para o atendimento automático da {tenant.TradeName}. Posso mostrar o cardápio, dar sugestões ou te ajudar a montar seu pedido: {publicMenuUrl}?origem=whatsapp",
+                    true,
+                    null,
+                    true,
+                    clock.UtcNow);
+            }
             else if (!opStatus.IsOpenNow && ops.AutoReplyWhenClosedEnabled && !string.IsNullOrWhiteSpace(ops.AutoReplyWhenClosedMessage))
             {
                 var formatted = ops.AutoReplyWhenClosedMessage.Replace("{HORARIO}", opStatus.DetailText, StringComparison.OrdinalIgnoreCase);
@@ -1320,7 +1361,7 @@ public static partial class PitakoStoreSuiteEndpoints
                 conv.RecordOutbound(
                     WhatsAppMessageDirection.OutboundTraditionalBot,
                     null,
-                    $"{greeting}! Encaminhei sua mensagem para a equipe da {tenant.TradeName}. Um dos nossos atendentes já vai falar com você por aqui!",
+                    $"{greeting}! Já avisei nossa equipe e transferi seu atendimento para um atendente humano da {tenant.TradeName}. Se preferir sair da fila e voltar comigo no automático, digite *VOLTAR* ou *SAIR*!",
                     true,
                     null,
                     true,
