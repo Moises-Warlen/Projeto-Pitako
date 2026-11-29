@@ -205,7 +205,7 @@ public static class PitakoServiceCollectionExtensions
         // 19 DbContexts dos módulos
         ConfigurePlainDb<SecurityDbContext>();
         ConfigurePlainDb<MasterPanelDbContext>();
-        ConfigurePlainDb<TenantsDbContext>();
+        ConfigureDb<TenantsDbContext>();
         ConfigureDb<CatalogDbContext>();
         ConfigureDb<InventoryDbContext>();
         ConfigureDb<AcaiBuilderDbContext>();
@@ -375,6 +375,7 @@ public static class PitakoServiceCollectionExtensions
         services.AddSingleton<IWhatsAppCloudGateway, UnavailableWhatsAppCloudGateway>();
         services.AddSingleton<IAiAssistantGateway, UnavailableExternalAiGateway>();
         services.AddScoped<WhatsAppSupportService>();
+        services.AddScoped<PitakoWhatsAppSalesAgentService>();
 
         // Reports, DataLifecycle, OfflineSync, Finance
         services.AddScoped<IReportExportAuditRepository, EfReportExportAuditRepository>();

@@ -44,6 +44,7 @@ public interface ISupportTicketRepository
 public interface IGlobalSettingRepository
 {
     Task<GlobalPlatformSetting?> FindByKeyAsync(string key, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<GlobalPlatformSetting>> ListByPrefixAsync(string keyPrefix, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<GlobalPlatformSetting>> ListAllAsync(CancellationToken cancellationToken = default);
     Task AddAsync(GlobalPlatformSetting setting, CancellationToken cancellationToken = default);
     Task SaveChangesAsync(CancellationToken cancellationToken = default);

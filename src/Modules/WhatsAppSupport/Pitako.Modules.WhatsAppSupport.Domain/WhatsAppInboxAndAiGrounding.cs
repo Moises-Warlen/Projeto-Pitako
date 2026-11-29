@@ -83,6 +83,14 @@ public sealed class WhatsAppMessage : Entity<Guid>, ITenantScopedEntity
             throw new CrossTenantAccessException(TenantId, tenantId, "Reatribuição de tenant não permitida em WhatsAppMessage.");
         TenantId = tenantId;
     }
+
+    internal void UpdateDeliveryOutcome(bool deliveredToCloud, string? deliveryError)
+    {
+        DeliveryStatus = deliveredToCloud ? WhatsAppDeliveryStatus.SentToCloud : WhatsAppDeliveryStatus.DeliveryFailed;
+        DeliveryError = deliveredToCloud
+            ? null
+            : (string.IsNullOrWhiteSpace(deliveryError) ? "Falha ao entregar mensagem na Bridge WhatsApp." : deliveryError.Trim());
+    }
 }
 
 /// <summary>
@@ -130,6 +138,23 @@ public sealed class WhatsAppConversation : TenantScopedAggregateRoot
     public DateTimeOffset? ResolvedAtUtc { get; private set; }
 
     public IReadOnlyCollection<WhatsAppMessage> Messages => _messages.AsReadOnly();
+
+    public bool HasExternalMessage(string externalMessageId)
+    {
+        if (string.IsNullOrWhiteSpace(externalMessageId))
+            return false;
+        var trimmed = externalMessageId.Trim();
+        return _messages.Any(m => string.Equals(m.ExternalMessageId, trimmed, StringComparison.Ordinal));
+    }
+
+    public bool MarkMessageDeliveryOutcome(Guid messageId, bool deliveredToCloud, string? deliveryError)
+    {
+        var msg = _messages.FirstOrDefault(m => m.Id == messageId);
+        if (msg is null)
+            return false;
+        msg.UpdateDeliveryOutcome(deliveredToCloud, deliveryError);
+        return true;
+    }
 
     public static Result<WhatsAppConversation> Start(
         Guid tenantId,

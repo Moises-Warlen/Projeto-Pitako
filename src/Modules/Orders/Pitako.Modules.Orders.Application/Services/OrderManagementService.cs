@@ -171,6 +171,14 @@ public sealed class OrderManagementService
         var totalDeliveryDiscount = autoDeliveryDiscount.Add(couponDeliveryDiscount);
         var sequence = await _orderRepo.CountAllAsync(cancellationToken) + 1;
         var orderNumber = request.IsTestOrder ? $"TESTE-{sequence:D4}" : $"#{sequence:D4}";
+        for (var attempt = 0; attempt < 25; attempt++)
+        {
+            var collision = await _orderRepo.FindByOrderNumberAsync(orderNumber, cancellationToken);
+            if (collision is null)
+                break;
+            sequence++;
+            orderNumber = request.IsTestOrder ? $"TESTE-{sequence:D4}" : $"#{sequence:D4}";
+        }
         var utcNow = _clock.UtcNow;
 
         var orderRes = Order.CreateFromCart(

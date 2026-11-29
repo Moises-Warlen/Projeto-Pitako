@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Pitako.Api.Bootstrap;
 using Pitako.Api.Security;
+using Pitako.Api.Services;
 using Pitako.Modules.Catalog.Application.Abstractions;
 using Pitako.Modules.Catalog.Domain;
 using Pitako.Modules.Coupons.Application.Abstractions;
@@ -300,7 +301,7 @@ public static partial class PitakoStoreSuiteEndpoints
                 settingRepo, protector, configuration, tenantId, tenant?.Slug, ct);
             if (!string.IsNullOrWhiteSpace(bridgeCfg.BridgeUrl) && !string.IsNullOrWhiteSpace(bridgeKey))
             {
-                var webhookUrl = BuildEvolutionWebhookUrl(http, tenant?.Slug);
+                var webhookUrl = BuildEvolutionWebhookUrl(http, tenant?.Slug, tenant?.Id, configuration);
                 await PitakoBotTrainingHelper.EnsureEvolutionWebhookAsync(
                     bridgeCfg.BridgeUrl, bridgeKey, bridgeCfg.InstanceName, webhookUrl, ct);
             }
@@ -334,7 +335,7 @@ public static partial class PitakoStoreSuiteEndpoints
 
             if (hasBridge)
             {
-                var webhookUrl = BuildEvolutionWebhookUrl(http, tenant?.Slug);
+                var webhookUrl = BuildEvolutionWebhookUrl(http, tenant?.Slug, tenant?.Id, configuration);
                 var outcome = await PitakoBotTrainingHelper.CallEvolutionConnectAsync(
                     bridgeCfg.BridgeUrl, bridgeKey!, bridgeCfg.InstanceName, webhookUrl, ct);
                 if (!outcome.Success)
@@ -432,7 +433,7 @@ public static partial class PitakoStoreSuiteEndpoints
                         "WhatsApp.NotPairedYet",
                         $"Aparelho ainda não pareado na Bridge (status: '{stateLabel}'). Leia o QR Code em Dispositivos Conectados no celular e clique novamente."));
                 }
-                var webhookUrl = BuildEvolutionWebhookUrl(http, tenant?.Slug);
+                var webhookUrl = BuildEvolutionWebhookUrl(http, tenant?.Slug, tenant?.Id, configuration);
                 await PitakoBotTrainingHelper.EnsureEvolutionWebhookAsync(
                     bridgeCfg.BridgeUrl, bridgeKey, bridgeCfg.InstanceName, webhookUrl, ct);
             }
@@ -553,17 +554,9 @@ public static partial class PitakoStoreSuiteEndpoints
             TestBotTrainingReq req,
             ApiSecurityGuard guard,
             ITenantRepository tenantRepo,
-            IStoreVisualIdentityRepository identityRepo,
-            ICategoryRepository categoryRepo,
-            IProductRepository productRepo,
-            IModifierGroupRepository modifierRepo,
-            IDeliveryPolicyRepository deliveryPolicyRepo,
-            IOrderRepository orderRepo,
-            ICouponRepository couponRepo,
             IGlobalSettingRepository settingRepo,
-            IWhatsAppSecretProtector protector,
+            PitakoWhatsAppSalesAgentService salesAgent,
             IConfiguration configuration,
-            IClock clock,
             HttpContext http,
             CancellationToken ct) =>
         {
@@ -579,44 +572,23 @@ public static partial class PitakoStoreSuiteEndpoints
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Tenant.NotFound", "Loja não encontrada."));
 
             var publicMenuUrl = await PitakoBotTrainingHelper.ResolveStoreMenuUrlAsync(settingRepo, configuration, http, tenant.Slug, ct);
-            var training = await PitakoBotTrainingHelper.LoadTrainingAsync(settingRepo, tenantId, ct, tenant, publicMenuUrl);
-            var identity = await identityRepo.FindByTenantIdForPublicViewAsync(tenantId, ct);
-            var pub = identity?.GetPublishedView();
-            var opStatus = StoreOperatingHoursHelper.Evaluate(pub?.OperatingHoursJson, pub?.IsTemporarilyPaused ?? false, pub?.PauseReason, clock.UtcNow);
-            var allCategories = await categoryRepo.ListOrderedAsync(ct);
-            var allProducts = (await productRepo.ListAllOrderedAsync(ct)).Where(p => p.Status == CatalogItemStatus.Active).ToList();
-            var allModifiers = await modifierRepo.ListAllAsync(ct);
-            var deliveryPolicy = await deliveryPolicyRepo.FindEffectivePolicyAsync(null, ct);
-            var activeCoupons = (await couponRepo.ListAllAsync(ct)).Where(c => c.IsActive).ToList();
-            var latestOrder = (await orderRepo.ListRecentAllAsync(10, ct)).FirstOrDefault();
-
-            var aiResult = await PitakoBotTrainingHelper.GenerateAiEmployeeReplyAsync(
-                req.Question,
+            var turnResult = await salesAgent.ProcessTurnAsync(new SalesAgentTurnRequest(
                 tenant,
-                opStatus.IsOpenNow,
-                opStatus.DetailText,
-                allCategories,
-                allProducts,
-                allModifiers,
-                deliveryPolicy,
-                activeCoupons,
-                latestOrder,
-                training,
-                settingRepo,
-                protector,
-                configuration,
-                [],
-                clock.UtcNow,
-                ct,
-                publicMenuUrl);
+                tenant.ContactPhone ?? "simulador-painel",
+                user.FullName,
+                "simulator",
+                req.Question.Trim(),
+                Array.Empty<string>(),
+                publicMenuUrl,
+                SendMediaViaBridge: false), ct);
 
             return Results.Ok(new
             {
-                replyText = aiResult.ReplyText,
-                matchedFaqTitle = aiResult.MatchedFaqTitle,
-                usedTraining = aiResult.UsedTraining,
-                usedExternalLlm = aiResult.UsedExternalLlm,
-                aiEngineLabel = aiResult.AiEngineLabel
+                replyText = turnResult.ReplyText,
+                matchedFaqTitle = (string?)null,
+                usedTraining = true,
+                usedExternalLlm = turnResult.UsedExternalLlm,
+                aiEngineLabel = turnResult.AiEngineLabel
             });
         });
 
@@ -951,15 +923,11 @@ public static partial class PitakoStoreSuiteEndpoints
             IWhatsAppConversationRepository convRepo,
             IGlobalSettingRepository settingRepo,
             IWhatsAppSecretProtector protector,
-            IStoreVisualIdentityRepository identityRepo,
-            ICategoryRepository categoryRepo,
-            IProductRepository productRepo,
-            IModifierGroupRepository modifierRepo,
-            IDeliveryPolicyRepository deliveryPolicyRepo,
-            ICouponRepository couponRepo,
-            IOrderRepository orderRepo,
+            PitakoWhatsAppSalesAgentService salesAgent,
+            IInboxRealtimeNotifier inboxNotifier,
             IConfiguration configuration,
             IClock clock,
+            HttpContext http,
             CancellationToken ct) =>
         {
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
@@ -967,6 +935,10 @@ public static partial class PitakoStoreSuiteEndpoints
                 return Results.NotFound();
 
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
+
+            var (bridgeCfg, bridgeKey, _) = await PitakoBotTrainingHelper.LoadBridgeConfigAsync(settingRepo, protector, configuration, tenant.Id, tenant.Slug, ct);
+            if (!PitakoWhatsAppMediaAndSecurityHelper.VerifyEvolutionWebhookSecret(http, configuration, tenant.Id, tenant.Slug, bridgeKey))
+                return Results.Unauthorized();
 
             if (payload.TryGetProperty("event", out var evEl) && evEl.ValueKind == JsonValueKind.String)
             {
@@ -1003,6 +975,11 @@ public static partial class PitakoStoreSuiteEndpoints
             var senderPn = dataEl.TryGetProperty("key", out var k4) && k4.TryGetProperty("senderPn", out var pnKeyEl)
                 ? pnKeyEl.GetString()
                 : null;
+            var externalMsgId = dataEl.TryGetProperty("key", out var k5) && k5.TryGetProperty("id", out var idEl) && idEl.ValueKind == JsonValueKind.String
+                ? idEl.GetString()
+                : null;
+            if (string.IsNullOrWhiteSpace(externalMsgId))
+                externalMsgId = $"evo-{Guid.NewGuid():N}";
 
             var preferredJid = rawRemoteJid.EndsWith("@lid", StringComparison.OrdinalIgnoreCase)
                 ? (!string.IsNullOrWhiteSpace(remoteJidAlt) && !remoteJidAlt.EndsWith("@lid", StringComparison.OrdinalIgnoreCase)
@@ -1012,125 +989,221 @@ public static partial class PitakoStoreSuiteEndpoints
 
             var phoneDigits = NormalizeDigits(preferredJid.Split('@')[0]);
             var replyTarget = preferredJid.EndsWith("@lid", StringComparison.OrdinalIgnoreCase) ? preferredJid : phoneDigits;
+            if (string.IsNullOrWhiteSpace(phoneDigits))
+                return Results.Ok(new { ignored = true, reason = "no_phone" });
 
             var text = ExtractEvolutionMessageText(dataEl);
-            if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(phoneDigits))
+            var isAudioMessage = false;
+            var audioTranscribed = false;
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                var audioMeta = PitakoWhatsAppMediaAndSecurityHelper.TryExtractAudioMetadata(dataEl);
+                if (audioMeta is not null)
+                {
+                    isAudioMessage = true;
+                    var (dlOk, b64Audio, audioMime, _) = await PitakoWhatsAppMediaAndSecurityHelper.DownloadEvolutionAudioBase64Async(
+                        bridgeCfg.BridgeUrl, bridgeKey, bridgeCfg.InstanceName, dataEl, audioMeta, ct);
+                    if (dlOk && !string.IsNullOrWhiteSpace(b64Audio))
+                    {
+                        var aiKey = await PitakoBotTrainingHelper.ResolveEffectiveAiKeyAsync(settingRepo, protector, configuration, tenant.Id, ct);
+                        var (trOk, transcript, _) = await PitakoWhatsAppMediaAndSecurityHelper.TranscribeAudioWithAiAsync(
+                            aiKey, b64Audio, audioMime, settingRepo, tenant.Id, clock.UtcNow, ct);
+                        if (trOk && !string.IsNullOrWhiteSpace(transcript))
+                        {
+                            text = transcript.Trim();
+                            audioTranscribed = true;
+                        }
+                    }
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(text) && !isAudioMessage)
                 return Results.Ok(new { ignored = true, reason = "no_text" });
 
-            var channels = await channelRepo.ListAllAsync(ct);
-            var channel = channels.FirstOrDefault();
-            if (channel is null)
+            var convLock = PitakoWhatsAppSalesAgentService.GetConversationLock(tenant.Id, phoneDigits);
+            await convLock.WaitAsync(ct);
+            try
             {
-                var chRes = WhatsAppChannelConfig.Create(
+                var channels = await channelRepo.ListAllAsync(ct);
+                var channel = channels.FirstOrDefault();
+                if (channel is null)
+                {
+                    var chRes = WhatsAppChannelConfig.Create(
+                        tenant.Id,
+                        tenant.TradeName,
+                        tenant.ContactPhone ?? "+5516991098863",
+                        $"phone-{tenant.Slug}",
+                        $"waba-{tenant.Slug}",
+                        "bridge-token",
+                        "bridge-secret",
+                        "pitako-verify",
+                        WhatsAppAutoReplyMode.HybridBotThenAi,
+                        $"/loja/{tenant.Slug}");
+                    channel = chRes.Value;
+                    await channelRepo.AddAsync(channel, ct);
+                    await channelRepo.SaveChangesAsync(ct);
+                }
+                channel.RecordWebhookActivity(clock.UtcNow);
+                if (!channel.IsActive)
+                    channel.Activate();
+
+                var pushName = dataEl.TryGetProperty("pushName", out var pnEl) ? pnEl.GetString() : null;
+                var conv = await convRepo.FindByCustomerPhoneAsync(channel.Id, phoneDigits, ct);
+                if (conv is null)
+                {
+                    conv = WhatsAppConversation.Start(tenant.Id, channel.Id, phoneDigits, string.IsNullOrWhiteSpace(pushName) ? $"WhatsApp {phoneDigits}" : pushName!, clock.UtcNow).Value;
+                    await convRepo.AddAsync(conv, ct);
+                }
+
+                if (conv.HasExternalMessage(externalMsgId))
+                    return Results.Ok(new { ignored = true, reason = "duplicate", externalMsgId });
+
+                var inboundStoredText = isAudioMessage
+                    ? (audioTranscribed ? $"[Áudio] {text.Trim()}" : "[Áudio recebido - transcrição indisponível]")
+                    : text.Trim();
+                conv.RecordInbound(externalMsgId, inboundStoredText, clock.UtcNow);
+
+                var botState = await LoadBotOpsStateAsync(settingRepo, tenant.Id, ct);
+                var publicMenuUrl = await PitakoBotTrainingHelper.ResolveStoreMenuUrlAsync(settingRepo, configuration, http, tenant.Slug, ct);
+                string? outgoingReply = null;
+                var outgoingDirection = WhatsAppMessageDirection.OutboundTraditionalBot;
+                var hasBridge = !string.IsNullOrWhiteSpace(bridgeCfg.BridgeUrl) && !string.IsNullOrWhiteSpace(bridgeKey);
+
+                if (isAudioMessage && !audioTranscribed)
+                {
+                    if (conv.Status != WhatsAppConversationStatus.AssignedHuman && channel.AutoReplyMode != WhatsAppAutoReplyMode.HumanOnly)
+                        outgoingReply = $"Recebi seu áudio aqui, mas não consegui entendê-lo direitinho agora. Pode mandar por texto ou gravar mais pertinho do microfone? 😊";
+                }
+                else
+                {
+                    var moderation = PitakoBotTrainingHelper.EvaluateMessageModeration(text, tenant.TradeName, $"{publicMenuUrl.TrimEnd('/')}?origem=whatsapp", clock.UtcNow);
+                    var lowerIncoming = text.Trim().ToLowerInvariant();
+                    var normIncoming = PitakoBotTrainingHelper.NormalizeSearchText(text);
+                    var wantsExitToBot = normIncoming is "sair" or "voltar" or "menu" or "bot"
+                        || normIncoming.Contains("voltar pro bot") || normIncoming.Contains("voltar ao bot")
+                        || normIncoming.Contains("sair do atendimento") || normIncoming.Contains("cancelar atendimento");
+                    var wantsHuman = !wantsExitToBot && (normIncoming is "6" or "opcao 6" or "numero 6"
+                        || lowerIncoming.Contains("atendente") || lowerIncoming.Contains("humano") || lowerIncoming.Contains("gerente") || normIncoming.Contains("falar com alguem"));
+
+                    if (moderation.Triggered)
+                    {
+                        if (moderation.ShouldCountAsOffensive)
+                        {
+                            botState.ProfanityBlockedCount += 1;
+                            await SaveBotOpsStateAsync(settingRepo, tenant.Id, botState, clock.UtcNow, ct);
+                        }
+                        outgoingReply = moderation.NeutralReply;
+                    }
+                    else if (wantsExitToBot)
+                    {
+                        var greeting = PitakoBotTrainingHelper.GetBrazilGreeting(clock.UtcNow);
+                        var wasInHumanQueue = conv.Status is WhatsAppConversationStatus.WaitingHuman or WhatsAppConversationStatus.AssignedHuman;
+                        if (wasInHumanQueue)
+                            conv.Resolve(clock.UtcNow);
+                        else if (normIncoming == "sair")
+                        {
+                            botState.OptOutCount += 1;
+                            await SaveBotOpsStateAsync(settingRepo, tenant.Id, botState, clock.UtcNow, ct);
+                        }
+                        outgoingReply = wasInHumanQueue
+                            ? $"{greeting}! Tudo bem — saí da fila de atendimento humano e voltei com você aqui no atendimento automático da {tenant.TradeName}. 😊 Posso te mostrar o cardápio, dar sugestões ou te ajudar a fechar um pedido: {publicMenuUrl}?origem=whatsapp"
+                            : $"{greeting}! Tudo certo! Quando quiser consultar nosso cardápio ou pedir na {tenant.TradeName}, é só mandar um oi por aqui ou acessar: {publicMenuUrl}?origem=whatsapp";
+                    }
+                    else if (wantsHuman)
+                    {
+                        var greeting = PitakoBotTrainingHelper.GetBrazilGreeting(clock.UtcNow);
+                        conv.RequestHumanHandoff("Cliente solicitou atendimento humano no WhatsApp", clock.UtcNow);
+                        outgoingReply = $"{greeting}! Já avisei nossa equipe e transferi sua conversa para um atendente humano da {tenant.TradeName} — em instantes alguém já fala com você por aqui!\n\nSe não quiser esperar e preferir sair da fila para voltar comigo no automático, basta digitar *VOLTAR* ou *SAIR*, ou pedir direto no cardápio: {publicMenuUrl}?origem=whatsapp";
+                    }
+                    else if (conv.Status == WhatsAppConversationStatus.AssignedHuman)
+                    {
+                        outgoingReply = null;
+                    }
+                    else if (botState.AiEnabled && channel.IsActive && channel.AutoReplyMode != WhatsAppAutoReplyMode.HumanOnly)
+                    {
+                        var historyLines = conv.Messages
+                            .OrderBy(m => m.SentAtUtc)
+                            .SkipLast(1)
+                            .TakeLast(8)
+                            .Select(m => $"{(m.Direction == WhatsAppMessageDirection.Inbound ? "Cliente" : "Atendente")}: {m.ContentText}")
+                            .ToList();
+
+                        var agentResult = await salesAgent.ProcessTurnAsync(new SalesAgentTurnRequest(
+                            tenant,
+                            phoneDigits,
+                            string.IsNullOrWhiteSpace(pushName) ? conv.CustomerName : pushName!,
+                            replyTarget,
+                            text.Trim(),
+                            historyLines,
+                            publicMenuUrl,
+                            SendMediaViaBridge: hasBridge,
+                            BridgeUrl: bridgeCfg.BridgeUrl,
+                            BridgeApiKey: bridgeKey,
+                            BridgeInstanceName: bridgeCfg.InstanceName), ct);
+
+                        outgoingReply = agentResult.ReplyText;
+                        outgoingDirection = agentResult.UsedExternalLlm
+                            ? WhatsAppMessageDirection.OutboundAiGrounded
+                            : WhatsAppMessageDirection.OutboundTraditionalBot;
+                        if (agentResult.RequestedHumanHandoff)
+                            conv.RequestHumanHandoff("Agente solicitou atendimento humano", clock.UtcNow);
+                    }
+                }
+
+                var bridgeSent = false;
+                string? bridgeSendDetail = null;
+                Guid? outboundMsgId = null;
+
+                if (!string.IsNullOrWhiteSpace(outgoingReply))
+                {
+                    if (hasBridge)
+                    {
+                        (bridgeSent, bridgeSendDetail) = await PitakoBotTrainingHelper.SendEvolutionTextAsync(
+                            bridgeCfg.BridgeUrl, bridgeKey!, bridgeCfg.InstanceName, replyTarget, outgoingReply, ct);
+                    }
+                    else
+                    {
+                        bridgeSent = false;
+                        bridgeSendDetail = "Bridge WhatsApp não configurada";
+                    }
+
+                    var outRes = conv.RecordOutbound(
+                        outgoingDirection,
+                        null,
+                        outgoingReply,
+                        deliveredToCloud: bridgeSent,
+                        deliveryError: bridgeSent ? null : bridgeSendDetail,
+                        groundedByFacts: true,
+                        clock.UtcNow);
+                    if (outRes.IsSuccess)
+                        outboundMsgId = outRes.Value.Id;
+                }
+
+                await convRepo.SaveChangesAsync(ct);
+
+                await inboxNotifier.NotifyAsync(new InboxRealtimeNotification(
                     tenant.Id,
-                    tenant.TradeName,
-                    tenant.ContactPhone ?? "+5516991098863",
-                    $"phone-{tenant.Slug}",
-                    $"waba-{tenant.Slug}",
-                    "bridge-token",
-                    "bridge-secret",
-                    "pitako-verify",
-                    WhatsAppAutoReplyMode.HybridBotThenAi,
-                    $"/loja/{tenant.Slug}");
-                channel = chRes.Value;
-                await channelRepo.AddAsync(channel, ct);
-                await channelRepo.SaveChangesAsync(ct);
-            }
-            channel.RecordWebhookActivity(clock.UtcNow);
-            if (!channel.IsActive)
-                channel.Activate();
+                    conv.Id,
+                    conv.CustomerPhone,
+                    conv.Status,
+                    conv.LastMessagePreview,
+                    clock.UtcNow), ct);
 
-            var pushName = dataEl.TryGetProperty("pushName", out var pnEl) ? pnEl.GetString() : null;
-            var conv = await convRepo.FindByCustomerPhoneAsync(channel.Id, phoneDigits, ct);
-            if (conv is null)
-            {
-                conv = WhatsAppConversation.Start(tenant.Id, channel.Id, phoneDigits, string.IsNullOrWhiteSpace(pushName) ? $"WhatsApp {phoneDigits}" : pushName!, clock.UtcNow).Value;
-                await convRepo.AddAsync(conv, ct);
-            }
-            conv.RecordInbound($"evo-{Guid.NewGuid():N}", text.Trim(), clock.UtcNow);
-
-            var botState = await LoadBotOpsStateAsync(settingRepo, tenant.Id, ct);
-            var publicMenuUrl = await PitakoBotTrainingHelper.ResolveStoreMenuUrlAsync(settingRepo, configuration, null, tenant.Slug, ct);
-            var moderation = PitakoBotTrainingHelper.EvaluateMessageModeration(text, tenant.TradeName, $"{publicMenuUrl.TrimEnd('/')}?origem=whatsapp", clock.UtcNow);
-            var lowerIncoming = text.Trim().ToLowerInvariant();
-            var normIncoming = PitakoBotTrainingHelper.NormalizeSearchText(text);
-            var wantsExitToBot = normIncoming is "sair" or "voltar" or "menu" or "bot"
-                || normIncoming.Contains("voltar pro bot") || normIncoming.Contains("voltar ao bot")
-                || normIncoming.Contains("sair do atendimento") || normIncoming.Contains("cancelar atendimento");
-            var wantsHuman = !wantsExitToBot && (normIncoming is "6" or "opcao 6" or "numero 6"
-                || lowerIncoming.Contains("atendente") || lowerIncoming.Contains("humano") || lowerIncoming.Contains("gerente") || normIncoming.Contains("falar com alguem"));
-            var hasOrderClosingDetails = !wantsExitToBot && PitakoBotTrainingHelper.HasWhatsAppOrderClosingSignals(text);
-
-            string? outgoingReply = null;
-            if (moderation.Triggered)
-            {
-                if (moderation.ShouldCountAsOffensive)
+                return Results.Ok(new
                 {
-                    botState.ProfanityBlockedCount += 1;
-                    await SaveBotOpsStateAsync(settingRepo, tenant.Id, botState, clock.UtcNow, ct);
-                }
-                outgoingReply = moderation.NeutralReply;
-                conv.RecordOutbound(WhatsAppMessageDirection.OutboundTraditionalBot, null, outgoingReply, true, null, true, clock.UtcNow);
+                    processed = true,
+                    externalMsgId,
+                    audioTranscribed,
+                    replied = !string.IsNullOrWhiteSpace(outgoingReply),
+                    bridgeSent,
+                    bridgeSendDetail,
+                    outboundMsgId
+                });
             }
-            else if (wantsExitToBot)
+            finally
             {
-                var greeting = PitakoBotTrainingHelper.GetBrazilGreeting(clock.UtcNow);
-                var wasInHumanQueue = conv.Status is WhatsAppConversationStatus.WaitingHuman or WhatsAppConversationStatus.AssignedHuman;
-                if (wasInHumanQueue)
-                    conv.Resolve(clock.UtcNow);
-                else if (normIncoming == "sair")
-                {
-                    botState.OptOutCount += 1;
-                    await SaveBotOpsStateAsync(settingRepo, tenant.Id, botState, clock.UtcNow, ct);
-                }
-                outgoingReply = wasInHumanQueue
-                    ? $"{greeting}! Tudo bem — saí da fila de atendimento humano e voltei com você aqui no atendimento automático da {tenant.TradeName}. 😊 Posso te mostrar o cardápio, dar sugestões ou te ajudar a fechar um pedido: {publicMenuUrl}?origem=whatsapp"
-                    : $"{greeting}! Tudo certo! Se não quiser receber novidades promocionais, já anotei seu pedido. Quando quiser consultar nosso cardápio ou pedir na {tenant.TradeName}, é só mandar um oi por aqui ou acessar: {publicMenuUrl}?origem=whatsapp";
-                conv.RecordOutbound(WhatsAppMessageDirection.OutboundTraditionalBot, null, outgoingReply, true, null, true, clock.UtcNow);
+                convLock.Release();
             }
-            else if (wantsHuman)
-            {
-                var greeting = PitakoBotTrainingHelper.GetBrazilGreeting(clock.UtcNow);
-                conv.RequestHumanHandoff("Cliente solicitou atendimento humano no WhatsApp", clock.UtcNow);
-                outgoingReply = $"{greeting}! Já avisei nossa equipe e transferi sua conversa para um atendente humano da {tenant.TradeName} — em instantes alguém já fala com você por aqui!\n\nSe não quiser esperar e preferir sair da fila para voltar comigo no automático, basta digitar *VOLTAR* ou *SAIR*, ou pedir direto no cardápio: {publicMenuUrl}?origem=whatsapp";
-                conv.RecordOutbound(WhatsAppMessageDirection.OutboundTraditionalBot, null, outgoingReply, true, null, true, clock.UtcNow);
-            }
-            else if (conv.Status == WhatsAppConversationStatus.AssignedHuman)
-            {
-                // Human attendant is actively chatting; stay silent unless customer types VOLTAR/SAIR
-                outgoingReply = null;
-            }
-            else if (botState.AiEnabled && channel.IsActive && channel.AutoReplyMode != WhatsAppAutoReplyMode.HumanOnly)
-            {
-                var allCategories = await categoryRepo.ListOrderedAsync(ct);
-                var allProducts = (await productRepo.ListAllOrderedAsync(ct)).Where(p => p.Status == CatalogItemStatus.Active).ToList();
-                var allModifiers = await modifierRepo.ListAllAsync(ct);
-                var deliveryPolicy = await deliveryPolicyRepo.FindEffectivePolicyAsync(null, ct);
-                var activeCoupons = (await couponRepo.ListAllAsync(ct)).Where(c => c.IsActive).ToList();
-                var training = await PitakoBotTrainingHelper.LoadTrainingAsync(settingRepo, tenant.Id, ct, tenant, publicMenuUrl);
-                var identity = await identityRepo.FindByTenantIdForPublicViewAsync(tenant.Id, ct);
-                var pub = identity?.GetPublishedView();
-                var opStatus = StoreOperatingHoursHelper.Evaluate(pub?.OperatingHoursJson, pub?.IsTemporarilyPaused ?? false, pub?.PauseReason, clock.UtcNow);
-                var recentOrders = await orderRepo.ListRecentAllAsync(40, ct);
-                var customerLastOrder = recentOrders.FirstOrDefault(o => !string.IsNullOrWhiteSpace(o.CustomerPhone) && NormalizeDigits(o.CustomerPhone) == phoneDigits);
-                var historyLines = conv.Messages.OrderBy(m => m.SentAtUtc).SkipLast(1).TakeLast(6).Select(m => $"{(m.Direction == WhatsAppMessageDirection.Inbound ? "Cliente" : "Atendente")}: {m.ContentText}").ToList();
-
-                var aiResult = await PitakoBotTrainingHelper.GenerateAiEmployeeReplyAsync(
-                    text.Trim(), tenant, opStatus.IsOpenNow, opStatus.DetailText, allCategories, allProducts, allModifiers, deliveryPolicy, activeCoupons, customerLastOrder, training, settingRepo, protector, configuration, historyLines, clock.UtcNow, ct, publicMenuUrl);
-                outgoingReply = aiResult.ReplyText;
-                if (hasOrderClosingDetails)
-                    conv.RequestHumanHandoff("Pedido enviado pelo WhatsApp aguardando confirmação", clock.UtcNow);
-                conv.RecordOutbound(WhatsAppMessageDirection.OutboundAiGrounded, null, outgoingReply, true, null, true, clock.UtcNow);
-            }
-            await convRepo.SaveChangesAsync(ct);
-
-            var (bridgeCfg, bridgeKey, _) = await PitakoBotTrainingHelper.LoadBridgeConfigAsync(settingRepo, protector, configuration, tenant.Id, tenant.Slug, ct);
-            var bridgeSent = false;
-            string? bridgeSendDetail = null;
-            if (!string.IsNullOrWhiteSpace(outgoingReply) && !string.IsNullOrWhiteSpace(bridgeCfg.BridgeUrl) && !string.IsNullOrWhiteSpace(bridgeKey))
-                (bridgeSent, bridgeSendDetail) = await PitakoBotTrainingHelper.SendEvolutionTextAsync(bridgeCfg.BridgeUrl, bridgeKey, bridgeCfg.InstanceName, replyTarget, outgoingReply, ct);
-
-            return Results.Ok(new { processed = true, replied = !string.IsNullOrWhiteSpace(outgoingReply), bridgeSent, bridgeSendDetail });
         });
 
         wa.MapPost("/campaigns", async (
@@ -1219,13 +1292,8 @@ public static partial class PitakoStoreSuiteEndpoints
             IWhatsAppConversationRepository convRepo,
             IGlobalSettingRepository settingRepo,
             IStoreVisualIdentityRepository identityRepo,
-            ICategoryRepository categoryRepo,
-            IProductRepository productRepo,
-            IModifierGroupRepository modifierRepo,
-            IDeliveryPolicyRepository deliveryPolicyRepo,
-            IOrderRepository orderRepo,
-            ICouponRepository couponRepo,
-            IWhatsAppSecretProtector protector,
+            PitakoWhatsAppSalesAgentService salesAgent,
+            IInboxRealtimeNotifier inboxNotifier,
             IConfiguration configuration,
             ISecurityAuditRepository auditRepo,
             SecurityDbContext secDb,
@@ -1372,49 +1440,44 @@ public static partial class PitakoStoreSuiteEndpoints
             }
             else if (botState.AiEnabled && channel.IsActive && channel.AutoReplyMode != WhatsAppAutoReplyMode.HumanOnly)
             {
-                var allCategories = await categoryRepo.ListOrderedAsync(ct);
-                var allProducts = (await productRepo.ListAllOrderedAsync(ct))
-                    .Where(p => p.Status == CatalogItemStatus.Active)
-                    .ToList();
-                var allModifiers = await modifierRepo.ListAllAsync(ct);
-                var deliveryPolicy = await deliveryPolicyRepo.FindEffectivePolicyAsync(null, ct);
-                var activeCoupons = (await couponRepo.ListAllAsync(ct)).Where(c => c.IsActive).ToList();
-                var training = await PitakoBotTrainingHelper.LoadTrainingAsync(settingRepo, tenant.Id, ct, tenant, publicMenuUrl);
-                var recentOrders = await orderRepo.ListRecentAllAsync(40, ct);
-                var customerLastOrder = !string.IsNullOrWhiteSpace(cleanPhone)
-                    ? recentOrders.FirstOrDefault(o => !string.IsNullOrWhiteSpace(o.CustomerPhone) && NormalizeDigits(o.CustomerPhone) == cleanPhone)
-                    : null;
                 var historyLines = conv.Messages
                     .OrderBy(m => m.SentAtUtc)
                     .SkipLast(1)
-                    .TakeLast(6)
+                    .TakeLast(8)
                     .Select(m => $"{(m.Direction == WhatsAppMessageDirection.Inbound ? "Cliente" : "Atendente")}: {m.ContentText}")
                     .ToList();
 
-                var aiResult = await PitakoBotTrainingHelper.GenerateAiEmployeeReplyAsync(
-                    textTrimmed,
+                var agentResult = await salesAgent.ProcessTurnAsync(new SalesAgentTurnRequest(
                     tenant,
-                    opStatus.IsOpenNow,
-                    opStatus.DetailText,
-                    allCategories,
-                    allProducts,
-                    allModifiers,
-                    deliveryPolicy,
-                    activeCoupons,
-                    customerLastOrder,
-                    training,
-                    settingRepo,
-                    protector,
-                    configuration,
+                    cleanPhone,
+                    string.IsNullOrWhiteSpace(req.CustomerName) ? conv.CustomerName : req.CustomerName.Trim(),
+                    cleanPhone,
+                    textTrimmed,
                     historyLines,
-                    clock.UtcNow,
-                    ct,
-                    publicMenuUrl);
+                    publicMenuUrl,
+                    SendMediaViaBridge: false), ct);
 
-                conv.RecordOutbound(WhatsAppMessageDirection.OutboundAiGrounded, null, aiResult.ReplyText, true, null, true, clock.UtcNow);
+                conv.RecordOutbound(
+                    agentResult.UsedExternalLlm ? WhatsAppMessageDirection.OutboundAiGrounded : WhatsAppMessageDirection.OutboundTraditionalBot,
+                    null,
+                    agentResult.ReplyText,
+                    true,
+                    null,
+                    true,
+                    clock.UtcNow);
+                if (agentResult.RequestedHumanHandoff)
+                    conv.RequestHumanHandoff("Agente solicitou atendimento humano no chat", clock.UtcNow);
             }
 
             await convRepo.SaveChangesAsync(ct);
+
+            await inboxNotifier.NotifyAsync(new InboxRealtimeNotification(
+                tenant.Id,
+                conv.Id,
+                conv.CustomerPhone,
+                conv.Status,
+                conv.LastMessagePreview,
+                clock.UtcNow), ct);
 
             return Results.Ok(new
             {
@@ -2407,7 +2470,7 @@ public static partial class PitakoStoreSuiteEndpoints
         await repo.SaveChangesAsync(ct);
     }
 
-    private static string? BuildEvolutionWebhookUrl(HttpContext http, string? slug)
+    private static string? BuildEvolutionWebhookUrl(HttpContext http, string? slug, Guid? tenantId = null, IConfiguration? configuration = null)
     {
         if (string.IsNullOrWhiteSpace(slug))
             return null;
@@ -2419,7 +2482,13 @@ public static partial class PitakoStoreSuiteEndpoints
             ? "https"
             : http.Request.Scheme;
 
-        return $"{scheme}://{host}/api/v1/public/whatsapp/evolution-webhook/{slug.Trim().ToLowerInvariant()}";
+        var baseUrl = $"{scheme}://{host}/api/v1/public/whatsapp/evolution-webhook/{slug.Trim().ToLowerInvariant()}";
+        if (tenantId.HasValue && tenantId.Value != Guid.Empty)
+        {
+            var secret = PitakoWhatsAppMediaAndSecurityHelper.ComputeEvolutionWebhookSecret(configuration, tenantId.Value, slug);
+            return $"{baseUrl}?secret={Uri.EscapeDataString(secret)}";
+        }
+        return baseUrl;
     }
 
     private static string ExtractEvolutionMessageText(JsonElement dataEl)

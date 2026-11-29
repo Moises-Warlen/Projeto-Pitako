@@ -13,6 +13,7 @@ using Pitako.Modules.DeliveryLogistics.Domain;
 using Pitako.Modules.Inventory.Application.Abstractions;
 using Pitako.Modules.Inventory.Application.Services;
 using Pitako.Modules.Inventory.Domain;
+using Pitako.Modules.MasterPanel.Application.Abstractions;
 using Pitako.Modules.Orders.Application.Abstractions;
 using Pitako.Modules.Orders.Application.Services;
 using Pitako.Modules.Orders.Domain;
@@ -377,6 +378,7 @@ public static class PitakoUniversalMenuEndpoints
             ITenantRepository tenantRepo,
             ITenantContextSetter setter,
             IOrderRepository orderRepo,
+            IGlobalSettingRepository settingRepo,
             CancellationToken ct) =>
         {
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
@@ -392,6 +394,9 @@ public static class PitakoUniversalMenuEndpoints
             var storedDigits = new string((order.CustomerPhone ?? string.Empty).Where(char.IsDigit).ToArray());
             var inputDigits = new string((phone ?? string.Empty).Where(char.IsDigit).ToArray());
             var phoneVerified = string.IsNullOrWhiteSpace(storedDigits) || (!string.IsNullOrWhiteSpace(inputDigits) && storedDigits.EndsWith(inputDigits, StringComparison.Ordinal));
+            var pixKeyOverride = order.PaymentMethod != null && order.PaymentMethod.Contains("PIX", StringComparison.OrdinalIgnoreCase)
+                ? await PitakoPixPayloadGenerator.ResolveConfiguredPixKeyAsync(settingRepo, tenant.Id, ct)
+                : null;
 
             return Results.Ok(new
             {
@@ -405,7 +410,7 @@ public static class PitakoUniversalMenuEndpoints
                 order.PaymentMethod,
                 order.IsPaymentConfirmed,
                 pixBrCode = order.PaymentMethod != null && order.PaymentMethod.Contains("PIX", StringComparison.OrdinalIgnoreCase)
-                    ? PitakoPixPayloadGenerator.BuildBrCode(tenant, order.OrderNumber, order.TotalAmount.Amount)
+                    ? PitakoPixPayloadGenerator.BuildBrCode(tenant, order.OrderNumber, order.TotalAmount.Amount, pixKeyOverride)
                     : null,
                 order.AppliedCouponCode,
                 itemsSubtotal = order.ItemsSubtotal.Amount,

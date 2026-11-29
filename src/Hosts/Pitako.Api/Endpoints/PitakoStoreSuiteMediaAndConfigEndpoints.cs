@@ -654,7 +654,11 @@ public static partial class PitakoStoreSuiteEndpoints
         IWhatsAppChannelConfigRepository channelRepo,
         IWhatsAppConversationRepository convRepo,
         DateTimeOffset utcNow,
-        CancellationToken ct)
+        CancellationToken ct,
+        IGlobalSettingRepository? settingRepo = null,
+        IWhatsAppSecretProtector? protector = null,
+        IConfiguration? configuration = null,
+        IInboxRealtimeNotifier? inboxNotifier = null)
     {
         var phoneDigits = NormalizeDigits(order.CustomerPhone);
         if (string.IsNullOrWhiteSpace(phoneDigits))
@@ -696,8 +700,43 @@ public static partial class PitakoStoreSuiteEndpoints
             await convRepo.AddAsync(conv, ct);
         }
 
-        conv.RecordOutbound(WhatsAppMessageDirection.OutboundTraditionalBot, null, customMessage, true, null, true, utcNow);
+        var deliveredToBridge = false;
+        string? bridgeErr = null;
+        if (settingRepo is not null && protector is not null)
+        {
+            var t = await tenantRepo.FindByIdAsync(tenantId, ct);
+            var (bridgeCfg, bridgeKey, _) = await PitakoBotTrainingHelper.LoadBridgeConfigAsync(
+                settingRepo, protector, configuration, tenantId, t?.Slug, ct);
+            if (!string.IsNullOrWhiteSpace(bridgeCfg.BridgeUrl) && !string.IsNullOrWhiteSpace(bridgeKey))
+            {
+                var (sent, detail) = await PitakoBotTrainingHelper.SendEvolutionTextAsync(
+                    bridgeCfg.BridgeUrl, bridgeKey, bridgeCfg.InstanceName, phoneDigits, customMessage, ct);
+                deliveredToBridge = sent;
+                if (!sent) bridgeErr = detail;
+            }
+            else
+            {
+                deliveredToBridge = true;
+            }
+        }
+        else
+        {
+            deliveredToBridge = true;
+        }
+
+        conv.RecordOutbound(WhatsAppMessageDirection.OutboundTraditionalBot, null, customMessage, deliveredToBridge, bridgeErr, true, utcNow);
         await convRepo.SaveChangesAsync(ct);
+
+        if (inboxNotifier is not null)
+        {
+            await inboxNotifier.NotifyAsync(new InboxRealtimeNotification(
+                tenantId,
+                conv.Id,
+                conv.CustomerPhone,
+                conv.Status,
+                conv.LastMessagePreview,
+                utcNow), ct);
+        }
     }
 
     internal static async Task<Result<(string MediaId, string ContentType)>> StoreUploadedImageAsync(

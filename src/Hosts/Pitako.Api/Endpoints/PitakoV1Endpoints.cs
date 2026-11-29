@@ -2742,6 +2742,10 @@ public static class PitakoV1Endpoints
             ITenantRepository tenantRepo,
             IWhatsAppChannelConfigRepository channelRepo,
             IWhatsAppConversationRepository convRepo,
+            IGlobalSettingRepository settingRepo,
+            IWhatsAppSecretProtector protector,
+            IConfiguration configuration,
+            IInboxRealtimeNotifier inboxNotifier,
             IClock clock,
             HttpContext http,
             CancellationToken ct) =>
@@ -2766,12 +2770,16 @@ public static class PitakoV1Endpoints
                 await PitakoStoreSuiteEndpoints.TryNotifyCustomerOrderUpdateAsync(
                     user!.TenantId!.Value,
                     res.Value,
-                    $"Atualização do seu pedido #{res.Value.OrderNumber}: {statusLabel}!",
+                    $"Atualização do seu pedido #{res.Value.OrderNumber.TrimStart('#')}: {statusLabel}!",
                     tenantRepo,
                     channelRepo,
                     convRepo,
                     clock.UtcNow,
-                    ct);
+                    ct,
+                    settingRepo,
+                    protector,
+                    configuration,
+                    inboxNotifier);
             }
             return ToHttp(res);
         });

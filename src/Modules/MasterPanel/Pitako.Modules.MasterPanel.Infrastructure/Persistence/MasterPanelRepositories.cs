@@ -104,6 +104,17 @@ public sealed class EfGlobalSettingRepository(MasterPanelDbContext db) : IGlobal
     public Task<GlobalPlatformSetting?> FindByKeyAsync(string key, CancellationToken cancellationToken = default) =>
         db.GlobalSettings.FirstOrDefaultAsync(s => s.Key == key.Trim().ToLowerInvariant(), cancellationToken);
 
+    public async Task<IReadOnlyList<GlobalPlatformSetting>> ListByPrefixAsync(string keyPrefix, CancellationToken cancellationToken = default)
+    {
+        var norm = (keyPrefix ?? string.Empty).Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(norm))
+            return [];
+        return await db.GlobalSettings
+            .Where(s => s.Key.StartsWith(norm))
+            .OrderBy(s => s.Key)
+            .ToListAsync(cancellationToken);
+    }
+
     public async Task<IReadOnlyList<GlobalPlatformSetting>> ListAllAsync(CancellationToken cancellationToken = default) =>
         await db.GlobalSettings.OrderBy(s => s.Key).ToListAsync(cancellationToken);
 

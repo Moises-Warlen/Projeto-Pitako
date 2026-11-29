@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
+using Pitako.Api.Services;
 using Pitako.Modules.Catalog.Domain;
 using Pitako.Modules.Coupons.Domain;
 using Pitako.Modules.DeliveryLogistics.Domain;
@@ -99,8 +100,8 @@ internal sealed record CatalogSyncSummaryDto(
 internal static class PitakoBotTrainingHelper
 {
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
-    private static readonly HttpClient SharedHttp = new() { Timeout = TimeSpan.FromSeconds(28) };
-    private static readonly HttpClient BridgeHttp = new() { Timeout = TimeSpan.FromSeconds(75) };
+    private static HttpClient SharedHttp => PitakoWhatsAppMediaAndSecurityHelper.GetSharedHttp();
+    private static HttpClient BridgeHttp => PitakoWhatsAppMediaAndSecurityHelper.GetBridgeHttp();
     private const int MaxSettingValueLen = 1900;
     public const string GlobalAiSecretSettingKey = "platform.ai_api_key_protected";
     public const string GlobalAiMaskedSettingKey = "platform.ai_api_key_masked";
@@ -381,9 +382,9 @@ internal static class PitakoBotTrainingHelper
         }
 
         var faqs = new List<BotTrainingFaqEntry>();
-        var allSettings = await repo.ListAllAsync(ct);
         var faqPrefix = $"wa_faq_chunk:{tenantId:N}:";
-        foreach (var item in allSettings.Where(s => s.Key.StartsWith(faqPrefix, StringComparison.OrdinalIgnoreCase)).OrderBy(s => s.Key))
+        var faqSettings = await repo.ListByPrefixAsync(faqPrefix, ct);
+        foreach (var item in faqSettings.OrderBy(s => s.Key))
         {
             try
             {
@@ -932,10 +933,8 @@ internal static class PitakoBotTrainingHelper
         CancellationToken ct)
     {
         var items = new List<BotFeedbackRecord>();
-        var allSettings = await repo.ListAllAsync(ct);
         var prefix = $"wa_fb_chunk:{tenantId:N}:";
-        var chunkSettings = allSettings
-            .Where(s => s.Key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+        var chunkSettings = (await repo.ListByPrefixAsync(prefix, ct))
             .OrderBy(s => s.Key)
             .ToList();
 

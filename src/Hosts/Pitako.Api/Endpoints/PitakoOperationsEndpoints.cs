@@ -655,6 +655,10 @@ public static class PitakoOperationsEndpoints
             ITenantRepository tenantRepo,
             IWhatsAppChannelConfigRepository channelRepo,
             IWhatsAppConversationRepository convRepo,
+            IGlobalSettingRepository settingRepo,
+            IWhatsAppSecretProtector protector,
+            IConfiguration configuration,
+            IInboxRealtimeNotifier inboxNotifier,
             IClock clock,
             HttpContext http,
             CancellationToken ct) =>
@@ -667,12 +671,16 @@ public static class PitakoOperationsEndpoints
             await PitakoStoreSuiteEndpoints.TryNotifyCustomerOrderUpdateAsync(
                 user!.TenantId!.Value,
                 res.Value,
-                $"Pagamento confirmado para seu pedido #{res.Value.OrderNumber}! Já estamos cuidando dele para você.",
+                $"Pagamento confirmado para seu pedido #{res.Value.OrderNumber.TrimStart('#')}! Já estamos cuidando dele para você.",
                 tenantRepo,
                 channelRepo,
                 convRepo,
                 clock.UtcNow,
-                ct);
+                ct,
+                settingRepo,
+                protector,
+                configuration,
+                inboxNotifier);
 
             return Results.Ok(new { res.Value.Id, res.Value.OrderNumber, res.Value.IsPaymentConfirmed });
         });
@@ -683,6 +691,7 @@ public static class PitakoOperationsEndpoints
             ITenantRepository tenantRepo,
             ITenantContextSetter setter,
             IOrderRepository orderRepo,
+            IGlobalSettingRepository settingRepo,
             CancellationToken ct) =>
         {
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
@@ -694,14 +703,15 @@ public static class PitakoOperationsEndpoints
             if (order is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Order.NotFound", "Pedido não encontrado."));
 
-            var pixCode = PitakoPixPayloadGenerator.BuildBrCode(tenant, order.OrderNumber, order.TotalAmount.Amount);
+            var pixKeyOverride = await PitakoPixPayloadGenerator.ResolveConfiguredPixKeyAsync(settingRepo, tenant.Id, ct);
+            var pixCode = PitakoPixPayloadGenerator.BuildBrCode(tenant, order.OrderNumber, order.TotalAmount.Amount, pixKeyOverride);
             return Results.Ok(new
             {
                 order.OrderNumber,
                 amount = order.TotalAmount.Amount,
                 isPaymentConfirmed = order.IsPaymentConfirmed,
                 pixBrCode = pixCode,
-                pixKeyDisplay = tenant.Cnpj.Formatted
+                pixKeyDisplay = !string.IsNullOrWhiteSpace(pixKeyOverride) ? pixKeyOverride : tenant.Cnpj.Formatted
             });
         });
 
@@ -1929,6 +1939,27 @@ public static class PitakoOperationsEndpoints
 
 internal static class PitakoPixPayloadGenerator
 {
+    public static async Task<string?> ResolveConfiguredPixKeyAsync(
+        IGlobalSettingRepository settingRepo,
+        Guid tenantId,
+        CancellationToken ct = default)
+    {
+        var setting = await settingRepo.FindByKeyAsync($"store_ops:{tenantId:N}", ct);
+        if (setting is null || string.IsNullOrWhiteSpace(setting.Value))
+            return null;
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(setting.Value);
+            if (doc.RootElement.TryGetProperty("pixKey", out var el) && el.ValueKind == System.Text.Json.JsonValueKind.String)
+            {
+                var val = el.GetString()?.Trim();
+                return string.IsNullOrWhiteSpace(val) ? null : val;
+            }
+        }
+        catch { }
+        return null;
+    }
+
     public static string BuildBrCode(Tenant tenant, string orderNumber, decimal amount, string? overridePixKey = null)
     {
         var rawKey = !string.IsNullOrWhiteSpace(overridePixKey)
@@ -1937,6 +1968,8 @@ internal static class PitakoPixPayloadGenerator
         var gui = Tlv("00", "br.gov.bcb.pix") + Tlv("01", rawKey);
         var merchantAccountInfo = Tlv("26", gui);
         var merchantName = TruncateAscii(tenant.TradeName, 25);
+        if (string.IsNullOrWhiteSpace(merchantName)) merchantName = "LOJA PITAKO";
+        var merchantCity = ResolveCityAscii(tenant.Address);
         var txId = TruncateAscii(new string(orderNumber.Where(char.IsLetterOrDigit).ToArray()), 25);
         if (string.IsNullOrEmpty(txId)) txId = "PEDIDO01";
 
@@ -1948,11 +1981,29 @@ internal static class PitakoPixPayloadGenerator
             Tlv("54", amount.ToString("0.00", CultureInfo.InvariantCulture)) +
             Tlv("58", "BR") +
             Tlv("59", merchantName) +
-            Tlv("60", "FRANCA") +
+            Tlv("60", merchantCity) +
             Tlv("62", Tlv("05", txId)) +
             "6304";
 
         return payloadWithoutCrc + ComputeCrc16Ccitt(payloadWithoutCrc);
+    }
+
+    private static string ResolveCityAscii(string? address)
+    {
+        if (string.IsNullOrWhiteSpace(address))
+            return "BRASIL";
+        var parts = address.Split(new[] { ',', '-', '/' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        for (var i = parts.Length - 1; i >= 0; i--)
+        {
+            var token = parts[i].Trim();
+            if (token.Length >= 3 && token.Length <= 25 && !token.All(char.IsDigit) && !string.Equals(token, "BR", StringComparison.OrdinalIgnoreCase))
+            {
+                var ascii = TruncateAscii(token.ToUpperInvariant(), 15);
+                if (ascii.Length >= 3)
+                    return ascii;
+            }
+        }
+        return "BRASIL";
     }
 
     private static string Tlv(string id, string value) => $"{id}{value.Length:D2}{value}";
