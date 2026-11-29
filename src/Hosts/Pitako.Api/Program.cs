@@ -1,5 +1,6 @@
 using System.Data.Common;
 using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using Pitako.Api.Bootstrap;
 using Pitako.Api.Composition;
@@ -68,6 +69,14 @@ public static class PitakoApiHostBuilder
         overrideServices?.Invoke(builder.Services);
 
         var app = builder.Build();
+
+        var forwardedOpts = new ForwardedHeadersOptions
+        {
+            ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
+        };
+        forwardedOpts.KnownNetworks.Clear();
+        forwardedOpts.KnownProxies.Clear();
+        app.UseForwardedHeaders(forwardedOpts);
 
         app.UseMiddleware<PitakoSecurityHeadersMiddleware>();
         app.UseMiddleware<PitakoExceptionHandlingMiddleware>();

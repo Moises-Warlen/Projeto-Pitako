@@ -725,6 +725,50 @@ internal static class PitakoBotTrainingHelper
         return (qrCode, base64, pairingCode, connected);
     }
 
+    public static async Task EnsureEvolutionWebhookAsync(
+        string bridgeUrl,
+        string apiKey,
+        string instanceName,
+        string? webhookUrl,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(bridgeUrl) || string.IsNullOrWhiteSpace(apiKey) || string.IsNullOrWhiteSpace(instanceName) || string.IsNullOrWhiteSpace(webhookUrl))
+            return;
+
+        try
+        {
+            var baseUrl = bridgeUrl.TrimEnd('/');
+            var encodedInst = Uri.EscapeDataString(instanceName.Trim());
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/webhook/set/{encodedInst}");
+            req.Headers.TryAddWithoutValidation("apikey", apiKey.Trim());
+            var body = new
+            {
+                webhook = new
+                {
+                    enabled = true,
+                    url = webhookUrl.Trim(),
+                    webhookByEvents = false,
+                    webhookBase64 = false,
+                    events = new[] { "MESSAGES_UPSERT", "CONNECTION_UPDATE" }
+                }
+            };
+            req.Content = new StringContent(JsonSerializer.Serialize(body, JsonOpts), Encoding.UTF8, "application/json");
+            using var resp = await BridgeHttp.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode)
+            {
+                // Fallback flat payload shape for older Evolution builds
+                using var reqFlat = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/webhook/set/{encodedInst}");
+                reqFlat.Headers.TryAddWithoutValidation("apikey", apiKey.Trim());
+                reqFlat.Content = new StringContent(JsonSerializer.Serialize(body.webhook, JsonOpts), Encoding.UTF8, "application/json");
+                using var _ = await BridgeHttp.SendAsync(reqFlat, ct);
+            }
+        }
+        catch
+        {
+            // non-fatal best-effort webhook sync
+        }
+    }
+
     public static async Task<EvolutionConnectOutcome> CallEvolutionConnectAsync(
         string bridgeUrl,
         string apiKey,
@@ -748,6 +792,7 @@ internal static class PitakoBotTrainingHelper
                     var parsed = ParseEvolutionQrPayload(initialBody);
                     if (parsed.Connected || !string.IsNullOrWhiteSpace(parsed.QrCode) || !string.IsNullOrWhiteSpace(parsed.Base64))
                     {
+                        await EnsureEvolutionWebhookAsync(baseUrl, apiKey, instanceName, webhookUrl, ct);
                         return new EvolutionConnectOutcome(true, parsed.QrCode, parsed.Base64, parsed.PairingCode, parsed.Connected, null);
                     }
                 }
@@ -844,19 +889,29 @@ internal static class PitakoBotTrainingHelper
         string bridgeUrl,
         string apiKey,
         string instanceName,
-        string phoneDigits,
+        string phoneOrJid,
         string text,
         CancellationToken ct)
     {
         try
         {
-            var number = new string((phoneDigits ?? string.Empty).Where(char.IsDigit).ToArray());
-            if (!number.StartsWith("55", StringComparison.Ordinal) && number.Length <= 11)
-                number = "55" + number;
+            var rawTarget = (phoneOrJid ?? string.Empty).Trim();
+            string targetNumber;
+            if (rawTarget.Contains('@', StringComparison.Ordinal))
+            {
+                targetNumber = rawTarget;
+            }
+            else
+            {
+                var digits = new string(rawTarget.Where(char.IsDigit).ToArray());
+                if (!digits.StartsWith("55", StringComparison.Ordinal) && digits.Length <= 11)
+                    digits = "55" + digits;
+                targetNumber = digits;
+            }
 
             using var req = new HttpRequestMessage(HttpMethod.Post, $"{bridgeUrl.TrimEnd('/')}/message/sendText/{Uri.EscapeDataString(instanceName)}");
             req.Headers.TryAddWithoutValidation("apikey", apiKey);
-            var payload = new { number, text };
+            var payload = new { number = targetNumber, text };
             req.Content = new StringContent(JsonSerializer.Serialize(payload, JsonOpts), Encoding.UTF8, "application/json");
             using var resp = await BridgeHttp.SendAsync(req, ct);
             if (resp.IsSuccessStatusCode)

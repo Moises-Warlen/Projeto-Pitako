@@ -176,9 +176,7 @@ public static partial class PitakoStoreSuiteEndpoints
             var (bridgeCfg, bridgeKey, fromEnv) = await PitakoBotTrainingHelper.LoadBridgeConfigAsync(
                 settingRepo, protector, configuration, tenantId, tenant?.Slug, ct);
             var baseHost = $"{http.Request.Scheme}://{http.Request.Host}";
-            var webhookUrl = string.IsNullOrWhiteSpace(tenant?.Slug)
-                ? null
-                : $"{baseHost}/api/v1/public/whatsapp/evolution-webhook/{tenant.Slug}";
+            var webhookUrl = BuildEvolutionWebhookUrl(http, tenant?.Slug);
             var feedbacks = await PitakoBotTrainingHelper.LoadFeedbacksAsync(
                 settingRepo,
                 tenantId,
@@ -275,8 +273,10 @@ public static partial class PitakoStoreSuiteEndpoints
         wa.MapPut("/bridge-settings", async (
             SaveWaBridgeReq req,
             ApiSecurityGuard guard,
+            ITenantRepository tenantRepo,
             IGlobalSettingRepository settingRepo,
             IWhatsAppSecretProtector protector,
+            IConfiguration configuration,
             IClock clock,
             HttpContext http,
             CancellationToken ct) =>
@@ -284,15 +284,26 @@ public static partial class PitakoStoreSuiteEndpoints
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, ct);
             if (err is not null) return err;
 
+            var tenantId = user!.TenantId!.Value;
             await PitakoBotTrainingHelper.SaveBridgeConfigAsync(
                 settingRepo,
                 protector,
-                user!.TenantId!.Value,
+                tenantId,
                 req.BridgeUrl,
                 req.InstanceName,
                 req.ApiKey,
                 clock.UtcNow,
                 ct);
+
+            var tenant = await tenantRepo.FindByIdAsync(tenantId, ct);
+            var (bridgeCfg, bridgeKey, _) = await PitakoBotTrainingHelper.LoadBridgeConfigAsync(
+                settingRepo, protector, configuration, tenantId, tenant?.Slug, ct);
+            if (!string.IsNullOrWhiteSpace(bridgeCfg.BridgeUrl) && !string.IsNullOrWhiteSpace(bridgeKey))
+            {
+                var webhookUrl = BuildEvolutionWebhookUrl(http, tenant?.Slug);
+                await PitakoBotTrainingHelper.EnsureEvolutionWebhookAsync(
+                    bridgeCfg.BridgeUrl, bridgeKey, bridgeCfg.InstanceName, webhookUrl, ct);
+            }
 
             return Results.Ok(new { saved = true });
         });
@@ -323,9 +334,7 @@ public static partial class PitakoStoreSuiteEndpoints
 
             if (hasBridge)
             {
-                var webhookUrl = !string.IsNullOrWhiteSpace(tenant?.Slug)
-                    ? $"{http.Request.Scheme}://{http.Request.Host}/api/v1/public/whatsapp/evolution-webhook/{tenant.Slug}"
-                    : null;
+                var webhookUrl = BuildEvolutionWebhookUrl(http, tenant?.Slug);
                 var outcome = await PitakoBotTrainingHelper.CallEvolutionConnectAsync(
                     bridgeCfg.BridgeUrl, bridgeKey!, bridgeCfg.InstanceName, webhookUrl, ct);
                 if (!outcome.Success)
@@ -423,6 +432,9 @@ public static partial class PitakoStoreSuiteEndpoints
                         "WhatsApp.NotPairedYet",
                         $"Aparelho ainda não pareado na Bridge (status: '{stateLabel}'). Leia o QR Code em Dispositivos Conectados no celular e clique novamente."));
                 }
+                var webhookUrl = BuildEvolutionWebhookUrl(http, tenant?.Slug);
+                await PitakoBotTrainingHelper.EnsureEvolutionWebhookAsync(
+                    bridgeCfg.BridgeUrl, bridgeKey, bridgeCfg.InstanceName, webhookUrl, ct);
             }
             var channels = await channelRepo.ListAllAsync(ct);
             var existing = channels.FirstOrDefault();
@@ -956,7 +968,20 @@ public static partial class PitakoStoreSuiteEndpoints
 
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
 
-            if (!payload.TryGetProperty("data", out var dataEl) || dataEl.ValueKind != JsonValueKind.Object)
+            if (payload.TryGetProperty("event", out var evEl) && evEl.ValueKind == JsonValueKind.String)
+            {
+                var evName = evEl.GetString() ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(evName) && !evName.Contains("message", StringComparison.OrdinalIgnoreCase))
+                    return Results.Ok(new { ignored = true, reason = $"event:{evName}" });
+            }
+
+            if (!payload.TryGetProperty("data", out var dataRaw))
+                return Results.Ok(new { ignored = true });
+
+            var dataEl = dataRaw.ValueKind == JsonValueKind.Array && dataRaw.GetArrayLength() > 0
+                ? dataRaw[0]
+                : dataRaw;
+            if (dataEl.ValueKind != JsonValueKind.Object)
                 return Results.Ok(new { ignored = true });
 
             if (dataEl.TryGetProperty("key", out var keyEl) &&
@@ -966,19 +991,29 @@ public static partial class PitakoStoreSuiteEndpoints
                 return Results.Ok(new { ignored = true, reason = "fromMe" });
             }
 
-            var remoteJid = dataEl.TryGetProperty("key", out var k2) && k2.TryGetProperty("remoteJid", out var jidEl)
+            var rawRemoteJid = dataEl.TryGetProperty("key", out var k2) && k2.TryGetProperty("remoteJid", out var jidEl)
                 ? jidEl.GetString()
                 : null;
-            if (string.IsNullOrWhiteSpace(remoteJid) || remoteJid.EndsWith("@g.us", StringComparison.OrdinalIgnoreCase))
+            if (string.IsNullOrWhiteSpace(rawRemoteJid) || rawRemoteJid.EndsWith("@g.us", StringComparison.OrdinalIgnoreCase) || string.Equals(rawRemoteJid, "status@broadcast", StringComparison.OrdinalIgnoreCase))
                 return Results.Ok(new { ignored = true, reason = "group_or_empty" });
 
-            var phoneDigits = NormalizeDigits(remoteJid.Split('@')[0]);
-            var text = string.Empty;
-            if (dataEl.TryGetProperty("message", out var msgEl) && msgEl.ValueKind == JsonValueKind.Object)
-            {
-                if (msgEl.TryGetProperty("conversation", out var cEl)) text = cEl.GetString() ?? string.Empty;
-                else if (msgEl.TryGetProperty("extendedTextMessage", out var extEl) && extEl.TryGetProperty("text", out var tEl)) text = tEl.GetString() ?? string.Empty;
-            }
+            var remoteJidAlt = dataEl.TryGetProperty("key", out var k3) && k3.TryGetProperty("remoteJidAlt", out var altEl)
+                ? altEl.GetString()
+                : null;
+            var senderPn = dataEl.TryGetProperty("key", out var k4) && k4.TryGetProperty("senderPn", out var pnKeyEl)
+                ? pnKeyEl.GetString()
+                : null;
+
+            var preferredJid = rawRemoteJid.EndsWith("@lid", StringComparison.OrdinalIgnoreCase)
+                ? (!string.IsNullOrWhiteSpace(remoteJidAlt) && !remoteJidAlt.EndsWith("@lid", StringComparison.OrdinalIgnoreCase)
+                    ? remoteJidAlt
+                    : (!string.IsNullOrWhiteSpace(senderPn) ? senderPn : rawRemoteJid))
+                : rawRemoteJid;
+
+            var phoneDigits = NormalizeDigits(preferredJid.Split('@')[0]);
+            var replyTarget = preferredJid.EndsWith("@lid", StringComparison.OrdinalIgnoreCase) ? preferredJid : phoneDigits;
+
+            var text = ExtractEvolutionMessageText(dataEl);
             if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(phoneDigits))
                 return Results.Ok(new { ignored = true, reason = "no_text" });
 
@@ -1001,6 +1036,9 @@ public static partial class PitakoStoreSuiteEndpoints
                 await channelRepo.AddAsync(channel, ct);
                 await channelRepo.SaveChangesAsync(ct);
             }
+            channel.RecordWebhookActivity(clock.UtcNow);
+            if (!channel.IsActive)
+                channel.Activate();
 
             var pushName = dataEl.TryGetProperty("pushName", out var pnEl) ? pnEl.GetString() : null;
             var conv = await convRepo.FindByCustomerPhoneAsync(channel.Id, phoneDigits, ct);
@@ -1063,10 +1101,12 @@ public static partial class PitakoStoreSuiteEndpoints
             await convRepo.SaveChangesAsync(ct);
 
             var (bridgeCfg, bridgeKey, _) = await PitakoBotTrainingHelper.LoadBridgeConfigAsync(settingRepo, protector, configuration, tenant.Id, tenant.Slug, ct);
+            var bridgeSent = false;
+            string? bridgeSendDetail = null;
             if (!string.IsNullOrWhiteSpace(outgoingReply) && !string.IsNullOrWhiteSpace(bridgeCfg.BridgeUrl) && !string.IsNullOrWhiteSpace(bridgeKey))
-                await PitakoBotTrainingHelper.SendEvolutionTextAsync(bridgeCfg.BridgeUrl, bridgeKey, bridgeCfg.InstanceName, phoneDigits, outgoingReply, ct);
+                (bridgeSent, bridgeSendDetail) = await PitakoBotTrainingHelper.SendEvolutionTextAsync(bridgeCfg.BridgeUrl, bridgeKey, bridgeCfg.InstanceName, replyTarget, outgoingReply, ct);
 
-            return Results.Ok(new { processed = true, replied = !string.IsNullOrWhiteSpace(outgoingReply) });
+            return Results.Ok(new { processed = true, replied = !string.IsNullOrWhiteSpace(outgoingReply), bridgeSent, bridgeSendDetail });
         });
 
         wa.MapPost("/campaigns", async (
@@ -2322,6 +2362,45 @@ public static partial class PitakoStoreSuiteEndpoints
         }
 
         await repo.SaveChangesAsync(ct);
+    }
+
+    private static string? BuildEvolutionWebhookUrl(HttpContext http, string? slug)
+    {
+        if (string.IsNullOrWhiteSpace(slug))
+            return null;
+
+        var host = http.Request.Host.Value ?? string.Empty;
+        var forwardedProto = http.Request.Headers["X-Forwarded-Proto"].FirstOrDefault();
+        var isLocal = host.StartsWith("localhost", StringComparison.OrdinalIgnoreCase) || host.StartsWith("127.0.0.1", StringComparison.OrdinalIgnoreCase);
+        var scheme = string.Equals(forwardedProto, "https", StringComparison.OrdinalIgnoreCase) || !isLocal
+            ? "https"
+            : http.Request.Scheme;
+
+        return $"{scheme}://{host}/api/v1/public/whatsapp/evolution-webhook/{slug.Trim().ToLowerInvariant()}";
+    }
+
+    private static string ExtractEvolutionMessageText(JsonElement dataEl)
+    {
+        if (!dataEl.TryGetProperty("message", out var msgEl) || msgEl.ValueKind != JsonValueKind.Object)
+            return string.Empty;
+
+        if (msgEl.TryGetProperty("ephemeralMessage", out var epEl) && epEl.TryGetProperty("message", out var epInner) && epInner.ValueKind == JsonValueKind.Object)
+            msgEl = epInner;
+        else if (msgEl.TryGetProperty("viewOnceMessage", out var voEl) && voEl.TryGetProperty("message", out var voInner) && voInner.ValueKind == JsonValueKind.Object)
+            msgEl = voInner;
+
+        if (msgEl.TryGetProperty("conversation", out var cEl))
+            return cEl.GetString() ?? string.Empty;
+        if (msgEl.TryGetProperty("extendedTextMessage", out var extEl) && extEl.TryGetProperty("text", out var tEl))
+            return tEl.GetString() ?? string.Empty;
+        if (msgEl.TryGetProperty("imageMessage", out var imgEl) && imgEl.TryGetProperty("caption", out var capEl))
+            return capEl.GetString() ?? string.Empty;
+        if (msgEl.TryGetProperty("buttonsResponseMessage", out var btnEl) && btnEl.TryGetProperty("selectedDisplayText", out var btnText))
+            return btnText.GetString() ?? string.Empty;
+        if (msgEl.TryGetProperty("listResponseMessage", out var listEl) && listEl.TryGetProperty("title", out var listTitle))
+            return listTitle.GetString() ?? string.Empty;
+
+        return string.Empty;
     }
 
     private static string NormalizeDigits(string? raw) =>
