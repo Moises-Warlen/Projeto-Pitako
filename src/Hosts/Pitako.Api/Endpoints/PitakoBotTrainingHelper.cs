@@ -189,6 +189,25 @@ internal static class PitakoBotTrainingHelper
         await repo.SaveChangesAsync(ct);
     }
 
+    public static async Task ClearEncryptedAiKeyAsync(
+        IGlobalSettingRepository repo,
+        Guid tenantId,
+        DateTimeOffset utcNow,
+        CancellationToken ct)
+    {
+        await UpsertSettingAsync(repo, $"wa_ai_secret_meta:{tenantId:N}", "0", $"Chave IA loja {tenantId:N} (usa IA Global)", utcNow, ct);
+        await repo.SaveChangesAsync(ct);
+    }
+
+    public static async Task<bool> HasCustomStoreAiKeyAsync(
+        IGlobalSettingRepository repo,
+        Guid tenantId,
+        CancellationToken ct)
+    {
+        var meta = await repo.FindByKeyAsync($"wa_ai_secret_meta:{tenantId:N}", ct);
+        return meta is not null && int.TryParse(meta.Value, out var count) && count > 0;
+    }
+
     public static async Task<string?> ResolveEffectiveAiKeyAsync(
         IGlobalSettingRepository repo,
         IWhatsAppSecretProtector protector,

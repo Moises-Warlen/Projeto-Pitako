@@ -93,6 +93,8 @@ public partial class Program
 
         if (app.Configuration.GetValue<bool>("SeedDemoData"))
             await PitakoDevDemoSeeder.SeedIfNeededAsync(app.Services);
+        else
+            await PitakoDevDemoSeeder.EnsureDefaultPlansForAnyMasterAsync(app.Services);
 
         await app.RunAsync();
     }

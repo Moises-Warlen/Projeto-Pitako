@@ -56,7 +56,7 @@ public static class PitakoDevDemoSeeder
             return;
 
         var userAuth = sp.GetRequiredService<UserAuthorizationService>();
-        await userAuth.CreateSaasUserAsync(
+        var created = await userAuth.CreateSaasUserAsync(
             null,
             "Administrador Master PITAKO",
             email.Trim(),
@@ -64,6 +64,27 @@ public static class PitakoDevDemoSeeder
             SaasRole.MasterAdministrator,
             "127.0.0.1",
             ct);
+        if (created.IsSuccess)
+        {
+            await EnsureFoodDeliveryPlansAsync(sp, created.Value, ct);
+        }
+    }
+
+    public static async Task EnsureDefaultPlansForAnyMasterAsync(
+        IServiceProvider services,
+        CancellationToken ct = default)
+    {
+        using var scope = services.CreateScope();
+        var sp = scope.ServiceProvider;
+        sp.GetRequiredService<ITenantContextSetter>().SetMasterScope();
+        var userRepo = sp.GetRequiredService<IUserRepository>();
+        var saasUsers = await userRepo.ListSaasUsersAsync(ct);
+        var master = saasUsers.FirstOrDefault(u => u.IsActive && u.SaasRole == SaasRole.MasterAdministrator)
+                     ?? saasUsers.FirstOrDefault(u => u.IsActive);
+        if (master is null)
+            return;
+
+        await EnsureFoodDeliveryPlansAsync(sp, master, ct);
     }
 
     public static async Task SeedIfNeededAsync(IServiceProvider services, CancellationToken ct = default)
@@ -540,14 +561,76 @@ public static class PitakoDevDemoSeeder
         }
     }
 
-    private static async Task EnsureFoodDeliveryPlansAsync(IServiceProvider sp, User master, CancellationToken ct)
+    public static async Task EnsureFoodDeliveryPlansAsync(IServiceProvider sp, User master, CancellationToken ct)
     {
         var planRepo = sp.GetRequiredService<ICommercialPlanRepository>();
         var planService = sp.GetRequiredService<MasterPlanAndSubscriptionService>();
         var existing = await planRepo.ListAllAsync(false, ct);
 
+        static PlanQuotaConfiguration NewUnlimitedAllQuotas() => new(
+            QuotaLimit.Unlimited(),
+            QuotaLimit.Unlimited(),
+            QuotaLimit.Unlimited(),
+            QuotaLimit.Unlimited(),
+            QuotaLimit.Unlimited(),
+            QuotaLimit.Unlimited(),
+            QuotaLimit.Unlimited());
+
+        static PlanQuotaConfiguration NewProQuotas() => new(
+            QuotaLimit.Limited(1).Value,
+            QuotaLimit.Limited(3).Value,
+            QuotaLimit.Limited(4).Value,
+            QuotaLimit.Limited(15).Value,
+            QuotaLimit.Limited(10).Value,
+            QuotaLimit.Limited(10).Value,
+            QuotaLimit.Limited(5000).Value);
+
+        static PlanQuotaConfiguration NewCentralQuotas() => new(
+            QuotaLimit.Limited(10).Value,
+            QuotaLimit.Limited(20).Value,
+            QuotaLimit.Limited(10).Value,
+            QuotaLimit.Limited(50).Value,
+            QuotaLimit.Limited(30).Value,
+            QuotaLimit.Limited(30).Value,
+            QuotaLimit.Limited(25000).Value);
+
+        if (!existing.Any(p => p.Code.Equals("ilimitado", StringComparison.OrdinalIgnoreCase)))
+        {
+            await planService.CreatePlanAsync(
+                master,
+                new CreatePlanCommand(
+                    "ilimitado",
+                    "Plano Ilimitado",
+                    "SaaS Completo White-Label sem limites: todos os módulos + Hub Logístico + WhatsApp Bot IA.",
+                    499.90m,
+                    "BRL",
+                    BillingCycle.Monthly,
+                    14,
+                    NewUnlimitedAllQuotas(),
+                    SystemModules.EstablishmentModules,
+                    ["white_label", "api_access", "offline_sync", "all_modules_unlocked"]),
+                ct);
+        }
+
         var pro = existing.FirstOrDefault(p => p.Code.Equals("pro", StringComparison.OrdinalIgnoreCase));
-        if (pro is not null && pro.Price.Amount == 249.90m)
+        if (pro is null)
+        {
+            await planService.CreatePlanAsync(
+                master,
+                new CreatePlanCommand(
+                    "pro",
+                    "Profissional",
+                    "Sistema completo + delivery com frota própria: pré-pago, despacho automático, Hub Logístico, escalas e Mapa de Calor.",
+                    152.30m,
+                    "BRL",
+                    BillingCycle.Monthly,
+                    14,
+                    NewProQuotas(),
+                    SystemModules.EstablishmentModules,
+                    ["delivery_fleet", "auto_dispatch", "heatmap"]),
+                ct);
+        }
+        else if (pro.Price.Amount == 249.90m)
         {
             var quotas = new PlanQuotaConfiguration(
                 pro.EstablishmentsLimit,
@@ -577,26 +660,17 @@ public static class PitakoDevDemoSeeder
 
         if (!existing.Any(p => p.Code.Equals("central-entregas", StringComparison.OrdinalIgnoreCase)))
         {
-            var centralQuotas = new PlanQuotaConfiguration(
-                QuotaLimit.Limited(10).Value,
-                QuotaLimit.Limited(20).Value,
-                QuotaLimit.Limited(10).Value,
-                QuotaLimit.Limited(50).Value,
-                QuotaLimit.Limited(30).Value,
-                QuotaLimit.Limited(30).Value,
-                QuotaLimit.Limited(25000).Value);
-
             await planService.CreatePlanAsync(
                 master,
                 new CreatePlanCommand(
                     "central-entregas",
                     "Central de Entregas",
-                    "Para redes com múltiplos estabelecimentos: despacho automático, integrações, API & Webhooks, escalas e diárias.",
+                    "Para redes com múltiplos estabelecimentos (até 10 lojas): sistema completo + despacho automático, API & Webhooks e escalas.",
                     319.00m,
                     "BRL",
                     BillingCycle.Monthly,
                     14,
-                    centralQuotas,
+                    NewCentralQuotas(),
                     SystemModules.EstablishmentModules,
                     ["multi_store", "api_access", "dispatch_auto", "logistics_hub"]),
                 ct);
@@ -604,39 +678,101 @@ public static class PitakoDevDemoSeeder
 
         if (!existing.Any(p => p.Code.Equals("enterprise-frota", StringComparison.OrdinalIgnoreCase)))
         {
-            var enterpriseQuotas = new PlanQuotaConfiguration(
-                QuotaLimit.Unlimited(),
-                QuotaLimit.Unlimited(),
-                QuotaLimit.Unlimited(),
-                QuotaLimit.Unlimited(),
-                QuotaLimit.Unlimited(),
-                QuotaLimit.Unlimited(),
-                QuotaLimit.Unlimited());
-
             await planService.CreatePlanAsync(
                 master,
                 new CreatePlanCommand(
                     "enterprise-frota",
                     "Enterprise — Frota & Motoboys",
-                    "R$ 0,35/entrega (taxa de setup R$ 2.497,00) · faturamento pós-pago, app personalizado e contas pré-pagas.",
+                    "R$ 0,35/entrega (taxa de setup R$ 2.497,00) · pós-pago, sistema completo + app personalizado e contas pré-pagas.",
                     0.35m,
                     "BRL",
                     BillingCycle.Monthly,
                     14,
-                    enterpriseQuotas,
+                    NewUnlimitedAllQuotas(),
                     SystemModules.EstablishmentModules,
                     ["white_label", "api_access", "per_delivery_billing", "prepaid_clients"]),
                 ct);
         }
 
-        static PlanQuotaConfiguration NewUnlimitedAllQuotas() => new(
-            QuotaLimit.Unlimited(),
-            QuotaLimit.Unlimited(),
-            QuotaLimit.Unlimited(),
-            QuotaLimit.Unlimited(),
-            QuotaLimit.Unlimited(),
-            QuotaLimit.Unlimited(),
-            QuotaLimit.Unlimited());
+        // 4 planos separados SÓ Logística (foco exclusivo em entregas/entregadores/hub logístico)
+        IReadOnlyCollection<string> logisticsSoloPro =
+            [SystemModules.Tenants, SystemModules.Orders, SystemModules.Delivery, SystemModules.Reports, SystemModules.Finance, SystemModules.Security];
+        IReadOnlyCollection<string> logisticsSoloMulti =
+            [SystemModules.Tenants, SystemModules.Orders, SystemModules.Delivery, SystemModules.Marketplaces, SystemModules.Reports, SystemModules.Finance, SystemModules.Security];
+        IReadOnlyCollection<string> logisticsSoloUnlimited =
+            [SystemModules.Tenants, SystemModules.Orders, SystemModules.Delivery, SystemModules.Marketplaces, SystemModules.WhatsApp, SystemModules.Reports, SystemModules.Finance, SystemModules.Security, SystemModules.DataLifecycle];
+
+        if (!existing.Any(p => p.Code.Equals("logistica-pro", StringComparison.OrdinalIgnoreCase)))
+        {
+            await planService.CreatePlanAsync(
+                master,
+                new CreatePlanCommand(
+                    "logistica-pro",
+                    "Só Logística · Profissional",
+                    "Plano exclusivo de logística para delivery com frota própria (GPS, taxas por distância, despacho, escalas e Mapa de Calor).",
+                    152.30m,
+                    "BRL",
+                    BillingCycle.Monthly,
+                    14,
+                    NewProQuotas(),
+                    logisticsSoloPro,
+                    ["logistics_only", "delivery_fleet", "auto_dispatch"]),
+                ct);
+        }
+
+        if (!existing.Any(p => p.Code.Equals("logistica-central", StringComparison.OrdinalIgnoreCase)))
+        {
+            await planService.CreatePlanAsync(
+                master,
+                new CreatePlanCommand(
+                    "logistica-central",
+                    "Só Logística · Central de Entregas",
+                    "Plano exclusivo de logística para centrais multi-lojas (até 10 estabelecimentos, despacho automático e API).",
+                    319.00m,
+                    "BRL",
+                    BillingCycle.Monthly,
+                    14,
+                    NewCentralQuotas(),
+                    logisticsSoloMulti,
+                    ["logistics_only", "multi_store", "logistics_hub"]),
+                ct);
+        }
+
+        if (!existing.Any(p => p.Code.Equals("logistica-enterprise", StringComparison.OrdinalIgnoreCase)))
+        {
+            await planService.CreatePlanAsync(
+                master,
+                new CreatePlanCommand(
+                    "logistica-enterprise",
+                    "Só Logística · Enterprise Frota",
+                    "Plano exclusivo de logística pós-pago por entrega (R$ 0,35/entrega, empresas de motoboys, white-label e roteirizador).",
+                    0.35m,
+                    "BRL",
+                    BillingCycle.Monthly,
+                    14,
+                    NewUnlimitedAllQuotas(),
+                    logisticsSoloMulti,
+                    ["logistics_only", "white_label", "per_delivery_billing"]),
+                ct);
+        }
+
+        if (!existing.Any(p => p.Code.Equals("logistica-ilimitado", StringComparison.OrdinalIgnoreCase)))
+        {
+            await planService.CreatePlanAsync(
+                master,
+                new CreatePlanCommand(
+                    "logistica-ilimitado",
+                    "Só Logística · Plano Ilimitado",
+                    "Operação logística white-label ilimitada (multi-lojas, entregas e entregadores ilimitados, Hub + WhatsApp Bot).",
+                    499.90m,
+                    "BRL",
+                    BillingCycle.Monthly,
+                    14,
+                    NewUnlimitedAllQuotas(),
+                    logisticsSoloUnlimited,
+                    ["logistics_only", "white_label", "unlimited_fleet"]),
+                ct);
+        }
 
         if (!existing.Any(p => p.Code.Equals("free-teste-7d", StringComparison.OrdinalIgnoreCase)))
         {

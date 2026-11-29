@@ -354,6 +354,45 @@ public static class PitakoV1Endpoints
             }));
         });
 
+        master.MapPost("/plans/seed-defaults", async (
+            ApiSecurityGuard guard,
+            ICommercialPlanRepository planRepo,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            if (err is not null)
+                return err;
+
+            await PlanCreateGate.WaitAsync(ct);
+            try
+            {
+                await PitakoDevDemoSeeder.EnsureFoodDeliveryPlansAsync(http.RequestServices, user!, ct);
+            }
+            finally
+            {
+                PlanCreateGate.Release();
+            }
+
+            var plans = await planRepo.ListAllAsync(onlyActive: false, ct);
+            return Results.Ok(plans.Select(p => new
+            {
+                p.Id,
+                p.Code,
+                p.Name,
+                price = p.Price.Amount,
+                currency = p.Price.Currency,
+                p.BillingCycle,
+                p.TrialDays,
+                p.IsActive,
+                unlimitedEstablishments = p.EstablishmentsLimit.IsUnlimited,
+                maxEstablishments = p.EstablishmentsLimit.MaxAllowed,
+                unlimitedUnits = p.UnitsLimit.IsUnlimited,
+                unlimitedUsers = p.UsersLimit.IsUnlimited,
+                modules = p.Modules.Select(m => m.ModuleCode).ToList()
+            }));
+        });
+
         master.MapPost("/plans", async (
             CreateMasterPlanReq req,
             ApiSecurityGuard guard,
@@ -602,6 +641,12 @@ public static class PitakoV1Endpoints
             var plans = (await planRepo.ListAllAsync(false, ct)).ToDictionary(p => p.Id, p => p);
             var tenants = await tenantRepo.ListAllAsync(ct);
             var segments = await MasterSegmentCatalogStore.GetEffectiveSegmentsAsync(settingRepo, ct);
+            var customAiTenants = new HashSet<Guid>();
+            foreach (var t in tenants)
+            {
+                if (await PitakoBotTrainingHelper.HasCustomStoreAiKeyAsync(settingRepo, t.Id, ct))
+                    customAiTenants.Add(t.Id);
+            }
 
             return Results.Ok(new
             {
@@ -656,7 +701,8 @@ public static class PitakoV1Endpoints
                     t.SegmentCode,
                     cnpj = t.Cnpj.Formatted,
                     cnpjDigits = t.Cnpj.Digits,
-                    status = t.Status.ToString()
+                    status = t.Status.ToString(),
+                    hasCustomAiKey = customAiTenants.Contains(t.Id)
                 }),
                 segments
             });
@@ -942,6 +988,40 @@ public static class PitakoV1Endpoints
 
             await tenantRepo.SaveChangesAsync(ct);
             return Results.Ok(new { tenant.Id, tenant.TradeName, tenant.Slug, tenant.SegmentCode, status = tenant.Status.ToString() });
+        });
+
+        master.MapPut("/establishments/{id:guid}/ai-settings", async (
+            Guid id,
+            SaveGlobalAiSettingsReq req,
+            ApiSecurityGuard guard,
+            ITenantRepository tenantRepo,
+            IGlobalSettingRepository settingRepo,
+            IWhatsAppSecretProtector protector,
+            IClock clock,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            if (err is not null)
+                return err;
+
+            var actorGuard = MasterActorGuard.EnsureMasterPermission(user!, PermissionAction.Edit, SystemModules.Tenants);
+            if (actorGuard.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(actorGuard.Error);
+
+            var tenant = await tenantRepo.FindByIdAsync(id, ct);
+            if (tenant is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Tenant.NotFound", "Loja não encontrada."));
+
+            var raw = (req.ApiKey ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                await PitakoBotTrainingHelper.ClearEncryptedAiKeyAsync(settingRepo, tenant.Id, clock.UtcNow, ct);
+                return Results.Ok(new { saved = true, hasCustomAiKey = false });
+            }
+
+            await PitakoBotTrainingHelper.SaveEncryptedAiKeyAsync(settingRepo, protector, tenant.Id, raw, clock.UtcNow, ct);
+            return Results.Ok(new { saved = true, hasCustomAiKey = true });
         });
 
         master.MapDelete("/establishments/{id:guid}", async (

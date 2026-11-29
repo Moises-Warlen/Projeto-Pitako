@@ -62,6 +62,7 @@ interface EstablishmentRow {
   cnpj: string;
   cnpjDigits: string;
   status: string;
+  hasCustomAiKey?: boolean;
 }
 
 interface SegmentOption {
@@ -239,6 +240,8 @@ export default function MasterPanelPage() {
   const [storeAdminRole, setStoreAdminRole] = useState("1");
   const [storeAdminModules, setStoreAdminModules] = useState<string[]>(getStoreRoleDefaultModules(1));
   const [showStoreAdminPerms, setShowStoreAdminPerms] = useState(false);
+  const [storeAiMode, setStoreAiMode] = useState<"global" | "custom">("global");
+  const [storeAiApiKey, setStoreAiApiKey] = useState("");
 
   // 2. Modalidades (Criar / Editar)
   const [editingSegCode, setEditingSegCode] = useState<string | null>(null);
@@ -368,6 +371,8 @@ export default function MasterPanelPage() {
     setStoreCnpj(est.cnpjDigits);
     setStoreSegment(est.segmentCode);
     setStoreStatus(est.status === "Trial" ? "1" : est.status === "Suspended" ? "3" : "2");
+    setStoreAiMode(est.hasCustomAiKey ? "custom" : "global");
+    setStoreAiApiKey("");
     changeActiveTab("stores");
   }
 
@@ -380,6 +385,8 @@ export default function MasterPanelPage() {
     setStoreStatus("2");
     setStoreAdminName("");
     setStoreAdminEmail("");
+    setStoreAiMode("global");
+    setStoreAiApiKey("");
   }
 
   async function withSubmitLock(task: () => Promise<void>) {
@@ -438,6 +445,21 @@ export default function MasterPanelPage() {
       if (!res.ok) {
         notifyAction(res.errorMessage || "Erro ao atualizar loja.", "error");
         return;
+      }
+
+      const prevEst = overview.establishments.find((x) => x.id === editingStoreId);
+      if (storeAiMode === "custom" && storeAiApiKey.trim()) {
+        await apiFetch(
+          `/api/v1/master/establishments/${editingStoreId}/ai-settings`,
+          { method: "PUT", body: JSON.stringify({ apiKey: storeAiApiKey.trim() }) },
+          session.accessToken
+        );
+      } else if (storeAiMode === "global" && prevEst?.hasCustomAiKey) {
+        await apiFetch(
+          `/api/v1/master/establishments/${editingStoreId}/ai-settings`,
+          { method: "PUT", body: JSON.stringify({ apiKey: "" }) },
+          session.accessToken
+        );
       }
 
       if (storeAdminEmail.trim() && storeAdminPassword.trim()) {
@@ -510,6 +532,14 @@ export default function MasterPanelPage() {
       return;
     }
 
+    if (storeAiMode === "custom" && storeAiApiKey.trim()) {
+      await apiFetch(
+        `/api/v1/master/establishments/${estRes.data.tenant.id}/ai-settings`,
+        { method: "PUT", body: JSON.stringify({ apiKey: storeAiApiKey.trim() }) },
+        session.accessToken
+      );
+    }
+
     if (storeAdminEmail && storeAdminPassword) {
       const adminRes = await apiFetch(
         `/api/v1/master/establishments/${estRes.data.tenant.id}/users`,
@@ -559,6 +589,35 @@ export default function MasterPanelPage() {
     } else {
       notifyAction(res.errorMessage || "Erro ao excluir loja.", "error");
     }
+  }
+
+  async function handleEnsureDefaultPlans(targetCode?: string, goToCustomers = false) {
+    const session = loadSession();
+    if (!session) return;
+    await withSubmitLock(async () => {
+      const res = await apiFetch<PlanItem[]>(
+        "/api/v1/master/plans/seed-defaults",
+        { method: "POST" },
+        session.accessToken
+      );
+      if (!res.ok || !Array.isArray(res.data)) {
+        notifyAction(res.errorMessage || "Erro ao gerar planos padrão.", "error");
+        return;
+      }
+      setPlans(res.data);
+      if (targetCode) {
+        const matched = res.data.find((p) => p.code.toLowerCase() === targetCode.toLowerCase());
+        if (matched) {
+          setCustomerPlanId(matched.id);
+          if (goToCustomers) {
+            setActiveTab("customers");
+            notifyAction(`Plano '${matched.name}' selecionado para vincular ao cliente!`);
+            return;
+          }
+        }
+      }
+      notifyAction(`Catálogo sincronizado (${res.data.length} planos disponíveis para edição e vínculo)!`);
+    });
   }
 
   // --- Ações Modalidades ---
@@ -1098,6 +1157,16 @@ export default function MasterPanelPage() {
                         <Link href={`/portal/${est.slug}`} className="font-mono text-sky-400 hover:underline">
                           /portal/{est.slug}
                         </Link>
+                        {" · "}
+                        <span
+                          className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            est.hasCustomAiKey
+                              ? "bg-violet-500/20 text-violet-300"
+                              : "bg-emerald-500/15 text-emerald-300"
+                          }`}
+                        >
+                          {est.hasCustomAiKey ? "IA Própria (Loja)" : "IA Global (Plataforma)"}
+                        </span>
                       </p>
                     </div>
                     <div className="flex flex-wrap gap-2">
@@ -1252,6 +1321,37 @@ export default function MasterPanelPage() {
                       </label>
                     ))}
                   </div>
+                )}
+              </div>
+
+              <div className="rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs">
+                <p className="mb-1.5 font-semibold text-zinc-200">
+                  IA da Loja (Gemini / ChatGPT · Bot WhatsApp)
+                </p>
+                <p className="mb-2 text-[11px] text-zinc-400">
+                  Por padrão todas as lojas usam a IA Global configurada na aba &quot;5. E-mail &amp; IA Global&quot;. Você pode opcionalmente definir uma chave exclusiva só para esta loja:
+                </p>
+                <select
+                  value={storeAiMode}
+                  onChange={(e) => setStoreAiMode(e.target.value as "global" | "custom")}
+                  className="mb-2 w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-white"
+                >
+                  <option value="global">Usar IA Global da Plataforma (padrão)</option>
+                  <option value="custom">Usar chave IA própria desta loja (Gemini / ChatGPT)</option>
+                </select>
+                {storeAiMode === "custom" && (
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={storeAiApiKey}
+                    onChange={(e) => setStoreAiApiKey(e.target.value)}
+                    placeholder={
+                      editingStoreId
+                        ? "Nova chave AIza... / sk-... (vazio mantém a atual)"
+                        : "Cole AIza... (Gemini) ou sk-... (OpenAI)"
+                    }
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1.5 text-white"
+                  />
                 )}
               </div>
 
@@ -1493,6 +1593,7 @@ export default function MasterPanelPage() {
                   Iniciar em Free Teste (7 dias liberado; bloqueia após vencer)
                 </label>
               )}
+
               <button type="submit" disabled={submittingForm} className="w-full rounded-lg bg-red-600 py-2.5 font-semibold text-white hover:bg-red-700 disabled:opacity-50">
                 {submittingForm ? "Processando..." : editingCustomerId ? "Salvar Cliente" : "Cadastrar Cliente"}
               </button>
@@ -1507,15 +1608,25 @@ export default function MasterPanelPage() {
           <section className="rounded-2xl border border-zinc-800 bg-zinc-900 p-5">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-lg font-extrabold text-white">Planos de Assinatura & Logística</h2>
-                <p className="text-xs text-zinc-400">Modelos comerciais inspirados em centrais de delivery: frota própria, central multi-lojas, enterprise por entrega e ilimitado.</p>
+                <h2 className="text-lg font-extrabold text-white">Planos de Assinatura & Logística (Completos + Só Logística)</h2>
+                <p className="text-xs text-zinc-400">
+                  4 planos completos (Sistema + Logística) e 4 planos separados Só Logística. Todos editáveis abaixo e prontos para vincular a qualquer cliente.
+                </p>
               </div>
-              <span className="rounded-full bg-red-600/20 px-3 py-1 text-xs font-bold text-red-400">Prontos para contratação no cadastro de clientes</span>
+              <button
+                type="button"
+                disabled={submittingForm}
+                onClick={() => handleEnsureDefaultPlans()}
+                className="rounded-full bg-red-600 px-3.5 py-1.5 text-xs font-bold text-white shadow hover:bg-red-700 disabled:opacity-50"
+              >
+                {submittingForm ? "Sincronizando..." : "+ Gerar / Restaurar Planos Padrão"}
+              </button>
             </div>
             <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
               {[
                 {
                   code: "pro",
+                  soloCode: "logistica-pro",
                   headerBg: "bg-red-800",
                   title: "Profissional",
                   subtitle: "Para delivery com frota própria",
@@ -1527,6 +1638,7 @@ export default function MasterPanelPage() {
                 },
                 {
                   code: "central-entregas",
+                  soloCode: "logistica-central",
                   headerBg: "bg-rose-600",
                   title: "Central de Entregas",
                   subtitle: "Para redes com múltiplos estabelecimentos",
@@ -1538,6 +1650,7 @@ export default function MasterPanelPage() {
                 },
                 {
                   code: "enterprise-frota",
+                  soloCode: "logistica-enterprise",
                   headerBg: "bg-zinc-950 border-b border-zinc-700",
                   title: "Enterprise",
                   subtitle: "Para empresas de motoboys & operações",
@@ -1549,6 +1662,7 @@ export default function MasterPanelPage() {
                 },
                 {
                   code: "ilimitado",
+                  soloCode: "logistica-ilimitado",
                   headerBg: "bg-violet-800",
                   title: "Plano Ilimitado",
                   subtitle: "SaaS Completo White-Label sem limites",
@@ -1560,6 +1674,7 @@ export default function MasterPanelPage() {
                 }
               ].map((card) => {
                 const livePlan = plans.find((p) => p.code.toLowerCase() === card.code);
+                const liveSoloPlan = plans.find((p) => p.code.toLowerCase() === card.soloCode);
                 return (
                   <div key={card.code} className="flex flex-col overflow-hidden rounded-2xl border border-zinc-700 bg-white text-slate-900 shadow-lg">
                     <div className={`${card.headerBg} px-4 py-3 text-center text-white`}>
@@ -1583,16 +1698,50 @@ export default function MasterPanelPage() {
                           </li>
                         ))}
                       </ul>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (livePlan) setCustomerPlanId(livePlan.id);
-                          setActiveTab("customers");
-                        }}
-                        className="mt-2 w-full rounded-full bg-rose-500 py-2 text-xs font-extrabold text-white shadow hover:bg-rose-600"
-                      >
-                        Contratar / Vincular Cliente
-                      </button>
+                      <div className="mt-2 space-y-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (livePlan) {
+                              setCustomerPlanId(livePlan.id);
+                              setActiveTab("customers");
+                            } else {
+                              void handleEnsureDefaultPlans(card.code, true);
+                            }
+                          }}
+                          className="w-full rounded-full bg-rose-600 py-2 text-xs font-extrabold text-white shadow hover:bg-rose-700"
+                        >
+                          Vincular Completo (Sistema + Logística)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (liveSoloPlan) {
+                              setCustomerPlanId(liveSoloPlan.id);
+                              setActiveTab("customers");
+                            } else {
+                              void handleEnsureDefaultPlans(card.soloCode, true);
+                            }
+                          }}
+                          className="w-full rounded-full border border-slate-300 bg-slate-100 py-1.5 text-[11px] font-bold text-slate-800 hover:bg-slate-200"
+                        >
+                          Vincular Só Logística ({card.title})
+                        </button>
+                        {(livePlan || liveSoloPlan) && (
+                          <div className="flex items-center justify-center gap-2 pt-0.5 text-[10px] font-semibold text-slate-500">
+                            {livePlan && (
+                              <button type="button" onClick={() => startEditPlan(livePlan)} className="underline hover:text-slate-800">
+                                Editar Completo
+                              </button>
+                            )}
+                            {liveSoloPlan && (
+                              <button type="button" onClick={() => startEditPlan(liveSoloPlan)} className="underline hover:text-slate-800">
+                                Editar Só Logística
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
@@ -1749,6 +1898,7 @@ export default function MasterPanelPage() {
               <input value={smtpFromEmail} onChange={(e) => setSmtpFromEmail(e.target.value)} placeholder="E-mail remetente" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
               <input value={smtpFromName} onChange={(e) => setSmtpFromName(e.target.value)} placeholder="Nome remetente" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
               <input value={smtpWebBase} onChange={(e) => setSmtpWebBase(e.target.value)} placeholder="URL base do painel (ex: https://app.seudominio.com)" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
+
               <button type="submit" disabled={submittingForm} className="w-full rounded-lg bg-red-600 py-2.5 font-semibold text-white hover:bg-red-700 disabled:opacity-50">
                 {submittingForm ? "Processando..." : "Salvar SMTP"}
               </button>
