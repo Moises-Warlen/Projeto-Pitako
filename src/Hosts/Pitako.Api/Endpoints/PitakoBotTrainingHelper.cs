@@ -99,7 +99,7 @@ internal sealed record CatalogSyncSummaryDto(
 internal static class PitakoBotTrainingHelper
 {
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
-    private static readonly HttpClient SharedHttp = new() { Timeout = TimeSpan.FromSeconds(14) };
+    private static readonly HttpClient SharedHttp = new() { Timeout = TimeSpan.FromSeconds(28) };
     private static readonly HttpClient BridgeHttp = new() { Timeout = TimeSpan.FromSeconds(75) };
     private const int MaxSettingValueLen = 1900;
     public const string GlobalAiSecretSettingKey = "platform.ai_api_key_protected";
@@ -1438,7 +1438,8 @@ internal static class PitakoBotTrainingHelper
             modifierGroups,
             deliveryPolicy,
             customerLastOrder,
-            effectiveMenuUrl);
+            effectiveMenuUrl,
+            recentHistoryLines is { Count: > 0 });
 
         return new BotSmartReplyResult(local.ReplyText, local.MatchedFaqTitle, local.UsedTraining, false, "Motor Local (Cardápio Completo)");
     }
@@ -1466,19 +1467,20 @@ internal static class PitakoBotTrainingHelper
 
         var sb = new StringBuilder();
         sb.AppendLine($"Você é o(a) {training.EmployeeRoleTitle} oficial da loja \"{tenant.TradeName}\" (segmento: {tenant.SegmentCode}).");
-        sb.AppendLine($"Tom de voz desejado: {training.AssistantPersona}. Cumprimento atual pelo fuso do Brasil: \"{greeting}\".");
+        sb.AppendLine($"Tom de voz desejado: {training.AssistantPersona}. Cumprimento atual pelo fuso do Brasil (use SOMENTE na abertura da conversa): \"{greeting}\".");
         sb.AppendLine("REGRAS ESTRITAS DE CONDUTA:");
         sb.AppendLine("1. Responda APENAS com base nos dados reais deste estabelecimento abaixo. Nunca invente produtos, preços, promoções, ingredientes, taxas ou prazos.");
-        sb.AppendLine($"2. Converse com calor humano, naturalidade e empatia, como um(a) atendente experiente no balcão/WhatsApp: ao mostrar o cardápio ou dar sugestões, cite opções reais com preço e sempre pergunte qual o cliente mais gostou; envie sempre o link completo clicável: {menuUrl}?origem=whatsapp");
-        sb.AppendLine("3. Se o cliente perguntar qual é mais barato, em conta, vantajoso ou vale mais a pena, compare os preços reais e promoções/tamanhos abaixo explicando o benefício e pergunte qual prefere.");
-        sb.AppendLine("4. Se o cliente pedir exemplos ou não souber fechar compra pelo WhatsApp, ensine o passo a passo natural com um exemplo pronto usando um produto real do cardápio (item + endereço/retirada + PIX/Cartão/Dinheiro).");
-        sb.AppendLine("5. Entenda naturalmente erros de ortografia, digitação, falta de acento e gírias brasileiras do cliente (ex: 'cadapio', 'heneken', 'ambuguer', 'piks') sem corrigir nem criticar.");
-        sb.AppendLine("6. REGRA ZERO DE DEBATE: Nunca discuta, dê sermão, tome partido ou responda provocações sobre política, eleições, racismo, homofobia, religião ou xingamentos. Responda com uma única frase neutra, educada e firme dizendo que o canal trata apenas de cardápio e pedidos.");
-        sb.AppendLine("7. Se o cliente pedir humano/gerente/atendente, avise que transferiu para a equipe e lembre que pode digitar VOLTAR ou SAIR a qualquer momento para retornar ao atendimento automático.");
+        sb.AppendLine($"2. Converse como um(a) atendente humano(a) real e experiente no WhatsApp: frases naturais, respostas COMPLETAS e bem explicadas (sem parecer robô nem cortar assunto pela metade). IMPORTANTE: se já existir histórico recente de conversa com o cliente, NÃO repita \"Bom dia\", \"Boa tarde\" ou \"Boa noite\" no começo da resposta — responda direto ao ponto de forma simpática!");
+        sb.AppendLine($"3. Ao mostrar o cardápio ou dar sugestões, cite opções reais com preço/tamanhos, pergunte qual o cliente mais gostou e envie o link clicável quando útil: {menuUrl}?origem=whatsapp");
+        sb.AppendLine("4. Se o cliente perguntar qual é mais barato, em conta, vantajoso ou vale mais a pena, compare os preços reais, combos e promoções abaixo explicando por que compensa, e pergunte qual prefere.");
+        sb.AppendLine("5. Se o cliente pedir exemplos, não souber pedir ou parecer confuso, ensine o passo a passo natural com um exemplo pronto usando um produto real do cardápio (item + entrega/retirada + PIX/Cartão/Dinheiro) ou ofereça um menu numerado simples de 1 a 6.");
+        sb.AppendLine("6. Entenda naturalmente erros de ortografia, digitação, falta de acento e gírias brasileiras (ex: 'cadapio', 'heneken', 'ambuguer', 'piks') sem corrigir nem criticar.");
+        sb.AppendLine("7. REGRA ZERO DE DEBATE: Nunca discuta, dê sermão, tome partido ou responda provocações sobre política, eleições, racismo, homofobia, religião ou xingamentos. Responda com uma única frase neutra, educada e firme dizendo que o canal trata apenas de cardápio e pedidos.");
+        sb.AppendLine("8. Se o cliente pedir humano/gerente/atendente (ou digitar 6), avise que transferiu para a equipe e lembre que pode digitar VOLTAR ou SAIR para retornar ao automático.");
         if (!string.IsNullOrWhiteSpace(training.WelcomeGreeting))
-            sb.AppendLine($"8. Saudação padrão da loja: {training.WelcomeGreeting}");
+            sb.AppendLine($"9. Saudação padrão da loja: {training.WelcomeGreeting}");
         if (!string.IsNullOrWhiteSpace(training.EmployeeDirectives))
-            sb.AppendLine($"9. Diretrizes específicas desta loja: {training.EmployeeDirectives}");
+            sb.AppendLine($"10. Diretrizes específicas desta loja: {training.EmployeeDirectives}");
         if (!string.IsNullOrWhiteSpace(training.StoreKnowledgeNotes))
             sb.AppendLine($"Notas da loja: {training.StoreKnowledgeNotes}");
 
@@ -1595,14 +1597,23 @@ internal static class PitakoBotTrainingHelper
             else
             {
                 var cleanKey = apiKey.Trim();
-                var payloadJson = JsonSerializer.Serialize(new
+                var payloadNoThink = JsonSerializer.Serialize(new
                 {
                     systemInstruction = new { parts = new[] { new { text = systemPrompt } } },
                     contents = new[]
                     {
                         new { role = "user", parts = new[] { new { text = historyBlock } } }
                     },
-                    generationConfig = new { temperature = 0.55, maxOutputTokens = 500 }
+                    generationConfig = new { temperature = 0.65, maxOutputTokens = 1024, thinkingConfig = new { thinkingBudget = 0 } }
+                });
+                var payloadPlain = JsonSerializer.Serialize(new
+                {
+                    systemInstruction = new { parts = new[] { new { text = systemPrompt } } },
+                    contents = new[]
+                    {
+                        new { role = "user", parts = new[] { new { text = historyBlock } } }
+                    },
+                    generationConfig = new { temperature = 0.65, maxOutputTokens = 1024 }
                 });
 
                 foreach (var modelId in new[] { "gemini-3-flash-preview", "gemini-3.1-flash-lite-preview", "gemini-2.5-flash", "gemini-flash-latest" })
@@ -1610,9 +1621,27 @@ internal static class PitakoBotTrainingHelper
                     var url = $"https://generativelanguage.googleapis.com/v1beta/models/{modelId}:generateContent?key={Uri.EscapeDataString(cleanKey)}";
                     using var req = new HttpRequestMessage(HttpMethod.Post, url);
                     req.Headers.TryAddWithoutValidation("x-goog-api-key", cleanKey);
-                    req.Content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
+                    req.Content = new StringContent(payloadNoThink, Encoding.UTF8, "application/json");
 
                     using var res = await SharedHttp.SendAsync(req, ct);
+                    if (res.StatusCode == System.Net.HttpStatusCode.BadRequest)
+                    {
+                        using var reqRetry = new HttpRequestMessage(HttpMethod.Post, url);
+                        reqRetry.Headers.TryAddWithoutValidation("x-goog-api-key", cleanKey);
+                        reqRetry.Content = new StringContent(payloadPlain, Encoding.UTF8, "application/json");
+                        using var resRetry = await SharedHttp.SendAsync(reqRetry, ct);
+                        if (resRetry.IsSuccessStatusCode)
+                        {
+                            using var docRetry = JsonDocument.Parse(await resRetry.Content.ReadAsStringAsync(ct));
+                            if (docRetry.RootElement.TryGetProperty("candidates", out var candsRetry) && candsRetry.GetArrayLength() > 0)
+                            {
+                                var textRetry = candsRetry[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString();
+                                if (!string.IsNullOrWhiteSpace(textRetry))
+                                    return (true, textRetry, $"Google Gemini ({modelId})");
+                            }
+                        }
+                    }
+
                     if (!res.IsSuccessStatusCode)
                     {
                         if (res.StatusCode == System.Net.HttpStatusCode.NotFound || (int)res.StatusCode == 503)
@@ -1637,6 +1666,15 @@ internal static class PitakoBotTrainingHelper
         }
     }
 
+    private const string QuickOptionsMenuBlock =
+        "Se preferir, pode responder só com um número ou falar naturalmente comigo:\n" +
+        "1️⃣ Ver Cardápio e Preços\n" +
+        "2️⃣ Sugestões que mais saem hoje\n" +
+        "3️⃣ Mais baratos & Promoções\n" +
+        "4️⃣ Passo a passo com exemplo para pedir aqui\n" +
+        "5️⃣ Entrega, Taxa, PIX e Horário\n" +
+        "6️⃣ Falar com Atendente Humano";
+
     public static (string ReplyText, string? MatchedFaqTitle, bool UsedTraining) GenerateSmartBotReply(
         string messageText,
         Tenant tenant,
@@ -1650,10 +1688,12 @@ internal static class PitakoBotTrainingHelper
         IReadOnlyList<ModifierGroup>? modifierGroups = null,
         DeliveryPolicy? deliveryPolicy = null,
         Order? customerLastOrder = null,
-        string? publicMenuUrl = null)
+        string? publicMenuUrl = null,
+        bool hasConversationHistory = false)
     {
         var now = utcNow ?? DateTimeOffset.UtcNow;
         var timeGreeting = GetBrazilGreeting(now);
+        var lead = hasConversationHistory ? string.Empty : $"{timeGreeting}! ";
         var menuUrl = string.IsNullOrWhiteSpace(publicMenuUrl)
             ? $"https://projeto-pitako.vercel.app/loja/{tenant.Slug}"
             : publicMenuUrl.TrimEnd('/');
@@ -1665,13 +1705,32 @@ internal static class PitakoBotTrainingHelper
 
         var normalizedText = NormalizeSearchText(messageText);
         var words = SplitNormalizedWords(normalizedText);
-        var matchedProducts = FindMatchingProducts(normalizedText, words, activeProducts, categories);
+        var trimmedRaw = normalizedText.Trim();
+        var menuChoice = trimmedRaw switch
+        {
+            "1" or "opcao 1" or "numero 1" => 1,
+            "2" or "opcao 2" or "numero 2" => 2,
+            "3" or "opcao 3" or "numero 3" => 3,
+            "4" or "opcao 4" or "numero 4" => 4,
+            "5" or "opcao 5" or "numero 5" => 5,
+            _ => 0
+        };
 
-        // 0.5. Cheapest / Most Advantageous / Best Value queries
-        var asksCheapest = normalizedText.Contains("mais barato") || normalizedText.Contains("mais em conta")
+        var matchedProducts = menuChoice == 0
+            ? FindMatchingProducts(normalizedText, words, activeProducts, categories)
+            : [];
+
+        // 0.1. Explicit Request to see Options Menu ("menu", "opcoes", "ajuda", "inicio")
+        if (words.Count <= 3 && HasAnyFuzzyWord(words, "opcoes", "ajuda", "inicio", "comecar") || trimmedRaw is "menu" or "opcoes")
+        {
+            return ($"{lead}Com certeza! Como posso te ajudar agora na {tenant.TradeName}?\n\n{QuickOptionsMenuBlock}", null, false);
+        }
+
+        // 0.5. Cheapest / Most Advantageous / Option 3
+        var asksCheapest = menuChoice == 3 || normalizedText.Contains("mais barato") || normalizedText.Contains("mais em conta")
             || normalizedText.Contains("menor preco") || normalizedText.Contains("baratinho")
             || normalizedText.Contains("mais economico") || HasAnyFuzzyWord(words, "barato", "barata", "baratinho", "economico");
-        var asksBestValue = normalizedText.Contains("mais vantajoso") || normalizedText.Contains("vale mais a pena")
+        var asksBestValue = menuChoice == 3 || normalizedText.Contains("mais vantajoso") || normalizedText.Contains("vale mais a pena")
             || normalizedText.Contains("vale a pena") || normalizedText.Contains("custo beneficio")
             || normalizedText.Contains("melhor custo") || HasAnyFuzzyWord(words, "vantajoso", "vantajosa", "compensa");
 
@@ -1685,7 +1744,7 @@ internal static class PitakoBotTrainingHelper
             {
                 var cheapest = activeProducts.OrderBy(EffectiveMinPrice).Take(4).ToList();
                 var listLines = string.Join("\n", cheapest.Select(FormatProductSummary));
-                return ($"{timeGreeting}! Se você quer economizar hoje na {tenant.TradeName}, essas são as opções mais baratas do nosso cardápio:\n{listLines}\n\nQual dessas opções você mais gostou? 😊 Se quiser fechar por aqui, é só mandar o item + endereço (ou Retirada) + pagamento, ou pedir direto em: {menuOriginUrl}", null, false);
+                return ($"{lead}Se a ideia é economizar hoje na {tenant.TradeName}, essas são as opções mais baratas do nosso cardápio:\n{listLines}\n\nQual dessas você mais gostou? 😊 Se quiser, também posso te mostrar combos vantajosos ou mandar o link: {menuOriginUrl}", null, false);
             }
 
             var bestValue = activeProducts
@@ -1700,18 +1759,21 @@ internal static class PitakoBotTrainingHelper
                     return $"• {p.Name} — de R$ {p.BasePrice.Amount:0.00} por R$ {p.PromotionalPrice.Amount:0.00} (economia de R$ {(p.BasePrice.Amount - p.PromotionalPrice.Amount):0.00}!)";
                 return FormatProductSummary(p);
             }));
-            return ($"{timeGreeting}! Pensando em custo-benefício, as opções mais vantajosas da {tenant.TradeName} agora são:\n{valueLines}\n\nE aí, qual desses você mais gostou? 😊 Posso fechar por aqui mesmo com você ou te mandar o link com fotos: {menuOriginUrl}", null, false);
+            var extraCheap = menuChoice == 3
+                ? $"\n\nMais econômicos a partir de R$ {EffectiveMinPrice(activeProducts.OrderBy(EffectiveMinPrice).First()):0.00}:\n{string.Join("\n", activeProducts.OrderBy(EffectiveMinPrice).Take(3).Select(FormatProductSummary))}"
+                : string.Empty;
+            return ($"{lead}Pensando em custo-benefício na {tenant.TradeName}, olha o que está compensando mais agora:\n{valueLines}{extraCheap}\n\nE aí, qual desses chamou mais sua atenção? 😊 Se quiser fechar algum deles, é só me dizer qual você escolheu!", null, false);
         }
 
-        // 1. Suggestions / Recommendations / "O que me indica comprar?" / "Outra coisa"
+        // 1. Suggestions / Recommendations / "O que me indica comprar?" / Option 2
         var asksDifferent = normalizedText.Contains("outra coisa") || normalizedText.Contains("outras opcoes")
             || normalizedText.Contains("mais opcoes") || normalizedText.Contains("algo diferente")
             || (words.Count <= 4 && HasAnyFuzzyWord(words, "outro", "outra", "outros", "outras", "diferente"));
-        var asksSuggestions = asksDifferent
+        var asksSuggestions = menuChoice == 2 || asksDifferent
             || normalizedText.Contains("o que tem") || normalizedText.Contains("tem o que")
             || normalizedText.Contains("o que vende") || normalizedText.Contains("me indica")
             || normalizedText.Contains("voce indica") || normalizedText.Contains("qual indica")
-            || HasAnyFuzzyWord(words, "indica", "indicar", "sugestoes", "sugestao", "sugere", "sugerir", "recomenda", "recomendacao", "opcoes", "destaques", "vendido");
+            || HasAnyFuzzyWord(words, "indica", "indicar", "sugestoes", "sugestao", "sugere", "sugerir", "recomenda", "recomendacao", "destaques", "vendido");
 
         if (asksSuggestions && matchedProducts.Count == 0)
         {
@@ -1723,32 +1785,45 @@ internal static class PitakoBotTrainingHelper
                     : string.Empty;
                 var listLines = string.Join("\n", suggested.Select(FormatProductSummary));
                 var header = asksDifferent
-                    ? $"{timeGreeting}! Tenho estas outras ótimas opções na {tenant.TradeName}:"
-                    : $"{timeGreeting}! Olha só o que eu mais recomendo hoje na {tenant.TradeName}:";
-                return ($"{header}\n{listLines}{catLine}\n\nE aí, qual desses você mais gostou? 😊 Se quiser, também posso te mostrar o **mais barato** ou o **mais vantajoso**, fechar seu pedido por aqui mesmo ou mandar pelo link: {menuOriginUrl}", null, false);
+                    ? $"{lead}Claro! Separei estas outras opções bem legais da {tenant.TradeName} pra você ver:"
+                    : $"{lead}Olha o que está saindo bastante e eu super recomendo hoje na {tenant.TradeName}:";
+                return ($"{header}\n{listLines}{catLine}\n\nQual desses você mais gostou? 😊 Se quiser ver os **mais baratos** (digite *3*) ou abrir tudo com fotos no cardápio: {menuOriginUrl}", null, false);
             }
         }
 
-        // 1.5. Show Menu directly when customer asks to see it ("ver cardápio", "mostrar cardápio", "manda o cardápio")
-        if (normalizedText.Contains("ver cardapio") || normalizedText.Contains("ver o cardapio")
+        // 1.5. Show Menu directly (Option 1 or "ver cardápio", "mostrar cardápio", "manda o cardápio")
+        if (menuChoice == 1
+            || normalizedText.Contains("ver cardapio") || normalizedText.Contains("ver o cardapio")
             || normalizedText.Contains("mostrar cardapio") || normalizedText.Contains("mostrar o cardapio")
             || normalizedText.Contains("manda o cardapio") || normalizedText.Contains("mandar o cardapio")
             || normalizedText.Contains("ver menu"))
         {
-            var showcase = PickDiverseSuggestions(activeProducts, 6).Select(FormatProductSummary);
+            var showcase = PickDiverseSuggestions(activeProducts, 7).Select(FormatProductSummary);
             var catLine = categories is { Count: > 1 }
                 ? $"\nCategorias: {string.Join(", ", categories.Take(8).Select(c => c.Name))}."
                 : string.Empty;
-            var highlight = activeProducts.Count > 0 ? $"\nPrincipais itens do nosso cardápio agora:\n{string.Join("\n", showcase)}" : string.Empty;
-            return ($"{timeGreeting}! Claro! Aqui estão alguns itens do cardápio da {tenant.TradeName}:{catLine}{highlight}\n\n📲 Para ver tudo completo com fotos: {menuOriginUrl}\n\nQual desses você mais gostou? 😊 Se quiser saber o mais barato, o mais vantajoso ou fechar por aqui mesmo, é só me falar!", null, false);
+            var highlight = activeProducts.Count > 0 ? $"\nPrincipais opções de hoje:\n{string.Join("\n", showcase)}" : string.Empty;
+            return ($"{lead}Aqui está o cardápio da {tenant.TradeName}:{catLine}{highlight}\n\n📲 Para ver tudo completo com fotos e adicionais: {menuOriginUrl}\n\nQual desses você mais gostou? 😊 Se quiser pedir por aqui mesmo (digite *4* para ver um exemplo pronto) ou saber o mais barato (digite *3*), estou por aqui!", null, false);
         }
 
-        // 1.6. Step-by-step tutorial & real example ("exemplo", "passo a passo", "como funciona", "me ensina")
-        if (normalizedText.Contains("passo a passo") || normalizedText.Contains("nao sei")
+        // 1.6. Step-by-step tutorial & real example (Option 4 or "exemplo", "passo a passo")
+        if (menuChoice == 4
+            || normalizedText.Contains("passo a passo") || normalizedText.Contains("nao sei")
             || normalizedText.Contains("como funciona")
             || HasAnyFuzzyWord(words, "exemplo", "exemplos", "ensina"))
         {
-            return (FormatWhatsAppBuyTutorial(timeGreeting, menuOriginUrl, activeProducts), null, false);
+            return (FormatWhatsAppBuyTutorial(lead, menuOriginUrl, activeProducts), null, false);
+        }
+
+        // 1.7. Option 5 -> Store delivery, payment & hours overview
+        if (menuChoice == 5)
+        {
+            var deliveryTxt = deliveryPolicy is not null
+                ? $"• **Entrega:** taxa base R$ {deliveryPolicy.BaseFee.Amount:0.00} (raio até {deliveryPolicy.MaxRadiusKm} km, prazo médio {deliveryPolicy.BaseEstimatedMinutes} min)" +
+                  (deliveryPolicy.FreeShippingThreshold is not null ? $" — **Frete Grátis** acima de R$ {deliveryPolicy.FreeShippingThreshold.Amount:0.00}!" : string.Empty)
+                : "• **Entrega e Retirada:** consulte sua taxa exata informando o endereço no link ou por aqui.";
+            var addrTxt = string.IsNullOrWhiteSpace(tenant.Address) ? string.Empty : $"\n• **Endereço:** {tenant.Address}";
+            return ($"{lead}Resumo prático da {tenant.TradeName}:\n• **Status agora:** {(isOpenNow ? "Aberto e atendendo!" : $"Fechado no momento ({statusDetailText})")}{addrTxt}\n{deliveryTxt}\n• **Pagamentos:** PIX (automático no link ou chave), Cartão e Dinheiro (com troco).\n\nQuer fazer seu pedido pelo link {menuOriginUrl} ou mandar os itens aqui pelo WhatsApp?", null, false);
         }
 
         // 2. Customer already sent WhatsApp order closing details (items + address/pickup or payment)
@@ -1758,14 +1833,14 @@ internal static class PitakoBotTrainingHelper
             var feeNote = deliveryPolicy is not null
                 ? $"Taxa base de entrega: R$ {deliveryPolicy.BaseFee.Amount:0.00} (ou grátis na retirada)."
                 : "Confirme se será Entrega (com endereço completo) ou Retirada.";
-            return ($"{timeGreeting}! Anotei os itens encontrados para o seu pedido na {tenant.TradeName}:\n{lines}\n\n{feeNote}\n✅ Já encaminhei seu resumo para nossa equipe confirmar aqui no WhatsApp na hora e enviar o PIX / separação! Se preferir finalizar automático na tela: {menuOriginUrl}", null, true);
+            return ($"{lead}Perfeito, anotei estes itens pro seu pedido na {tenant.TradeName}:\n{lines}\n\n{feeNote}\n✅ Já passei o resumo pra nossa equipe confirmar com você na hora e liberar PIX / separação! Se quiser finalizar automático com cálculo exato: {menuOriginUrl}", null, true);
         }
 
         // 3. Direct search for a specific Product / Category mentioned by customer
         if (matchedProducts.Count > 0)
         {
             var lines = string.Join("\n", matchedProducts.Select(FormatProductSummary));
-            return ($"{timeGreeting}! Encontrei estas opções na {tenant.TradeName}:\n{lines}\n\nQuer pedir algum deles (ou escolher outra coisa)?\n• Pelo cardápio completo: {menuOriginUrl}\n• Ou envie aqui: **item + quantidade + endereço (ou Retirada) + PIX/Cartão/Dinheiro** para fecharmos pelo WhatsApp!", null, false);
+            return ($"{lead}Temos sim! Dá uma olhada nas opções que temos na {tenant.TradeName}:\n{lines}\n\nQual deles você prefere? 😊 Se quiser fechar por aqui, me diga a quantidade, endereço (ou Retirada) e forma de pagamento — ou peça rápido em: {menuOriginUrl}", null, false);
         }
 
         // 4. Check trained FAQs by accent-free & typo-tolerant keywords or title words
@@ -1781,7 +1856,7 @@ internal static class PitakoBotTrainingHelper
 
             if (keywordHit || titleHit)
             {
-                return ($"{timeGreeting}! {faq.AnswerText.Trim()}", faq.QuestionTitle, true);
+                return ($"{lead}{faq.AnswerText.Trim()}", faq.QuestionTitle, true);
             }
         }
 
@@ -1790,34 +1865,28 @@ internal static class PitakoBotTrainingHelper
         if (words.Count is > 0 and <= 4 && words.All(w => greetingTokens.Contains(w) || w is "dia" or "tarde" or "noite" or "bem" or "td" or "blz"))
         {
             var customG = (training.WelcomeGreeting ?? string.Empty).Trim();
-            var topSuggestions = PickDiverseSuggestions(activeProducts, 3);
-            var previewPart = topSuggestions.Count > 0
-                ? $"\nDestaques de hoje:\n{string.Join("\n", topSuggestions.Select(FormatProductSummary))}"
-                : string.Empty;
             var intro = !string.IsNullOrWhiteSpace(customG)
-                ? (customG.Contains(menuUrl, StringComparison.OrdinalIgnoreCase)
-                    ? $"{timeGreeting}! {customG}{previewPart}"
-                    : $"{timeGreeting}! {customG}{previewPart}\n📲 Cardápio completo: {menuOriginUrl}")
-                : $"{timeGreeting}! Bem-vindo(a) à {tenant.TradeName}!{previewPart}\n📲 Peça pelo link: {menuOriginUrl}\n💬 Ou diga \"me indica algo\" / mande seu pedido por aqui!";
-            return (intro, null, !string.IsNullOrWhiteSpace(customG));
+                ? $"{timeGreeting}! {customG}"
+                : $"{timeGreeting}! Que bom falar com você! Bem-vindo(a) à {tenant.TradeName}!";
+            return ($"{intro}\n\n{QuickOptionsMenuBlock}", null, !string.IsNullOrWhiteSpace(customG));
         }
 
-        // 6. Explicit Link / Ver Cardápio / Menu request -> show real items + clickable link + ask which they liked
+        // 6. Explicit Link / Cardápio / Site request -> full showcase + link
         if (HasAnyFuzzyWord(words, "link", "cardapio", "menu", "catalogo", "vitrine", "site"))
         {
             var showcase = PickDiverseSuggestions(activeProducts, 6).Select(FormatProductSummary);
             var catLine = categories is { Count: > 1 }
                 ? $"\nCategorias: {string.Join(", ", categories.Take(8).Select(c => c.Name))}."
                 : string.Empty;
-            var highlight = activeProducts.Count > 0 ? $"\nPrincipais itens do nosso cardápio agora:\n{string.Join("\n", showcase)}" : string.Empty;
-            return ($"{timeGreeting}! Claro! Aqui estão alguns itens do cardápio da {tenant.TradeName}:{catLine}{highlight}\n\n📲 Para ver tudo completo com fotos: {menuOriginUrl}\n\nQual desses você mais gostou? 😊 Se quiser saber o mais barato, o mais vantajoso ou fechar por aqui mesmo, é só me falar!", null, true);
+            var highlight = activeProducts.Count > 0 ? $"\nPrincipais opções agora:\n{string.Join("\n", showcase)}" : string.Empty;
+            return ($"{lead}Aqui está o cardápio da {tenant.TradeName}:{catLine}{highlight}\n\n📲 Link completo com fotos: {menuOriginUrl}\n\nQual desses você mais gostou? 😊 Se quiser ajuda pra escolher ou um exemplo de pedido aqui no Zap, digite *4*!", null, true);
         }
 
         // 7. Order tracking query
         if (HasAnyFuzzyWord(words, "status", "cade", "rastrear", "acompanhar")
             && customerLastOrder is not null)
         {
-            return ($"{timeGreeting}! Seu último pedido conosco é o {customerLastOrder.OrderNumber} no valor de R$ {customerLastOrder.TotalAmount.Amount:0.00} e está com status: {customerLastOrder.Status}. Acompanhe ao vivo em: {menuUrl}?pedido={customerLastOrder.OrderNumber}", null, true);
+            return ($"{lead}Seu último pedido conosco é o {customerLastOrder.OrderNumber} no valor de R$ {customerLastOrder.TotalAmount.Amount:0.00} e está com status: **{customerLastOrder.Status}**. Você pode acompanhar ao vivo em: {menuUrl}?pedido={customerLastOrder.OrderNumber}", null, true);
         }
 
         // 8. Step-by-step WhatsApp buy tutorial & real example
@@ -1826,16 +1895,16 @@ internal static class PitakoBotTrainingHelper
             || normalizedText.Contains("passo a passo") || normalizedText.Contains("nao sei")
             || HasAnyFuzzyWord(words, "exemplo", "exemplos", "ensina", "comprar", "compra", "encomendar", "finalizar"))
         {
-            return (FormatWhatsAppBuyTutorial(timeGreeting, menuOriginUrl, activeProducts), null, true);
+            return (FormatWhatsAppBuyTutorial(lead, menuOriginUrl, activeProducts), null, true);
         }
 
-        // 9. Delivery fee / time / payment rules
+        // 9. Delivery fee / time
         if (HasAnyFuzzyWord(words, "entrega", "entregam", "taxa", "frete", "demora", "tempo", "motoboy"))
         {
             var policyMsg = deliveryPolicy is not null
-                ? $"{timeGreeting}! Aqui na {tenant.TradeName} entregamos em um raio de até {deliveryPolicy.MaxRadiusKm} km com tempo estimado de {deliveryPolicy.BaseEstimatedMinutes} min. A taxa base é R$ {deliveryPolicy.BaseFee.Amount:0.00}" +
-                  (deliveryPolicy.FreeShippingThreshold is not null ? $" e o frete sai GRÁTIS em pedidos acima de R$ {deliveryPolicy.FreeShippingThreshold.Amount:0.00}!" : "!") + $" Simule no link: {menuOriginUrl}"
-                : $"{timeGreeting}! Realizamos entregas na região e você confere a taxa exata ao preencher seu endereço no carrinho em {menuOriginUrl}.";
+                ? $"{lead}Entregamos em um raio de até {deliveryPolicy.MaxRadiusKm} km com tempo médio de {deliveryPolicy.BaseEstimatedMinutes} min. A taxa base é R$ {deliveryPolicy.BaseFee.Amount:0.00}" +
+                  (deliveryPolicy.FreeShippingThreshold is not null ? $" e o frete sai GRÁTIS em pedidos acima de R$ {deliveryPolicy.FreeShippingThreshold.Amount:0.00}!" : "!") + $" Você também pode simular pelo seu endereço em: {menuOriginUrl}"
+                : $"{lead}Fazemos entregas na região e você confere a taxa exata pelo endereço em {menuOriginUrl} (ou me diga seu bairro/rua por aqui!).";
             if (!string.IsNullOrWhiteSpace(training.StoreKnowledgeNotes))
                 policyMsg += $" {training.StoreKnowledgeNotes.Trim()}";
             return (policyMsg, null, !string.IsNullOrWhiteSpace(training.StoreKnowledgeNotes));
@@ -1844,7 +1913,7 @@ internal static class PitakoBotTrainingHelper
         // 10. Payment methods
         if (HasAnyFuzzyWord(words, "pix", "cartao", "credito", "debito", "dinheiro", "pagar", "pagamento", "troco"))
         {
-            var payMsg = $"{timeGreeting}! Na {tenant.TradeName} aceitamos PIX instantâneo na tela (ao fechar em {menuOriginUrl}), Cartão de Crédito/Débito e Dinheiro (com campo para troco).";
+            var payMsg = $"{lead}Aceitamos PIX instantâneo (automático na tela pelo link {menuOriginUrl} ou na entrega), Cartão Crédito/Débito e Dinheiro (basta avisar se precisar de troco).";
             if (!string.IsNullOrWhiteSpace(training.EmployeeDirectives))
                 payMsg += $" {training.EmployeeDirectives.Trim()}";
             return (payMsg, null, true);
@@ -1856,15 +1925,15 @@ internal static class PitakoBotTrainingHelper
             var promos = activeProducts.Where(p => p.PromotionalPrice is not null || (p.TagsCsv ?? "").Contains("promo", StringComparison.OrdinalIgnoreCase)).Take(3).ToList();
             var promoPart = promos.Count > 0 ? $"\nDestaques em oferta:\n{string.Join("\n", promos.Select(FormatProductSummary))}" : "";
             var msg = activeCoupons.Count > 0
-                ? $"{timeGreeting}! Aqui na {tenant.TradeName} temos o cupom ativo **{activeCoupons[0].Code}** para usar no carrinho em {menuOriginUrl}.{promoPart}"
-                : $"{timeGreeting}! Confira nossas ofertas especiais no cardápio da {tenant.TradeName}: {menuOriginUrl}{promoPart}";
-            return (msg, null, false);
+                ? $"{lead}Temos o cupom ativo **{activeCoupons[0].Code}** para usar no carrinho em {menuOriginUrl}.{promoPart}"
+                : $"{lead}Confira nossas promoções atuais no cardápio da {tenant.TradeName}: {menuOriginUrl}{promoPart}";
+            return (msg + "\n\nQual desses você mais gostou?", null, false);
         }
 
         // 12. Hours / Address
         if (HasAnyFuzzyWord(words, "hora", "horario", "aberto", "aberta", "fechado", "fechada", "funciona", "onde", "endereco", "local"))
         {
-            var info = $"{timeGreeting}! Aqui na {tenant.TradeName} {(isOpenNow ? "estamos abertos agora e preparando pedidos!" : $"estamos fechados no momento ({statusDetailText}).")} {(string.IsNullOrWhiteSpace(tenant.Address) ? "" : $"Nosso endereço fica em {tenant.Address}.")} Peça em: {menuOriginUrl}";
+            var info = $"{lead}Aqui na {tenant.TradeName} {(isOpenNow ? "estamos abertos agora e atendendo normalmente!" : $"estamos fechados no momento ({statusDetailText}).")} {(string.IsNullOrWhiteSpace(tenant.Address) ? "" : $"Nosso endereço fica em {tenant.Address}.")} Link do cardápio: {menuOriginUrl}";
             if (!string.IsNullOrWhiteSpace(training.StoreKnowledgeNotes))
                 info += $" {training.StoreKnowledgeNotes.Trim()}";
             return (info.Trim(), null, !string.IsNullOrWhiteSpace(training.StoreKnowledgeNotes));
@@ -1884,24 +1953,15 @@ internal static class PitakoBotTrainingHelper
                     x.Option.AdditionalPrice.Amount > 0
                         ? $"{x.Option.Name} (+R$ {x.Option.AdditionalPrice.Amount:0.00})"
                         : $"{x.Option.Name} ({x.Group.Name})"));
-                return ($"{timeGreeting}! Sim, trabalhamos com: {modList}. Monte e finalize seu pedido em {menuOriginUrl} ou me envie os itens + endereço + pagamento por aqui!", null, false);
+                return ($"{lead}Sim, trabalhamos com: {modList}! Você pode montar do seu jeito em {menuOriginUrl} ou mandar seu pedido completo por aqui.", null, false);
             }
         }
 
-        // 14. General helpful fallback — always suggest real items + crystal-clear closing instructions
-        var showcaseAll = PickDiverseSuggestions(activeProducts, 4);
-        var itemsText = showcaseAll.Count > 0
-            ? $"\nSugestões da {tenant.TradeName} agora:\n{string.Join("\n", showcaseAll.Select(FormatProductSummary))}"
-            : string.Empty;
-
-        var directivePart = !string.IsNullOrWhiteSpace(training.EmployeeDirectives)
-            ? $"\n{training.EmployeeDirectives.Trim()}"
-            : string.Empty;
-
-        return ($"{timeGreeting}! Aqui é o(a) {training.EmployeeRoleTitle} da {tenant.TradeName}!{itemsText}{directivePart}\n\n📲 Veja tudo e finalize com PIX: {menuOriginUrl}\n💬 Quer pedir algum item, saber outra coisa ou fechar pelo WhatsApp? Basta me responder com os itens + endereço (ou Retirada) + forma de pagamento (ou digite \"atendente\")!", null, !string.IsNullOrWhiteSpace(directivePart));
+        // 14. Natural fallback with clear Options Menu
+        return ($"{lead}Quero ter certeza de te ajudar certinho aqui na {tenant.TradeName}! Pode me contar o que você procura ou escolher uma opção abaixo:\n\n{QuickOptionsMenuBlock}", null, false);
     }
 
-    private static string FormatWhatsAppBuyTutorial(string timeGreeting, string menuOriginUrl, IReadOnlyList<Product> activeProducts)
+    private static string FormatWhatsAppBuyTutorial(string leadPrefix, string menuOriginUrl, IReadOnlyList<Product> activeProducts)
     {
         var exampleProd = activeProducts.FirstOrDefault();
         var exampleItemText = exampleProd is null
@@ -1909,7 +1969,7 @@ internal static class PitakoBotTrainingHelper
             : (exampleProd.Variations.Any(v => v.IsActive)
                 ? $"1x {exampleProd.Name} ({exampleProd.Variations.First(v => v.IsActive).Name})"
                 : $"1x {exampleProd.Name}");
-        return $"{timeGreeting}! É super fácil comprar aqui pelo WhatsApp! Veja o passo a passo:\n\n1️⃣ Escolha o produto e quantidade (se quiser ver fotos ou montar, acesse {menuOriginUrl})\n2️⃣ Me informe seu **endereço completo** (ou diga **Retirada no balcão**)\n3️⃣ Diga a forma de pagamento: **PIX**, **Cartão** ou **Dinheiro** (com troco se precisar)\n\n📌 **Exemplo pronto de mensagem que você pode mandar aqui:**\n👉 \"Quero {exampleItemText}, entregar na Rua Exemplo nº 120 (Centro), pago no PIX\"\n\nQual item do cardápio você quer que eu separe para você? 😊";
+        return $"{leadPrefix}É bem simples fechar sua compra por aqui! Funciona assim em 3 passinhos:\n\n1️⃣ Escolha o produto e quantidade (para ver fotos e preços completos, acesse {menuOriginUrl})\n2️⃣ Me diga seu **endereço completo** (ou **Retirada no balcão**)\n3️⃣ Informe a forma de pagamento: **PIX**, **Cartão** ou **Dinheiro** (com troco se precisar)\n\n📌 **Exemplo pronto de mensagem para você mandar:**\n👉 \"Quero {exampleItemText}, entregar na Rua Exemplo nº 120 (Centro), pago no PIX\"\n\nQual produto você quer que eu separe pra você agora? 😊";
     }
 
     private static List<string> SplitChunks(string input, int maxChunkSize)

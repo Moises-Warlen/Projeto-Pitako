@@ -1057,7 +1057,8 @@ public static partial class PitakoStoreSuiteEndpoints
             var wantsExitToBot = normIncoming is "sair" or "voltar" or "menu" or "bot"
                 || normIncoming.Contains("voltar pro bot") || normIncoming.Contains("voltar ao bot")
                 || normIncoming.Contains("sair do atendimento") || normIncoming.Contains("cancelar atendimento");
-            var wantsHuman = !wantsExitToBot && (lowerIncoming.Contains("atendente") || lowerIncoming.Contains("humano") || lowerIncoming.Contains("gerente") || normIncoming.Contains("falar com alguem"));
+            var wantsHuman = !wantsExitToBot && (normIncoming is "6" or "opcao 6" or "numero 6"
+                || lowerIncoming.Contains("atendente") || lowerIncoming.Contains("humano") || lowerIncoming.Contains("gerente") || normIncoming.Contains("falar com alguem"));
             var hasOrderClosingDetails = !wantsExitToBot && PitakoBotTrainingHelper.HasWhatsAppOrderClosingSignals(text);
 
             string? outgoingReply = null;
@@ -1112,7 +1113,7 @@ public static partial class PitakoStoreSuiteEndpoints
                 var opStatus = StoreOperatingHoursHelper.Evaluate(pub?.OperatingHoursJson, pub?.IsTemporarilyPaused ?? false, pub?.PauseReason, clock.UtcNow);
                 var recentOrders = await orderRepo.ListRecentAllAsync(40, ct);
                 var customerLastOrder = recentOrders.FirstOrDefault(o => !string.IsNullOrWhiteSpace(o.CustomerPhone) && NormalizeDigits(o.CustomerPhone) == phoneDigits);
-                var historyLines = conv.Messages.OrderBy(m => m.SentAtUtc).TakeLast(6).Select(m => $"{(m.Direction == WhatsAppMessageDirection.Inbound ? "Cliente" : "Atendente")}: {m.ContentText}").ToList();
+                var historyLines = conv.Messages.OrderBy(m => m.SentAtUtc).SkipLast(1).TakeLast(6).Select(m => $"{(m.Direction == WhatsAppMessageDirection.Inbound ? "Cliente" : "Atendente")}: {m.ContentText}").ToList();
 
                 var aiResult = await PitakoBotTrainingHelper.GenerateAiEmployeeReplyAsync(
                     text.Trim(), tenant, opStatus.IsOpenNow, opStatus.DetailText, allCategories, allProducts, allModifiers, deliveryPolicy, activeCoupons, customerLastOrder, training, settingRepo, protector, configuration, historyLines, clock.UtcNow, ct, publicMenuUrl);
@@ -1354,14 +1355,16 @@ public static partial class PitakoStoreSuiteEndpoints
                 var formatted = ops.AutoReplyWhenClosedMessage.Replace("{HORARIO}", opStatus.DetailText, StringComparison.OrdinalIgnoreCase);
                 conv.RecordOutbound(WhatsAppMessageDirection.OutboundAiGrounded, null, formatted, true, null, true, clock.UtcNow);
             }
-            else if (lowerText.Contains("atendente") || lowerText.Contains("humano") || lowerText.Contains("gerente") || isComplaint)
+            else if (PitakoBotTrainingHelper.NormalizeSearchText(textTrimmed) is "6" or "opcao 6" or "numero 6"
+                || lowerText.Contains("atendente") || lowerText.Contains("humano") || lowerText.Contains("gerente") || isComplaint)
             {
                 var greeting = PitakoBotTrainingHelper.GetBrazilGreeting(clock.UtcNow);
+                var leadHandoff = conv.Messages.Count > 1 ? string.Empty : $"{greeting}! ";
                 conv.RequestHumanHandoff(isComplaint ? "Ouvidoria / Reclamação registrada no chat" : "Cliente solicitou atendimento humano", clock.UtcNow);
                 conv.RecordOutbound(
                     WhatsAppMessageDirection.OutboundTraditionalBot,
                     null,
-                    $"{greeting}! Já avisei nossa equipe e transferi seu atendimento para um atendente humano da {tenant.TradeName}. Se preferir sair da fila e voltar comigo no automático, digite *VOLTAR* ou *SAIR*!",
+                    $"{leadHandoff}Já avisei nossa equipe e transferi seu atendimento para um atendente humano da {tenant.TradeName}. Se preferir sair da fila e voltar comigo no automático, digite *VOLTAR* ou *SAIR*!",
                     true,
                     null,
                     true,
@@ -1383,6 +1386,7 @@ public static partial class PitakoStoreSuiteEndpoints
                     : null;
                 var historyLines = conv.Messages
                     .OrderBy(m => m.SentAtUtc)
+                    .SkipLast(1)
                     .TakeLast(6)
                     .Select(m => $"{(m.Direction == WhatsAppMessageDirection.Inbound ? "Cliente" : "Atendente")}: {m.ContentText}")
                     .ToList();
