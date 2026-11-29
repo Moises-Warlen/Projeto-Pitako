@@ -13,14 +13,10 @@ jobs:
     steps:
       - name: Ping Pitako API Health
         env:
-          PITAKO_API_HEALTH_URL: ${{ vars.PITAKO_API_HEALTH_URL || secrets.PITAKO_API_HEALTH_URL }}
+          PITAKO_API_HEALTH_URL: ${{ vars.PITAKO_API_HEALTH_URL || secrets.PITAKO_API_HEALTH_URL || 'https://pitako-api.onrender.com/health' }}
         run: |
-          if [ -n "$PITAKO_API_HEALTH_URL" ]; then
-            echo "Pinging Pitako API: $PITAKO_API_HEALTH_URL"
-            curl -fsSL --retry 1 --max-time 60 "$PITAKO_API_HEALTH_URL" || echo "Pitako API ping returned non-200 (container may still be waking)"
-          else
-            echo "PITAKO_API_HEALTH_URL not configured in GitHub Repository Variables/Secrets yet."
-          fi
+          echo "Pinging Pitako API: $PITAKO_API_HEALTH_URL"
+          curl -fsSL --retry 1 --max-time 60 "$PITAKO_API_HEALTH_URL" || echo "Pitako API ping returned non-200 (container may still be waking)"
 
       - name: Ping Evolution API WhatsApp Bot (Render)
         env:
