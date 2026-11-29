@@ -45,10 +45,27 @@ internal sealed class WhatsAppQrSessionState
     public string QrPayload { get; set; } = string.Empty;
     public string PairingCode { get; set; } = string.Empty;
     public string Status { get; set; } = "Disconnected";
+    public string Provider { get; set; } = "SandboxDirectLink";
+    public bool BridgeConfigured { get; set; }
     public string? PairedPhone { get; set; }
     public DateTimeOffset? CreatedAtUtc { get; set; }
     public DateTimeOffset? ExpiresAtUtc { get; set; }
 }
+
+internal sealed class WhatsAppBridgeConfig
+{
+    public string BridgeUrl { get; set; } = string.Empty;
+    public string InstanceName { get; set; } = string.Empty;
+    public string MaskedApiKey { get; set; } = string.Empty;
+}
+
+internal sealed record EvolutionConnectOutcome(
+    bool Success,
+    string? QrCodeText,
+    string? QrBase64,
+    string? PairingCode,
+    bool AlreadyConnected,
+    string? ErrorMessage);
 
 internal sealed record BotTrainingBundleDto(
     string AssistantPersona,
@@ -286,6 +303,215 @@ internal static class PitakoBotTrainingHelper
     {
         await UpsertSettingAsync(repo, $"wa_qr:{tenantId:N}", JsonSerializer.Serialize(qrState, JsonOpts), $"Sessão QR WhatsApp tenant {tenantId:N}", utcNow, ct);
         await repo.SaveChangesAsync(ct);
+    }
+
+    public static async Task<(WhatsAppBridgeConfig Config, string? ApiKey, bool FromGlobalEnv)> LoadBridgeConfigAsync(
+        IGlobalSettingRepository repo,
+        IWhatsAppSecretProtector protector,
+        IConfiguration? configuration,
+        Guid tenantId,
+        string? defaultSlug,
+        CancellationToken ct)
+    {
+        var metaSetting = await repo.FindByKeyAsync($"wa_bridge:{tenantId:N}", ct);
+        WhatsAppBridgeConfig cfg = new() { InstanceName = string.IsNullOrWhiteSpace(defaultSlug) ? $"pitako-{tenantId:N}"[..16] : defaultSlug.Trim() };
+        if (metaSetting is not null && !string.IsNullOrWhiteSpace(metaSetting.Value))
+        {
+            try
+            {
+                var parsed = JsonSerializer.Deserialize<WhatsAppBridgeConfig>(metaSetting.Value, JsonOpts);
+                if (parsed is not null)
+                    cfg = parsed;
+            }
+            catch { }
+        }
+
+        string? decryptedKey = null;
+        var secretSetting = await repo.FindByKeyAsync($"wa_bridge_secret:{tenantId:N}", ct);
+        if (secretSetting is not null && !string.IsNullOrWhiteSpace(secretSetting.Value))
+        {
+            try { decryptedKey = protector.Unprotect(secretSetting.Value); } catch { }
+        }
+
+        if (!string.IsNullOrWhiteSpace(cfg.BridgeUrl) && !string.IsNullOrWhiteSpace(decryptedKey))
+            return (cfg, decryptedKey, false);
+
+        var envUrl = configuration?["PITAKO_WA_BRIDGE_URL"] ?? Environment.GetEnvironmentVariable("PITAKO_WA_BRIDGE_URL");
+        var envKey = configuration?["PITAKO_WA_BRIDGE_APIKEY"] ?? Environment.GetEnvironmentVariable("PITAKO_WA_BRIDGE_APIKEY");
+        if (!string.IsNullOrWhiteSpace(envUrl) && !string.IsNullOrWhiteSpace(envKey))
+        {
+            var inst = string.IsNullOrWhiteSpace(cfg.InstanceName) ? (defaultSlug ?? tenantId.ToString("N")[..10]) : cfg.InstanceName;
+            return (new WhatsAppBridgeConfig
+            {
+                BridgeUrl = envUrl.Trim().TrimEnd('/'),
+                InstanceName = inst,
+                MaskedApiKey = envKey.Length <= 8 ? "****" : $"{envKey[..4]}****{envKey[^4..]}"
+            }, envKey.Trim(), true);
+        }
+
+        return (cfg, decryptedKey, false);
+    }
+
+    public static async Task SaveBridgeConfigAsync(
+        IGlobalSettingRepository repo,
+        IWhatsAppSecretProtector protector,
+        Guid tenantId,
+        string? bridgeUrl,
+        string? instanceName,
+        string? rawApiKey,
+        DateTimeOffset utcNow,
+        CancellationToken ct)
+    {
+        var cleanUrl = (bridgeUrl ?? string.Empty).Trim().TrimEnd('/');
+        var cleanInst = (instanceName ?? string.Empty).Trim();
+        var prev = await repo.FindByKeyAsync($"wa_bridge:{tenantId:N}", ct);
+        WhatsAppBridgeConfig? prevParsed = null;
+        if (prev is not null && !string.IsNullOrWhiteSpace(prev.Value))
+        {
+            try { prevParsed = JsonSerializer.Deserialize<WhatsAppBridgeConfig>(prev.Value, JsonOpts); } catch { }
+        }
+
+        var nextMasked = prevParsed?.MaskedApiKey ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(cleanUrl))
+        {
+            await UpsertSettingAsync(repo, $"wa_bridge:{tenantId:N}", JsonSerializer.Serialize(new WhatsAppBridgeConfig(), JsonOpts), "Bridge WhatsApp", utcNow, ct);
+            await UpsertSettingAsync(repo, $"wa_bridge_secret:{tenantId:N}", string.Empty, "Bridge API Key", utcNow, ct);
+            await repo.SaveChangesAsync(ct);
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(rawApiKey) && !rawApiKey.Contains('*', StringComparison.Ordinal))
+        {
+            var cleanKey = rawApiKey.Trim();
+            nextMasked = cleanKey.Length <= 8 ? "****" : $"{cleanKey[..4]}****{cleanKey[^4..]}";
+            await UpsertSettingAsync(repo, $"wa_bridge_secret:{tenantId:N}", protector.Protect(cleanKey), "Bridge API Key", utcNow, ct);
+        }
+
+        var nextCfg = new WhatsAppBridgeConfig
+        {
+            BridgeUrl = cleanUrl,
+            InstanceName = string.IsNullOrWhiteSpace(cleanInst) ? $"pitako-{tenantId:N}"[..16] : cleanInst,
+            MaskedApiKey = nextMasked
+        };
+        await UpsertSettingAsync(repo, $"wa_bridge:{tenantId:N}", JsonSerializer.Serialize(nextCfg, JsonOpts), "Bridge WhatsApp", utcNow, ct);
+        await repo.SaveChangesAsync(ct);
+    }
+
+    public static async Task<EvolutionConnectOutcome> CallEvolutionConnectAsync(
+        string bridgeUrl,
+        string apiKey,
+        string instanceName,
+        string? webhookUrl,
+        CancellationToken ct)
+    {
+        try
+        {
+            var baseUrl = bridgeUrl.TrimEnd('/');
+            // Ensure instance exists (Evolution API v1/v2 compatible)
+            using (var createReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/instance/create"))
+            {
+                createReq.Headers.TryAddWithoutValidation("apikey", apiKey);
+                var payload = new
+                {
+                    instanceName,
+                    qrcode = true,
+                    integration = "WHATSAPP-BAILEYS",
+                    webhook = string.IsNullOrWhiteSpace(webhookUrl) ? null : new { url = webhookUrl, byEvents = false, base64 = false, events = new[] { "MESSAGES_UPSERT", "CONNECTION_UPDATE" } }
+                };
+                createReq.Content = new StringContent(JsonSerializer.Serialize(payload, JsonOpts), Encoding.UTF8, "application/json");
+                try { await SharedHttp.SendAsync(createReq, ct); } catch { /* ignore if already exists */ }
+            }
+
+            using var connectReq = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/instance/connect/{Uri.EscapeDataString(instanceName)}");
+            connectReq.Headers.TryAddWithoutValidation("apikey", apiKey);
+            using var resp = await SharedHttp.SendAsync(connectReq, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (!resp.IsSuccessStatusCode)
+                return new EvolutionConnectOutcome(false, null, null, null, false, $"Bridge retornou HTTP {(int)resp.StatusCode}: {(body.Length > 180 ? body[..180] : body)}");
+
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            string? qrCode = null;
+            string? base64 = null;
+            string? pairingCode = null;
+            if (root.TryGetProperty("code", out var cEl)) qrCode = cEl.GetString();
+            if (root.TryGetProperty("base64", out var bEl)) base64 = bEl.GetString();
+            if (root.TryGetProperty("pairingCode", out var pEl)) pairingCode = pEl.GetString();
+            if (string.IsNullOrWhiteSpace(qrCode) && root.TryGetProperty("qrcode", out var qObj) && qObj.ValueKind == JsonValueKind.Object)
+            {
+                if (qObj.TryGetProperty("code", out var c2)) qrCode = c2.GetString();
+                if (qObj.TryGetProperty("base64", out var b2)) base64 = b2.GetString();
+            }
+
+            var connected = root.TryGetProperty("instance", out var instEl) &&
+                instEl.TryGetProperty("state", out var stEl) &&
+                string.Equals(stEl.GetString(), "open", StringComparison.OrdinalIgnoreCase);
+
+            return new EvolutionConnectOutcome(true, qrCode, base64, pairingCode, connected, null);
+        }
+        catch (Exception ex)
+        {
+            return new EvolutionConnectOutcome(false, null, null, null, false, $"Não foi possível conectar na Bridge ({bridgeUrl}): {ex.Message}");
+        }
+    }
+
+    public static async Task<(bool Connected, string StateLabel)> CheckEvolutionConnectionAsync(
+        string bridgeUrl,
+        string apiKey,
+        string instanceName,
+        CancellationToken ct)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"{bridgeUrl.TrimEnd('/')}/instance/connectionState/{Uri.EscapeDataString(instanceName)}");
+            req.Headers.TryAddWithoutValidation("apikey", apiKey);
+            using var resp = await SharedHttp.SendAsync(req, ct);
+            if (!resp.IsSuccessStatusCode)
+                return (false, $"HTTP {(int)resp.StatusCode}");
+
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+            var root = doc.RootElement;
+            var state = root.TryGetProperty("instance", out var inst) && inst.TryGetProperty("state", out var st)
+                ? st.GetString()
+                : root.TryGetProperty("state", out var st2) ? st2.GetString() : null;
+            var ok = string.Equals(state, "open", StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(state, "connected", StringComparison.OrdinalIgnoreCase);
+            return (ok, state ?? "close");
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
+    }
+
+    public static async Task<(bool Sent, string? Detail)> SendEvolutionTextAsync(
+        string bridgeUrl,
+        string apiKey,
+        string instanceName,
+        string phoneDigits,
+        string text,
+        CancellationToken ct)
+    {
+        try
+        {
+            var number = new string((phoneDigits ?? string.Empty).Where(char.IsDigit).ToArray());
+            if (!number.StartsWith("55", StringComparison.Ordinal) && number.Length <= 11)
+                number = "55" + number;
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{bridgeUrl.TrimEnd('/')}/message/sendText/{Uri.EscapeDataString(instanceName)}");
+            req.Headers.TryAddWithoutValidation("apikey", apiKey);
+            var payload = new { number, text };
+            req.Content = new StringContent(JsonSerializer.Serialize(payload, JsonOpts), Encoding.UTF8, "application/json");
+            using var resp = await SharedHttp.SendAsync(req, ct);
+            if (resp.IsSuccessStatusCode)
+                return (true, "Enviado via Bridge WhatsApp Web");
+            var err = await resp.Content.ReadAsStringAsync(ct);
+            return (false, $"Bridge HTTP {(int)resp.StatusCode}: {(err.Length > 150 ? err[..150] : err)}");
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
     }
 
     public static async Task<List<BotFeedbackRecord>> LoadFeedbacksAsync(

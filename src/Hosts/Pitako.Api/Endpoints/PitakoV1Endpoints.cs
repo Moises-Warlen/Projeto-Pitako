@@ -554,21 +554,31 @@ public static class PitakoV1Endpoints
                     return ApiSecurityGuard.ProblemFromError(res.Error);
 
                 var plan = await planRepo.FindByIdAsync(req.PlanId, ct);
-                var smtpCfg = await emailSvc.GetSettingsAsync(ct);
-                var webBase = emailSvc.ResolveWebBaseUrl(smtpCfg, http.Request);
-                await emailSvc.SendAsync(
-                    req.BillingEmail,
-                    "Boas-vindas — Seu cadastro na plataforma foi criado!",
-                    $"Olá {req.CustomerName}!\n\nSeja bem-vindo(a)! Seu cadastro foi criado com sucesso no plano {plan?.Name ?? "Selecionado"}.\n\nAssim que sua loja for ativada, acesse seu painel em: {webBase}/login\nQualquer dúvida, use a opção \"Esqueci minha senha\" na tela de login informando este e-mail cadastrado ({req.BillingEmail}).",
-                    kind: "WelcomeCustomer",
-                    ct: ct);
+                EmailOutboxEntry? mailEntry = null;
+                try
+                {
+                    var smtpCfg = await emailSvc.GetSettingsAsync(ct);
+                    var webBase = emailSvc.ResolveWebBaseUrl(smtpCfg, http.Request);
+                    mailEntry = await emailSvc.SendAsync(
+                        req.BillingEmail,
+                        "Boas-vindas — Seu cadastro na plataforma foi criado!",
+                        $"Olá {req.CustomerName}!\n\nSeja bem-vindo(a)! Seu cadastro foi criado com sucesso no plano {plan?.Name ?? "Selecionado"}.\n\nAssim que sua loja for ativada, acesse seu painel em: {webBase}/login\nQualquer dúvida, use a opção \"Esqueci minha senha\" na tela de login informando este e-mail cadastrado ({req.BillingEmail}).",
+                        kind: "WelcomeCustomer",
+                        ct: ct);
+                }
+                catch
+                {
+                    // Falha de e-mail não pode anular o cadastro já confirmado no banco
+                }
 
                 return Results.Created($"/api/v1/master/customers/{res.Value.Customer.Id}", new
                 {
                     customerId = res.Value.Customer.Id,
                     subscriptionId = res.Value.Subscription.Id,
                     status = res.Value.Subscription.Status,
-                    welcomeEmailSent = true
+                    welcomeEmailSent = mailEntry?.DeliveryStatus == "SentSmtp",
+                    welcomeEmailStatus = mailEntry?.DeliveryStatus ?? "QueuedOutboxFallback",
+                    welcomeEmailError = mailEntry?.ErrorDetail
                 });
             }
             finally
@@ -600,17 +610,55 @@ public static class PitakoV1Endpoints
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
             if (err is not null) return err;
             var current = await emailSvc.GetSettingsAsync(ct);
+            var cleanPassword = string.IsNullOrWhiteSpace(req.Password)
+                ? current.Password
+                : PitakoEmailService.NormalizeSmtpPassword(req.Host, req.Password);
             var next = new EmailSmtpSettingsDto(
                 req.Host,
                 req.Port,
                 req.UseSsl,
                 req.Username,
-                string.IsNullOrWhiteSpace(req.Password) ? current.Password : req.Password,
+                cleanPassword,
                 req.FromEmail,
                 req.FromName,
                 req.PublicWebBaseUrl);
             await emailSvc.SaveSettingsAsync(next, user!.Id, ct);
-            return Results.Ok(new { saved = true });
+            var saved = await emailSvc.GetSettingsAsync(ct);
+            return Results.Ok(new
+            {
+                saved = true,
+                effectiveFromEmail = PitakoEmailService.ResolveEffectiveFromEmail(saved)
+            });
+        });
+
+        master.MapPost("/email-test", async (
+            TestSmtpEmailReq req,
+            ApiSecurityGuard guard,
+            PitakoEmailService emailSvc,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            if (err is not null) return err;
+
+            if (string.IsNullOrWhiteSpace(req.ToEmail) || !req.ToEmail.Contains('@'))
+                return ApiSecurityGuard.ProblemFromError(Error.Validation("Email.Invalid", "Informe um e-mail de destino válido para testar o SMTP."));
+
+            var cfg = await emailSvc.GetSettingsAsync(ct);
+            var entry = await emailSvc.SendAsync(
+                req.ToEmail.Trim(),
+                "Teste de Envio SMTP — Plataforma PITAKO",
+                $"Este é um e-mail de teste real enviado pela Plataforma PITAKO via servidor SMTP ({cfg.Host}:{cfg.Port}).\nSe você recebeu esta mensagem, o envio automático de boas-vindas, reset de senha e alertas de vencimento está 100% operacional!",
+                kind: "SmtpConnectionTest",
+                ct: ct);
+
+            return Results.Ok(new
+            {
+                deliveryStatus = entry.DeliveryStatus,
+                errorDetail = entry.ErrorDetail,
+                effectiveFromEmail = PitakoEmailService.ResolveEffectiveFromEmail(cfg),
+                sentSmtp = entry.DeliveryStatus == "SentSmtp"
+            });
         });
 
         master.MapGet("/email-outbox", async (ApiSecurityGuard guard, PitakoEmailService emailSvc, HttpContext http, CancellationToken ct) =>
@@ -2988,6 +3036,7 @@ public sealed record StoreLoginReq(string StoreSlug, string Email, string Passwo
 public sealed record PasswordRecoveryReq(string Email, string? StoreSlug = null, string? WebBaseUrl = null);
 public sealed record CompletePasswordResetReq(string Token, string NewPassword);
 public sealed record SaveEmailSmtpReq(string Host, int Port, bool UseSsl, string Username, string? Password, string FromEmail, string FromName, string PublicWebBaseUrl);
+public sealed record TestSmtpEmailReq(string ToEmail);
 public sealed record CreateMasterPlanReq(string Code, string Name, decimal PriceAmount, string? Description = null, int TrialDays = 14, bool IsUnlimited = false, int? MaxEstablishments = null, int? MaxUnits = null, int? MaxMarketplaces = null, int? MaxUsers = null, int? MaxDevices = null, int? MaxSessions = null, int? MaxMonthlyOrders = null, IReadOnlyList<string>? EnabledModules = null, bool? IsActive = null, int? BillingCycle = null);
 public sealed record CreateCustomerSubReq(string CustomerName, string DocumentNumber, string BillingEmail, string? Phone, Guid PlanId, bool StartWithTrial = false);
 public sealed record ConfirmCustomerPaidReq(string? PaymentMethod = null, string? Reference = null);

@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { PitakoBrandShell } from "@/components/PitakoBrandShell";
+import { ConfirmActionModal } from "@/components/ConfirmActionModal";
 import { MasterSaasUsersTab, MasterStoreUsersModal } from "@/components/master/MasterUsersAndStoreAccess";
 import { apiFetch, loadSession } from "@/lib/api";
 import { getStoreRoleDefaultModules, STORE_PERMISSION_MODULES, STORE_ROLES } from "@/lib/permissionsCatalog";
@@ -144,7 +145,17 @@ export default function MasterPanelPage() {
   const [smtpFromEmail, setSmtpFromEmail] = useState("noreply@pitako.com.br");
   const [smtpFromName, setSmtpFromName] = useState("Plataforma PITAKO");
   const [smtpWebBase, setSmtpWebBase] = useState("http://localhost:3000");
-  const [emailOutbox, setEmailOutbox] = useState<Array<{ id: string; sentAtUtc: string; toEmail: string; subject: string; bodyText: string; kind: string; deliveryStatus: string }>>([]);
+  const [smtpTestEmail, setSmtpTestEmail] = useState("");
+  const [testingSmtp, setTestingSmtp] = useState(false);
+  const [emailOutbox, setEmailOutbox] = useState<Array<{ id: string; sentAtUtc: string; toEmail: string; subject: string; bodyText: string; kind: string; deliveryStatus: string; errorDetail?: string | null }>>([]);
+
+  const [confirmDialog, setConfirmDialog] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   function notifyAction(message: string, kind: "success" | "error" = "success") {
     setFeedback(message);
@@ -297,7 +308,7 @@ export default function MasterPanelPage() {
       apiFetch<MasterOverviewResponse>("/api/v1/master/customers", {}, session.accessToken),
       apiFetch<MasterIndicatorsDto>("/api/v1/master/overview-indicators", {}, session.accessToken),
       apiFetch<{ host: string; port: number; useSsl: boolean; username: string; fromEmail: string; fromName: string; publicWebBaseUrl: string }>("/api/v1/master/email-settings", {}, session.accessToken),
-      apiFetch<Array<{ id: string; sentAtUtc: string; toEmail: string; subject: string; bodyText: string; kind: string; deliveryStatus: string }>>("/api/v1/master/email-outbox", {}, session.accessToken),
+      apiFetch<{ id: string; sentAtUtc: string; toEmail: string; subject: string; bodyText: string; kind: string; deliveryStatus: string; errorDetail?: string | null }[]>("/api/v1/master/email-outbox", {}, session.accessToken),
       apiFetch<{ hasGlobalAiKey: boolean; maskedKey?: string | null }>("/api/v1/master/ai-settings", {}, session.accessToken)
     ]);
 
@@ -576,19 +587,25 @@ export default function MasterPanelPage() {
     });
   }
 
-  async function handleDeleteStore(est: EstablishmentRow) {
-    if (!window.confirm(`Tem certeza que deseja excluir a loja "${est.tradeName}" (${est.slug})?`)) return;
-    const session = loadSession();
-    if (!session) return;
-    const res = await apiFetch(`/api/v1/master/establishments/${est.id}`, { method: "DELETE" }, session.accessToken);
-    if (res.ok) {
-      if (editingStoreId === est.id) resetStoreForm();
-      await refreshAll();
-      router.refresh();
-      notifyAction(`Loja '${est.tradeName}' excluída com sucesso!`);
-    } else {
-      notifyAction(res.errorMessage || "Erro ao excluir loja.", "error");
-    }
+  function handleDeleteStore(est: EstablishmentRow) {
+    setConfirmDialog({
+      title: "Excluir Loja",
+      message: `Tem certeza que deseja excluir a loja "${est.tradeName}" (${est.slug})?`,
+      confirmLabel: "Excluir Loja",
+      onConfirm: async () => {
+        const session = loadSession();
+        if (!session) return;
+        const res = await apiFetch(`/api/v1/master/establishments/${est.id}`, { method: "DELETE" }, session.accessToken);
+        if (res.ok) {
+          if (editingStoreId === est.id) resetStoreForm();
+          await refreshAll();
+          router.refresh();
+          notifyAction(`Loja '${est.tradeName}' excluída com sucesso!`);
+        } else {
+          notifyAction(res.errorMessage || "Erro ao excluir loja.", "error");
+        }
+      }
+    });
   }
 
   async function handleEnsureDefaultPlans(targetCode?: string, goToCustomers = false) {
@@ -723,19 +740,25 @@ export default function MasterPanelPage() {
     });
   }
 
-  async function handleDeleteSegment(seg: SegmentOption) {
-    if (!window.confirm(`Excluir a modalidade "${seg.displayName}"?`)) return;
-    const session = loadSession();
-    if (!session) return;
-    const res = await apiFetch(`/api/v1/master/segments/${encodeURIComponent(seg.code)}`, { method: "DELETE" }, session.accessToken);
-    if (res.ok) {
-      if (editingSegCode === seg.code) resetSegmentForm();
-      await refreshAll();
-      router.refresh();
-      notifyAction(`Modalidade '${seg.displayName}' removida!`);
-    } else {
-      notifyAction(res.errorMessage || "Erro ao excluir modalidade.", "error");
-    }
+  function handleDeleteSegment(seg: SegmentOption) {
+    setConfirmDialog({
+      title: "Remover Modalidade",
+      message: `Deseja realmente excluir a modalidade "${seg.displayName}"?`,
+      confirmLabel: "Remover Modalidade",
+      onConfirm: async () => {
+        const session = loadSession();
+        if (!session) return;
+        const res = await apiFetch(`/api/v1/master/segments/${encodeURIComponent(seg.code)}`, { method: "DELETE" }, session.accessToken);
+        if (res.ok) {
+          if (editingSegCode === seg.code) resetSegmentForm();
+          await refreshAll();
+          router.refresh();
+          notifyAction(`Modalidade '${seg.displayName}' removida!`);
+        } else {
+          notifyAction(res.errorMessage || "Erro ao excluir modalidade.", "error");
+        }
+      }
+    });
   }
 
   // --- Ações Clientes / Donos ---
@@ -820,7 +843,12 @@ export default function MasterPanelPage() {
       return;
     }
 
-    const res = await apiFetch<{ customerId: string }>(
+    const res = await apiFetch<{
+      customerId: string;
+      welcomeEmailSent?: boolean;
+      welcomeEmailStatus?: string;
+      welcomeEmailError?: string | null;
+    }>(
       "/api/v1/master/customers-subscriptions",
       {
         method: "POST",
@@ -842,26 +870,39 @@ export default function MasterPanelPage() {
       resetCustomerForm();
       await refreshAll();
       router.refresh();
-      notifyAction(`Cliente / Dono '${savedName}' cadastrado! E-mail de boas-vindas enviado.`);
+      if (res.data.welcomeEmailSent) {
+        notifyAction(`Cliente / Dono '${savedName}' cadastrado e e-mail enviado via SMTP!`);
+      } else if (res.data.welcomeEmailError) {
+        notifyAction(`Cliente '${savedName}' cadastrado! Porém o SMTP falhou: ${res.data.welcomeEmailError}`, "error");
+      } else {
+        notifyAction(`Cliente / Dono '${savedName}' cadastrado (e-mail salvo na Caixa de Saída).`);
+      }
     } else {
+      await refreshAll();
       notifyAction(res.errorMessage || "Erro ao cadastrar cliente.", "error");
     }
     });
   }
 
-  async function handleDeleteCustomer(c: CustomerRow) {
-    if (!window.confirm(`Excluir o cliente "${c.customerName}"?`)) return;
-    const session = loadSession();
-    if (!session) return;
-    const res = await apiFetch(`/api/v1/master/customers/${c.id}`, { method: "DELETE" }, session.accessToken);
-    if (res.ok) {
-      if (editingCustomerId === c.id) resetCustomerForm();
-      await refreshAll();
-      router.refresh();
-      notifyAction(`Cliente / Dono '${c.customerName}' excluído!`);
-    } else {
-      notifyAction(res.errorMessage || "Erro ao excluir cliente.", "error");
-    }
+  function handleDeleteCustomer(c: CustomerRow) {
+    setConfirmDialog({
+      title: "Excluir Cliente / Dono",
+      message: `Deseja realmente excluir o cliente "${c.customerName}"?`,
+      confirmLabel: "Excluir Cliente",
+      onConfirm: async () => {
+        const session = loadSession();
+        if (!session) return;
+        const res = await apiFetch(`/api/v1/master/customers/${c.id}`, { method: "DELETE" }, session.accessToken);
+        if (res.ok) {
+          if (editingCustomerId === c.id) resetCustomerForm();
+          await refreshAll();
+          router.refresh();
+          notifyAction(`Cliente / Dono '${c.customerName}' excluído!`);
+        } else {
+          notifyAction(res.errorMessage || "Erro ao excluir cliente.", "error");
+        }
+      }
+    });
   }
 
   // --- Ações Planos & Módulos ---
@@ -951,19 +992,25 @@ export default function MasterPanelPage() {
     });
   }
 
-  async function handleDeletePlan(p: PlanItem) {
-    if (!window.confirm(`Excluir o plano "${p.name}"?`)) return;
-    const session = loadSession();
-    if (!session) return;
-    const res = await apiFetch(`/api/v1/master/plans/${p.id}`, { method: "DELETE" }, session.accessToken);
-    if (res.ok) {
-      if (editingPlanId === p.id) resetPlanForm();
-      await refreshAll();
-      router.refresh();
-      notifyAction(`Plano '${p.name}' excluído!`);
-    } else {
-      notifyAction(res.errorMessage || "Erro ao excluir plano.", "error");
-    }
+  function handleDeletePlan(p: PlanItem) {
+    setConfirmDialog({
+      title: "Excluir Plano Comercial",
+      message: `Excluir o plano "${p.name}"?`,
+      confirmLabel: "Excluir Plano",
+      onConfirm: async () => {
+        const session = loadSession();
+        if (!session) return;
+        const res = await apiFetch(`/api/v1/master/plans/${p.id}`, { method: "DELETE" }, session.accessToken);
+        if (res.ok) {
+          if (editingPlanId === p.id) resetPlanForm();
+          await refreshAll();
+          router.refresh();
+          notifyAction(`Plano '${p.name}' excluído!`);
+        } else {
+          notifyAction(res.errorMessage || "Erro ao excluir plano.", "error");
+        }
+      }
+    });
   }
 
   async function handleRunDelinquencySweep() {
@@ -1836,13 +1883,26 @@ export default function MasterPanelPage() {
                   <div key={mail.id} className="rounded-lg border border-zinc-800 bg-zinc-950 p-4 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="font-bold text-white">{mail.subject}</span>
-                      <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                      <span
+                        className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                          mail.deliveryStatus === "SentSmtp"
+                            ? "bg-emerald-500/20 text-emerald-300"
+                            : mail.deliveryStatus === "QueuedOutboxFallback"
+                              ? "bg-rose-500/20 text-rose-300"
+                              : "bg-zinc-700/60 text-zinc-200"
+                        }`}
+                      >
                         {mail.deliveryStatus}
                       </span>
                     </div>
                     <p className="mt-1 text-zinc-400">
                       Para: <strong className="text-zinc-200">{mail.toEmail}</strong> · {new Date(mail.sentAtUtc).toLocaleString("pt-BR")}
                     </p>
+                    {mail.errorDetail && (
+                      <p className="mt-1 rounded bg-rose-950/60 px-2 py-1 text-[11px] font-semibold text-rose-300">
+                        Erro SMTP: {mail.errorDetail}
+                      </p>
+                    )}
                     <pre className="mt-2 whitespace-pre-wrap rounded bg-zinc-900 p-2.5 font-sans text-[11px] text-zinc-300">
                       {mail.bodyText}
                     </pre>
@@ -1893,15 +1953,69 @@ export default function MasterPanelPage() {
                 <input value={smtpPort} onChange={(e) => setSmtpPort(e.target.value)} placeholder="Porta (587)" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
                 <label className="flex items-center gap-2 text-zinc-200"><input type="checkbox" checked={smtpSsl} onChange={(e) => setSmtpSsl(e.target.checked)} /> SSL/TLS</label>
               </div>
-              <input value={smtpUser} onChange={(e) => setSmtpUser(e.target.value)} placeholder="Usuário SMTP" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
-              <input type="password" autoComplete="new-password" value={smtpPass} onChange={(e) => setSmtpPass(e.target.value)} placeholder="Senha / App Password (opcional manter)" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
-              <input value={smtpFromEmail} onChange={(e) => setSmtpFromEmail(e.target.value)} placeholder="E-mail remetente" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
+              <input value={smtpUser} onChange={(e) => setSmtpUser(e.target.value)} placeholder="Usuário SMTP (ex: gerenciamentopitako@gmail.com)" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
+              <div>
+                <input type="password" autoComplete="new-password" value={smtpPass} onChange={(e) => setSmtpPass(e.target.value)} placeholder="Senha / App Password (opcional manter)" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
+                <p className="mt-1 text-[10px] text-zinc-400">
+                  Gmail: cole a Senha de App com ou sem espaços (<code>hrlv oiaq ncpq wtco</code>); removemos os espaços automaticamente.
+                </p>
+              </div>
+              <div>
+                <input value={smtpFromEmail} onChange={(e) => setSmtpFromEmail(e.target.value)} placeholder="E-mail remetente (no Gmail, use o mesmo Usuário SMTP)" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
+                <p className="mt-1 text-[10px] text-zinc-400">
+                  Em <code>smtp.gmail.com</code>, se deixar <code>noreply@pitako.com.br</code>, enviaremos pelo seu Gmail autenticado para não cair em bloqueio.
+                </p>
+              </div>
               <input value={smtpFromName} onChange={(e) => setSmtpFromName(e.target.value)} placeholder="Nome remetente" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
               <input value={smtpWebBase} onChange={(e) => setSmtpWebBase(e.target.value)} placeholder="URL base do painel (ex: https://app.seudominio.com)" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
 
               <button type="submit" disabled={submittingForm} className="w-full rounded-lg bg-red-600 py-2.5 font-semibold text-white hover:bg-red-700 disabled:opacity-50">
                 {submittingForm ? "Processando..." : "Salvar SMTP"}
               </button>
+            </form>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const session = loadSession();
+                if (!session) return;
+                setTestingSmtp(true);
+                const res = await apiFetch<{ sentSmtp: boolean; deliveryStatus: string; errorDetail?: string | null; effectiveFromEmail?: string }>(
+                  "/api/v1/master/email-test",
+                  { method: "POST", body: JSON.stringify({ toEmail: smtpTestEmail.trim() || smtpUser.trim() }) },
+                  session.accessToken
+                );
+                setTestingSmtp(false);
+                if (res.ok && res.data) {
+                  await refreshAll();
+                  if (res.data.sentSmtp) {
+                    notifyAction(`E-mail de teste enviado via SMTP (${res.data.effectiveFromEmail})!`);
+                  } else {
+                    notifyAction(`Falha no envio SMTP: ${res.data.errorDetail || res.data.deliveryStatus}`, "error");
+                  }
+                } else {
+                  notifyAction(res.errorMessage || "Erro ao testar SMTP.", "error");
+                }
+              }}
+              className="mt-4 space-y-2 border-t border-zinc-800 pt-4 text-xs"
+            >
+              <p className="font-bold text-zinc-200">Testar Envio SMTP Agora</p>
+              <div className="flex gap-2">
+                <input
+                  type="email"
+                  value={smtpTestEmail}
+                  onChange={(e) => setSmtpTestEmail(e.target.value)}
+                  placeholder={smtpUser || "E-mail destino para teste"}
+                  className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
+                />
+                <button
+                  type="submit"
+                  disabled={testingSmtp}
+                  className="rounded-lg border border-zinc-600 bg-zinc-800 px-3 py-2 font-bold text-white hover:bg-zinc-700 disabled:opacity-50"
+                >
+                  {testingSmtp ? "Enviando..." : "Testar"}
+                </button>
+              </div>
             </form>
 
             <div className="mt-6 border-t border-zinc-800 pt-5">
@@ -1961,6 +2075,28 @@ export default function MasterPanelPage() {
           onNotify={notifyAction}
         />
       )}
+
+      <ConfirmActionModal
+        open={Boolean(confirmDialog)}
+        title={confirmDialog?.title || "Confirmar"}
+        message={confirmDialog?.message || ""}
+        confirmLabel={confirmDialog?.confirmLabel || "Confirmar"}
+        tone="danger"
+        busy={confirmBusy}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmDialog(null);
+        }}
+        onConfirm={async () => {
+          if (!confirmDialog) return;
+          setConfirmBusy(true);
+          try {
+            await confirmDialog.onConfirm();
+          } finally {
+            setConfirmBusy(false);
+            setConfirmDialog(null);
+          }
+        }}
+      />
 
       {quickToast && (
         <div

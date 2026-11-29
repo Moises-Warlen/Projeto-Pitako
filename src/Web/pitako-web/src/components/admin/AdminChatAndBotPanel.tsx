@@ -79,9 +79,19 @@ export interface WhatsAppDashboardDto {
     qrPayload: string;
     pairingCode: string;
     status: string;
+    provider?: string;
+    bridgeConfigured?: boolean;
     pairedPhone?: string | null;
     createdAtUtc?: string | null;
     expiresAtUtc?: string | null;
+  } | null;
+  bridgeConfig?: {
+    isConfigured: boolean;
+    bridgeUrl: string;
+    instanceName: string;
+    maskedApiKey: string;
+    fromGlobalEnv?: boolean;
+    webhookUrl?: string | null;
   } | null;
   training?: {
     assistantPersona: string;
@@ -401,6 +411,13 @@ export function AdminWhatsAppBotPanel({
   const [fbPage, setFbPage] = useState(1);
   const [simulatingBot, setSimulatingBot] = useState(false);
 
+  const [bridgeOpen, setBridgeOpen] = useState(false);
+  const [bridgeUrl, setBridgeUrl] = useState("");
+  const [bridgeInstance, setBridgeInstance] = useState("");
+  const [bridgeApiKey, setBridgeApiKey] = useState("");
+  const [savingBridge, setSavingBridge] = useState(false);
+  const [qrLiveBase64, setQrLiveBase64] = useState<string>("");
+
   const renderQrImage = useCallback(async (payload?: string | null) => {
     if (!payload) {
       setQrDataUrl("");
@@ -432,6 +449,10 @@ export function AdminWhatsAppBotPanel({
         void renderQrImage(res.data.qrSession.qrPayload);
         if (res.data.qrSession.status === "WaitingScan") setQrModeOpen(true);
       }
+      if (res.data.bridgeConfig) {
+        setBridgeUrl(res.data.bridgeConfig.bridgeUrl || "");
+        setBridgeInstance(res.data.bridgeConfig.instanceName || "");
+      }
       if (res.data.training) {
         setBotPersona(res.data.training.assistantPersona || "Amigável e Acolhedor");
         setBotRoleTitle(res.data.training.employeeRoleTitle || "Atendente Virtual");
@@ -446,16 +467,32 @@ export function AdminWhatsAppBotPanel({
   async function handleGenerateQrCode() {
     setQrBusy(true);
     setQrError(null);
+    setQrLiveBase64("");
     setQrModeOpen(true);
     try {
-      const res = await apiFetch<{ sessionId: string; qrPayload: string; pairingCode: string; status: string }>(
+      const res = await apiFetch<{
+        sessionId: string;
+        qrPayload: string;
+        qrBase64?: string | null;
+        pairingCode: string;
+        status: string;
+        bridgeConfigured?: boolean;
+      }>(
         "/api/v1/whatsapp/qr-session",
         { method: "POST" },
         token
       );
-      if (res.ok && res.data?.qrPayload) {
-        await renderQrImage(res.data.qrPayload);
-        onNotify(`QR Code gerado (código ${res.data.pairingCode})! Escaneie no WhatsApp e confirme.`);
+      if (res.ok && res.data) {
+        if (res.data.qrBase64) {
+          setQrLiveBase64(res.data.qrBase64);
+        } else if (res.data.qrPayload) {
+          await renderQrImage(res.data.qrPayload);
+        }
+        onNotify(
+          res.data.bridgeConfigured
+            ? `QR Code oficial gerado pela Bridge (código ${res.data.pairingCode})! Aponte a câmera no WhatsApp.`
+            : `Modo Link Direto / Sandbox (${res.data.pairingCode}). Configure uma Bridge Evolution/WPPConnect abaixo para parear celular real.`
+        );
         await load();
       } else {
         const err = res.errorMessage || "Não foi possível gerar o QR Code no momento.";
@@ -468,6 +505,39 @@ export function AdminWhatsAppBotPanel({
       onNotify(err);
     } finally {
       setQrBusy(false);
+    }
+  }
+
+  async function handleSaveBridgeConfig(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingBridge(true);
+    try {
+      const res = await apiFetch(
+        "/api/v1/whatsapp/bridge-settings",
+        {
+          method: "PUT",
+          body: JSON.stringify({
+            bridgeUrl: bridgeUrl.trim(),
+            instanceName: bridgeInstance.trim(),
+            apiKey: bridgeApiKey.trim()
+          })
+        },
+        token
+      );
+      if (res.ok) {
+        setBridgeApiKey("");
+        setBridgeOpen(false);
+        onNotify(
+          bridgeUrl.trim()
+            ? "Bridge WhatsApp Web salva! Agora clique em 'Conectar via QR Code' para gerar o QR real de Dispositivos Conectados."
+            : "Bridge WhatsApp removida (modo sandbox/webchat)."
+        );
+        await load();
+      } else {
+        onNotify(res.errorMessage || "Erro ao salvar configuração da Bridge WhatsApp.");
+      }
+    } finally {
+      setSavingBridge(false);
     }
   }
 
@@ -651,12 +721,107 @@ export function AdminWhatsAppBotPanel({
               </div>
             )}
 
-            {qrModeOpen && (qrDataUrl || qrPayloadText) ? (
+            {!data?.bridgeConfig?.isConfigured && (
+              <div className="mb-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-left text-[11px] text-amber-950">
+                <p className="font-extrabold">⚠️ Sem Bridge WhatsApp Web configurada (Modo Teste / Chat Vitrine):</p>
+                <p className="mt-1">
+                  O celular só conecta em <em>WhatsApp → Dispositivos Conectados</em> quando existe uma{" "}
+                  <strong>Bridge Evolution API / WPPConnect</strong> ativa (sem ela, o QR Code é apenas um link direto{" "}
+                  <code>wa.me</code> e a câmera de Dispositivos Conectados não pareia).{" "}
+                  <button
+                    type="button"
+                    onClick={() => setBridgeOpen((v) => !v)}
+                    className="font-extrabold text-amber-900 underline"
+                  >
+                    {bridgeOpen ? "Fechar configuração Bridge" : "Configurar Bridge Evolution / WPPConnect"}
+                  </button>
+                </p>
+              </div>
+            )}
+
+            {data?.bridgeConfig?.isConfigured && (
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-left text-[11px] text-emerald-900">
+                <span>
+                  <strong>Bridge Real Conectável:</strong> <code>{data.bridgeConfig.instanceName}</code> (
+                  {data.bridgeConfig.bridgeUrl})
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setBridgeOpen((v) => !v)}
+                  className="font-bold underline"
+                >
+                  {bridgeOpen ? "Ocultar" : "Alterar Bridge"}
+                </button>
+              </div>
+            )}
+
+            {bridgeOpen && (
+              <form onSubmit={handleSaveBridgeConfig} className="mb-4 space-y-2 rounded-xl border border-slate-200 bg-white p-3.5 text-left text-xs shadow-sm">
+                <p className="font-extrabold text-slate-900">Conectar Ponte WhatsApp Web Real (Evolution API v1/v2 / WPPConnect)</p>
+                <input
+                  value={bridgeUrl}
+                  onChange={(e) => setBridgeUrl(e.target.value)}
+                  placeholder="URL da Bridge (ex: https://sua-evolution.onrender.com)"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                />
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <input
+                    value={bridgeInstance}
+                    onChange={(e) => setBridgeInstance(e.target.value)}
+                    placeholder="Nome da instância (ex: acai-demo)"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                  />
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={bridgeApiKey}
+                    onChange={(e) => setBridgeApiKey(e.target.value)}
+                    placeholder={
+                      data?.bridgeConfig?.maskedApiKey
+                        ? `API Key (${data.bridgeConfig.maskedApiKey} · vazio mantém)`
+                        : "API Key / Token da Bridge"
+                    }
+                    className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+                  />
+                </div>
+                {data?.bridgeConfig?.webhookUrl && (
+                  <p className="text-[10px] text-slate-500">
+                    Webhook automático para mensagens recebidas: <code className="select-all">{data.bridgeConfig.webhookUrl}</code>
+                  </p>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="submit"
+                    disabled={savingBridge}
+                    className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    {savingBridge ? "Salvando..." : "Salvar Bridge Real"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBridgeOpen(false)}
+                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-600"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {qrModeOpen && (qrLiveBase64 || qrDataUrl || qrPayloadText) ? (
               <div className="space-y-3">
-                <p className="text-xs font-extrabold text-slate-900">Escaneie este QR Code no seu WhatsApp</p>
-                {qrDataUrl ? (
+                <p className="text-xs font-extrabold text-slate-900">
+                  {data?.bridgeConfig?.isConfigured || qrLiveBase64
+                    ? "Escaneie este QR Code oficial no seu WhatsApp (Dispositivos Conectados)"
+                    : "QR Code de Link Direto (Modo Teste / Abrir conversa no WhatsApp)"}
+                </p>
+                {qrLiveBase64 || qrDataUrl ? (
                   <img
-                    src={qrDataUrl}
+                    src={
+                      qrLiveBase64
+                        ? (qrLiveBase64.startsWith("data:") ? qrLiveBase64 : `data:image/png;base64,${qrLiveBase64}`)
+                        : qrDataUrl
+                    }
                     alt="QR Code conexão WhatsApp"
                     className="mx-auto h-44 w-44 rounded-xl border-4 border-white bg-white shadow-md"
                   />
@@ -671,7 +836,15 @@ export function AdminWhatsAppBotPanel({
                   </p>
                 )}
                 <p className="mx-auto max-w-xs text-[11px] text-slate-600">
-                  No celular: <strong>WhatsApp → Dispositivos Conectados → Conectar Dispositivo</strong> e aponte a câmera. Depois confirme abaixo:
+                  {data?.bridgeConfig?.isConfigured || qrLiveBase64 ? (
+                    <>
+                      No celular: <strong>WhatsApp → Dispositivos Conectados → Conectar Dispositivo</strong> e aponte a câmera. Depois confirme abaixo:
+                    </>
+                  ) : (
+                    <>
+                      Este QR abre o link direto do WhatsApp para testes. Para parear em <strong>Dispositivos Conectados</strong>, configure uma Bridge acima e gere o QR novamente.
+                    </>
+                  )}
                 </p>
                 <div className="flex flex-wrap justify-center gap-2">
                   <button

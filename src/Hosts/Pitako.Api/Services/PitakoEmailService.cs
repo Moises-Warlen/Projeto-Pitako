@@ -66,13 +66,44 @@ public sealed class PitakoEmailService(
             PublicWebBaseUrl: configuration["Smtp:PublicWebBaseUrl"] ?? "http://localhost:3000");
     }
 
+    public static string NormalizeSmtpPassword(string? host, string? password)
+    {
+        var raw = (password ?? string.Empty).Trim();
+        if (string.IsNullOrEmpty(raw))
+            return string.Empty;
+
+        var isGmail = (host ?? string.Empty).Contains("gmail", StringComparison.OrdinalIgnoreCase);
+        var noSpaces = raw.Replace(" ", string.Empty, StringComparison.Ordinal);
+        // Google App Passwords are 16 letters shown in 4x4 space-separated groups (e.g. "abcd efgh ijkl mnop")
+        if (isGmail || (raw.Contains(' ') && noSpaces.Length == 16 && noSpaces.All(char.IsLetterOrDigit)))
+            return noSpaces;
+
+        return raw;
+    }
+
+    public static string ResolveEffectiveFromEmail(EmailSmtpSettingsDto cfg)
+    {
+        var from = (cfg.FromEmail ?? string.Empty).Trim();
+        var user = (cfg.Username ?? string.Empty).Trim();
+        var isGmail = (cfg.Host ?? string.Empty).Contains("gmail", StringComparison.OrdinalIgnoreCase);
+        if (isGmail && !string.IsNullOrWhiteSpace(user) &&
+            (string.IsNullOrWhiteSpace(from) ||
+             from.Equals("noreply@pitako.com.br", StringComparison.OrdinalIgnoreCase)))
+        {
+            return user;
+        }
+        return string.IsNullOrWhiteSpace(from) ? (string.IsNullOrWhiteSpace(user) ? "noreply@pitako.com.br" : user) : from;
+    }
+
     public async Task SaveSettingsAsync(EmailSmtpSettingsDto settings, Guid? updatedByUserId, CancellationToken ct = default)
     {
+        var cleanHost = (settings.Host ?? string.Empty).Trim();
         var normalized = settings with
         {
-            Host = (settings.Host ?? string.Empty).Trim(),
+            Host = cleanHost,
             Port = settings.Port > 0 ? settings.Port : 587,
             Username = (settings.Username ?? string.Empty).Trim(),
+            Password = NormalizeSmtpPassword(cleanHost, settings.Password),
             FromEmail = string.IsNullOrWhiteSpace(settings.FromEmail) ? "noreply@pitako.com.br" : settings.FromEmail.Trim(),
             FromName = string.IsNullOrWhiteSpace(settings.FromName) ? "Plataforma PITAKO" : settings.FromName.Trim(),
             PublicWebBaseUrl = string.IsNullOrWhiteSpace(settings.PublicWebBaseUrl)
@@ -135,30 +166,38 @@ public sealed class PitakoEmailService(
         {
             try
             {
+                var effectiveFrom = ResolveEffectiveFromEmail(cfg);
+                var cleanPassword = NormalizeSmtpPassword(cfg.Host, cfg.Password);
                 using var message = new MailMessage
                 {
-                    From = new MailAddress(cfg.FromEmail, cfg.FromName),
+                    From = new MailAddress(effectiveFrom, string.IsNullOrWhiteSpace(cfg.FromName) ? "Plataforma PITAKO" : cfg.FromName),
                     Subject = subject,
                     Body = string.IsNullOrWhiteSpace(bodyHtml) ? bodyText : bodyHtml,
                     IsBodyHtml = !string.IsNullOrWhiteSpace(bodyHtml)
                 };
+                if (!string.IsNullOrWhiteSpace(cfg.FromEmail) &&
+                    !cfg.FromEmail.Equals(effectiveFrom, StringComparison.OrdinalIgnoreCase) &&
+                    !cfg.FromEmail.Equals("noreply@pitako.com.br", StringComparison.OrdinalIgnoreCase))
+                {
+                    try { message.ReplyToList.Add(new MailAddress(cfg.FromEmail.Trim())); } catch { }
+                }
                 message.To.Add(cleanTo);
 
-                using var client = new SmtpClient(cfg.Host, cfg.Port)
+                using var client = new SmtpClient(cfg.Host.Trim(), cfg.Port > 0 ? cfg.Port : 587)
                 {
                     EnableSsl = cfg.UseSsl,
                     DeliveryMethod = SmtpDeliveryMethod.Network,
-                    Timeout = 5_000
+                    Timeout = 15_000
                 };
 
                 if (!string.IsNullOrWhiteSpace(cfg.Username))
                 {
                     client.UseDefaultCredentials = false;
-                    client.Credentials = new NetworkCredential(cfg.Username, cfg.Password);
+                    client.Credentials = new NetworkCredential(cfg.Username.Trim(), cleanPassword);
                 }
 
                 using var smtpCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                smtpCts.CancelAfter(TimeSpan.FromSeconds(5));
+                smtpCts.CancelAfter(TimeSpan.FromSeconds(15));
                 await client.SendMailAsync(message, smtpCts.Token);
                 status = "SentSmtp";
             }
@@ -166,7 +205,7 @@ public sealed class PitakoEmailService(
             {
                 logger.LogWarning(ex, "Falha SMTP ao enviar e-mail para {Email}; gravado na caixa de saída.", cleanTo);
                 status = "QueuedOutboxFallback";
-                errorDetail = ex.Message;
+                errorDetail = ex.InnerException?.Message is { Length: > 0 } inner ? $"{ex.Message} ({inner})" : ex.Message;
             }
         }
         else
@@ -175,18 +214,48 @@ public sealed class PitakoEmailService(
             logger.LogInformation("E-mail [{Kind}] para {Email}: {Subject}\n{Body}", kind, cleanTo, subject, bodyText);
         }
 
-        var entry = new EmailOutboxEntry(Guid.NewGuid(), now, cleanTo, subject, bodyText, kind, status, errorDetail);
-        var current = (await ListOutboxAsync(ct)).ToList();
-        current.Insert(0, entry);
-        if (current.Count > 100)
-            current = current.Take(100).ToList();
+        // GlobalPlatformSetting.Value has MaxLength(2000) in PostgreSQL: compact outbox so persistence NEVER overflows
+        var compactBody = (bodyText ?? string.Empty).Trim();
+        if (compactBody.Length > 260) compactBody = compactBody[..257] + "...";
+        var compactErr = string.IsNullOrWhiteSpace(errorDetail)
+            ? null
+            : (errorDetail.Length > 180 ? errorDetail[..177] + "..." : errorDetail);
 
-        await UpsertSettingAsync(
-            OutboxSettingKey,
-            JsonSerializer.Serialize(current, JsonOpts),
-            "Histórico de e-mails enviados",
-            now,
-            ct);
+        var entry = new EmailOutboxEntry(Guid.NewGuid(), now, cleanTo, subject, compactBody, kind, status, compactErr);
+        try
+        {
+            var current = (await ListOutboxAsync(ct)).ToList();
+            current.Insert(0, entry);
+            if (current.Count > 25)
+                current = current.Take(25).ToList();
+
+            var serialized = JsonSerializer.Serialize(current, JsonOpts);
+            while (serialized.Length > 1900 && current.Count > 1)
+            {
+                current.RemoveAt(current.Count - 1);
+                serialized = JsonSerializer.Serialize(current, JsonOpts);
+            }
+            if (serialized.Length > 1900)
+            {
+                var ultraShort = entry with
+                {
+                    BodyText = compactBody.Length > 120 ? compactBody[..117] + "..." : compactBody,
+                    ErrorDetail = compactErr is { Length: > 100 } ? compactErr[..97] + "..." : compactErr
+                };
+                serialized = JsonSerializer.Serialize(new List<EmailOutboxEntry> { ultraShort }, JsonOpts);
+            }
+
+            await UpsertSettingAsync(
+                OutboxSettingKey,
+                serialized,
+                "Histórico de e-mails enviados",
+                now,
+                ct);
+        }
+        catch (Exception persistEx)
+        {
+            logger.LogWarning(persistEx, "Falha não-crítica ao gravar histórico de caixa de saída.");
+        }
         return entry;
     }
 
