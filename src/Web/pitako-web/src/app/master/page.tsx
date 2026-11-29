@@ -145,6 +145,9 @@ export default function MasterPanelPage() {
   const [smtpFromEmail, setSmtpFromEmail] = useState("noreply@pitako.com.br");
   const [smtpFromName, setSmtpFromName] = useState("Plataforma PITAKO");
   const [smtpWebBase, setSmtpWebBase] = useState("http://localhost:3000");
+  const [emailProviderMode, setEmailProviderMode] = useState("Smtp");
+  const [emailHttpKeyOrUrl, setEmailHttpKeyOrUrl] = useState("");
+  const [emailHttpMasked, setEmailHttpMasked] = useState<string | null>(null);
   const [smtpTestEmail, setSmtpTestEmail] = useState("");
   const [testingSmtp, setTestingSmtp] = useState(false);
   const [emailOutbox, setEmailOutbox] = useState<Array<{ id: string; sentAtUtc: string; toEmail: string; subject: string; bodyText: string; kind: string; deliveryStatus: string; errorDetail?: string | null }>>([]);
@@ -311,7 +314,7 @@ export default function MasterPanelPage() {
       apiFetch<PlanItem[]>("/api/v1/master/plans", {}, session.accessToken),
       apiFetch<MasterOverviewResponse>("/api/v1/master/customers", {}, session.accessToken),
       apiFetch<MasterIndicatorsDto>("/api/v1/master/overview-indicators", {}, session.accessToken),
-      apiFetch<{ host: string; port: number; useSsl: boolean; username: string; fromEmail: string; fromName: string; publicWebBaseUrl: string }>("/api/v1/master/email-settings", {}, session.accessToken),
+      apiFetch<{ host: string; port: number; useSsl: boolean; username: string; fromEmail: string; fromName: string; publicWebBaseUrl: string; providerMode?: string; maskedHttpApiKeyOrUrl?: string | null }>("/api/v1/master/email-settings", {}, session.accessToken),
       apiFetch<{ id: string; sentAtUtc: string; toEmail: string; subject: string; bodyText: string; kind: string; deliveryStatus: string; errorDetail?: string | null }[]>("/api/v1/master/email-outbox", {}, session.accessToken),
       apiFetch<{ hasGlobalAiKey: boolean; maskedKey?: string | null }>("/api/v1/master/ai-settings", {}, session.accessToken),
       apiFetch<{ isConfigured: boolean; bridgeUrl?: string; maskedApiKey?: string | null }>("/api/v1/master/wa-bridge-settings", {}, session.accessToken)
@@ -343,6 +346,11 @@ export default function MasterPanelPage() {
       setSmtpFromEmail(smtpRes.data.fromEmail || "noreply@pitako.com.br");
       setSmtpFromName(smtpRes.data.fromName || "Plataforma PITAKO");
       setSmtpWebBase(smtpRes.data.publicWebBaseUrl || "http://localhost:3000");
+      setEmailProviderMode(smtpRes.data.providerMode || "Smtp");
+      setEmailHttpMasked(smtpRes.data.maskedHttpApiKeyOrUrl || null);
+      if (smtpRes.data.providerMode === "Webhook" && smtpRes.data.maskedHttpApiKeyOrUrl) {
+        setEmailHttpKeyOrUrl(smtpRes.data.maskedHttpApiKeyOrUrl);
+      }
     }
     if (outboxRes.ok && Array.isArray(outboxRes.data)) {
       setEmailOutbox(outboxRes.data);
@@ -1896,7 +1904,7 @@ export default function MasterPanelPage() {
                       <span className="font-bold text-white">{mail.subject}</span>
                       <span
                         className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-                          mail.deliveryStatus === "SentSmtp"
+                          mail.deliveryStatus.startsWith("Sent")
                             ? "bg-emerald-500/20 text-emerald-300"
                             : mail.deliveryStatus === "QueuedOutboxFallback"
                               ? "bg-rose-500/20 text-rose-300"
@@ -1924,7 +1932,7 @@ export default function MasterPanelPage() {
           </section>
 
           <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
-            <h2 className="mb-3 text-lg font-semibold text-white">Configurar Servidor SMTP Real</h2>
+            <h2 className="mb-3 text-lg font-semibold text-white">Configurar Envio de E-mail Real</h2>
             <form
               onSubmit={async (e) => {
                 e.preventDefault();
@@ -1943,45 +1951,106 @@ export default function MasterPanelPage() {
                       password: smtpPass,
                       fromEmail: smtpFromEmail,
                       fromName: smtpFromName,
-                      publicWebBaseUrl: smtpWebBase
+                      publicWebBaseUrl: smtpWebBase,
+                      providerMode: emailProviderMode,
+                      httpApiKeyOrUrl: emailHttpKeyOrUrl
                     })
                   },
                   session.accessToken
                 );
                 if (res.ok) {
+                  setEmailHttpKeyOrUrl("");
                   await refreshAll();
                   router.refresh();
-                  notifyAction("Configuração SMTP salva e atualizada!");
+                  notifyAction("Configuração de e-mail salva e atualizada!");
                 } else {
-                  notifyAction(res.errorMessage || "Erro ao salvar SMTP.", "error");
+                  notifyAction(res.errorMessage || "Erro ao salvar configuração de e-mail.", "error");
                 }
                 });
               }}
               className="space-y-3 text-xs"
             >
-              <input value={smtpHost} onChange={(e) => setSmtpHost(e.target.value)} placeholder="SMTP Host (ex: smtp.gmail.com)" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
-              <div className="grid grid-cols-2 gap-2">
-                <input value={smtpPort} onChange={(e) => setSmtpPort(e.target.value)} placeholder="Porta (587)" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
-                <label className="flex items-center gap-2 text-zinc-200"><input type="checkbox" checked={smtpSsl} onChange={(e) => setSmtpSsl(e.target.checked)} /> SSL/TLS</label>
-              </div>
-              <input value={smtpUser} onChange={(e) => setSmtpUser(e.target.value)} placeholder="Usuário SMTP (ex: gerenciamentopitako@gmail.com)" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
               <div>
-                <input type="password" autoComplete="new-password" value={smtpPass} onChange={(e) => setSmtpPass(e.target.value)} placeholder="Senha / App Password (opcional manter)" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
-                <p className="mt-1 text-[10px] text-zinc-400">
-                  Gmail: cole a Senha de App com ou sem espaços (<code>hrlv oiaq ncpq wtco</code>); removemos os espaços automaticamente.
-                </p>
+                <label className="mb-1 block text-[11px] font-semibold text-zinc-300">Modo de Envio</label>
+                <select
+                  value={emailProviderMode}
+                  onChange={(e) => setEmailProviderMode(e.target.value)}
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
+                >
+                  <option value="Webhook">HTTPS Grátis · Google Apps Script (Usa seu Gmail direto no Render Free)</option>
+                  <option value="Brevo">HTTPS Grátis · Brevo API (300/dia grátis no Render Free · usa seu Gmail)</option>
+                  <option value="Resend">HTTPS Grátis · Resend API (3.000/mês grátis no Render Free)</option>
+                  <option value="Smtp">SMTP Tradicional (porta 587/465 — Render Free bloqueia porta 587)</option>
+                </select>
+                {emailProviderMode === "Smtp" && (
+                  <p className="mt-1 text-[10px] text-amber-300">
+                    Atenção: o plano Free do Render bloqueia portas SMTP 587/465 (causa &quot;A task was canceled&quot;). Escolha Google Apps Script, Brevo ou Resend acima para enviar via HTTPS porta 443 grátis.
+                  </p>
+                )}
               </div>
+
+              {emailProviderMode !== "Smtp" && (
+                <div className="space-y-2 rounded-lg border border-emerald-700/40 bg-emerald-950/20 p-3">
+                  <input
+                    type={emailProviderMode === "Webhook" ? "url" : "password"}
+                    autoComplete="off"
+                    value={emailHttpKeyOrUrl}
+                    onChange={(e) => setEmailHttpKeyOrUrl(e.target.value)}
+                    placeholder={
+                      emailProviderMode === "Webhook"
+                        ? "https://script.google.com/macros/s/.../exec"
+                        : emailProviderMode === "Brevo"
+                          ? (emailHttpMasked ? `API Key Brevo (${emailHttpMasked} · vazio mantém)` : "Cole xkeysib-... (Brevo API Key)")
+                          : (emailHttpMasked ? `API Key Resend (${emailHttpMasked} · vazio mantém)` : "Cole re_... (Resend API Key)")
+                    }
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
+                  />
+                  {emailProviderMode === "Webhook" && (
+                    <details className="text-[10px] text-zinc-300">
+                      <summary className="cursor-pointer font-bold text-emerald-300">
+                        Como enviar 100% grátis direto pelo seu Gmail (2 min · clique aqui)
+                      </summary>
+                      <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-zinc-400">
+                        <li>Entre em <code>script.google.com</code> logado no seu Gmail (<code>gerenciamentopitako@gmail.com</code>) → <strong>Novo projeto</strong>.</li>
+                        <li>Apague o código padrão e cole:</li>
+                      </ol>
+                      <pre className="mt-1 overflow-x-auto rounded bg-zinc-950 p-2 text-[10px] text-emerald-200">{`function doPost(e) {
+  var d = JSON.parse(e.postData.contents);
+  MailApp.sendEmail({ to: d.to, subject: d.subject, body: d.text, name: d.fromName || "Plataforma PITAKO" });
+  return ContentService.createTextOutput("ok");
+}`}</pre>
+                      <p className="mt-1 text-zinc-400">
+                        3. Clique em <strong>Implantar → Nova implantação → App da Web</strong> (Quem pode acessar: <strong>Qualquer pessoa</strong>) → copie a URL <code>.../exec</code> e cole acima!
+                      </p>
+                    </details>
+                  )}
+                </div>
+              )}
+
+              {emailProviderMode === "Smtp" && (
+                <>
+                  <input value={smtpHost} onChange={(e) => setSmtpHost(e.target.value)} placeholder="SMTP Host (ex: smtp.gmail.com)" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input value={smtpPort} onChange={(e) => setSmtpPort(e.target.value)} placeholder="Porta (587)" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
+                    <label className="flex items-center gap-2 text-zinc-200"><input type="checkbox" checked={smtpSsl} onChange={(e) => setSmtpSsl(e.target.checked)} /> SSL/TLS</label>
+                  </div>
+                  <input value={smtpUser} onChange={(e) => setSmtpUser(e.target.value)} placeholder="Usuário SMTP (ex: gerenciamentopitako@gmail.com)" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
+                  <div>
+                    <input type="password" autoComplete="new-password" value={smtpPass} onChange={(e) => setSmtpPass(e.target.value)} placeholder="Senha / App Password (opcional manter)" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
+                    <p className="mt-1 text-[10px] text-zinc-400">
+                      Gmail: cole a Senha de App com ou sem espaços (<code>hrlv oiaq ncpq wtco</code>); removemos os espaços automaticamente.
+                    </p>
+                  </div>
+                </>
+              )}
               <div>
-                <input value={smtpFromEmail} onChange={(e) => setSmtpFromEmail(e.target.value)} placeholder="E-mail remetente (no Gmail, use o mesmo Usuário SMTP)" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
-                <p className="mt-1 text-[10px] text-zinc-400">
-                  Em <code>smtp.gmail.com</code>, se deixar <code>noreply@pitako.com.br</code>, enviaremos pelo seu Gmail autenticado para não cair em bloqueio.
-                </p>
+                <input value={smtpFromEmail} onChange={(e) => setSmtpFromEmail(e.target.value)} placeholder="E-mail remetente (ex: gerenciamentopitako@gmail.com)" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
               </div>
               <input value={smtpFromName} onChange={(e) => setSmtpFromName(e.target.value)} placeholder="Nome remetente" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
               <input value={smtpWebBase} onChange={(e) => setSmtpWebBase(e.target.value)} placeholder="URL base do painel (ex: https://app.seudominio.com)" className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white" />
 
               <button type="submit" disabled={submittingForm} className="w-full rounded-lg bg-red-600 py-2.5 font-semibold text-white hover:bg-red-700 disabled:opacity-50">
-                {submittingForm ? "Processando..." : "Salvar SMTP"}
+                {submittingForm ? "Processando..." : "Salvar Configuração de E-mail"}
               </button>
             </form>
 
@@ -2000,9 +2069,9 @@ export default function MasterPanelPage() {
                 if (res.ok && res.data) {
                   await refreshAll();
                   if (res.data.sentSmtp) {
-                    notifyAction(`E-mail de teste enviado via SMTP (${res.data.effectiveFromEmail})!`);
+                    notifyAction(`E-mail de teste enviado (${res.data.deliveryStatus} · ${res.data.effectiveFromEmail})!`);
                   } else {
-                    notifyAction(`Falha no envio SMTP: ${res.data.errorDetail || res.data.deliveryStatus}`, "error");
+                    notifyAction(`Falha no envio: ${res.data.errorDetail || res.data.deliveryStatus}`, "error");
                   }
                 } else {
                   notifyAction(res.errorMessage || "Erro ao testar SMTP.", "error");
@@ -2010,7 +2079,7 @@ export default function MasterPanelPage() {
               }}
               className="mt-4 space-y-2 border-t border-zinc-800 pt-4 text-xs"
             >
-              <p className="font-bold text-zinc-200">Testar Envio SMTP Agora</p>
+              <p className="font-bold text-zinc-200">Testar Envio de E-mail Agora</p>
               <div className="flex gap-2">
                 <input
                   type="email"

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Mail;
+using System.Text;
 using System.Text.Json;
 using Pitako.Modules.MasterPanel.Application.Abstractions;
 using Pitako.Modules.MasterPanel.Domain;
@@ -15,7 +16,9 @@ public sealed record EmailSmtpSettingsDto(
     string Password,
     string FromEmail,
     string FromName,
-    string PublicWebBaseUrl);
+    string PublicWebBaseUrl,
+    string? ProviderMode = null,
+    string? HttpApiKeyOrUrl = null);
 
 public sealed record EmailOutboxEntry(
     Guid Id,
@@ -37,6 +40,27 @@ public sealed class PitakoEmailService(
     public const string OutboxSettingKey = "email:outbox";
 
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
+    private static readonly HttpClient SharedHttp = new() { Timeout = TimeSpan.FromSeconds(15) };
+
+    public static bool IsSentStatus(string? status) =>
+        !string.IsNullOrWhiteSpace(status) && status.StartsWith("Sent", StringComparison.OrdinalIgnoreCase);
+
+    public static string ResolveEffectiveProviderMode(EmailSmtpSettingsDto cfg)
+    {
+        var rawMode = (cfg.ProviderMode ?? string.Empty).Trim();
+        var secret = (cfg.HttpApiKeyOrUrl ?? string.Empty).Trim();
+        if (rawMode.Equals("Webhook", StringComparison.OrdinalIgnoreCase) ||
+            secret.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+            secret.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            return "Webhook";
+        if (rawMode.Equals("Brevo", StringComparison.OrdinalIgnoreCase) ||
+            secret.StartsWith("xkeysib-", StringComparison.OrdinalIgnoreCase))
+            return "Brevo";
+        if (rawMode.Equals("Resend", StringComparison.OrdinalIgnoreCase) ||
+            secret.StartsWith("re_", StringComparison.OrdinalIgnoreCase))
+            return "Resend";
+        return string.IsNullOrWhiteSpace(rawMode) ? "Smtp" : rawMode;
+    }
 
     public async Task<EmailSmtpSettingsDto> GetSettingsAsync(CancellationToken ct = default)
     {
@@ -108,7 +132,9 @@ public sealed class PitakoEmailService(
             FromName = string.IsNullOrWhiteSpace(settings.FromName) ? "Plataforma PITAKO" : settings.FromName.Trim(),
             PublicWebBaseUrl = string.IsNullOrWhiteSpace(settings.PublicWebBaseUrl)
                 ? "http://localhost:3000"
-                : settings.PublicWebBaseUrl.Trim().TrimEnd('/')
+                : settings.PublicWebBaseUrl.Trim().TrimEnd('/'),
+            ProviderMode = string.IsNullOrWhiteSpace(settings.ProviderMode) ? "Smtp" : settings.ProviderMode.Trim(),
+            HttpApiKeyOrUrl = (settings.HttpApiKeyOrUrl ?? string.Empty).Trim()
         };
 
         var json = JsonSerializer.Serialize(normalized, JsonOpts);
@@ -162,15 +188,113 @@ public sealed class PitakoEmailService(
         string status;
         string? errorDetail = null;
 
-        if (!string.IsNullOrWhiteSpace(cfg.Host) && !string.IsNullOrWhiteSpace(cleanTo))
+        var mode = ResolveEffectiveProviderMode(cfg);
+        var httpCred = (cfg.HttpApiKeyOrUrl ?? string.Empty).Trim();
+        var effectiveFrom = ResolveEffectiveFromEmail(cfg);
+        var fromName = string.IsNullOrWhiteSpace(cfg.FromName) ? "Plataforma PITAKO" : cfg.FromName.Trim();
+
+        if (!string.IsNullOrWhiteSpace(cleanTo) && !string.IsNullOrWhiteSpace(httpCred) && mode is "Webhook" or "Brevo" or "Resend")
         {
             try
             {
-                var effectiveFrom = ResolveEffectiveFromEmail(cfg);
+                if (mode == "Webhook")
+                {
+                    using var req = new HttpRequestMessage(HttpMethod.Post, httpCred);
+                    req.Content = new StringContent(
+                        JsonSerializer.Serialize(new
+                        {
+                            to = cleanTo,
+                            fromEmail = effectiveFrom,
+                            fromName,
+                            subject,
+                            text = bodyText,
+                            html = string.IsNullOrWhiteSpace(bodyHtml) ? null : bodyHtml
+                        }, JsonOpts),
+                        Encoding.UTF8,
+                        "application/json");
+                    using var resp = await SharedHttp.SendAsync(req, ct);
+                    if (resp.IsSuccessStatusCode)
+                    {
+                        status = "SentWebhookHttps";
+                    }
+                    else
+                    {
+                        var body = await resp.Content.ReadAsStringAsync(ct);
+                        status = "QueuedOutboxFallback";
+                        errorDetail = $"Webhook HTTP {(int)resp.StatusCode}: {(body.Length > 140 ? body[..140] : body)}";
+                    }
+                }
+                else if (mode == "Brevo")
+                {
+                    using var req = new HttpRequestMessage(HttpMethod.Post, "https://api.brevo.com/v3/smtp/email");
+                    req.Headers.TryAddWithoutValidation("api-key", httpCred);
+                    req.Content = new StringContent(
+                        JsonSerializer.Serialize(new
+                        {
+                            sender = new { name = fromName, email = effectiveFrom },
+                            to = new[] { new { email = cleanTo } },
+                            subject,
+                            textContent = bodyText,
+                            htmlContent = string.IsNullOrWhiteSpace(bodyHtml) ? null : bodyHtml
+                        }, JsonOpts),
+                        Encoding.UTF8,
+                        "application/json");
+                    using var resp = await SharedHttp.SendAsync(req, ct);
+                    if (resp.IsSuccessStatusCode)
+                    {
+                        status = "SentBrevoHttps";
+                    }
+                    else
+                    {
+                        var body = await resp.Content.ReadAsStringAsync(ct);
+                        status = "QueuedOutboxFallback";
+                        errorDetail = $"Brevo HTTP {(int)resp.StatusCode}: {(body.Length > 140 ? body[..140] : body)}";
+                    }
+                }
+                else
+                {
+                    using var req = new HttpRequestMessage(HttpMethod.Post, "https://api.resend.com/emails");
+                    req.Headers.TryAddWithoutValidation("Authorization", $"Bearer {httpCred}");
+                    var fromFormatted = string.IsNullOrWhiteSpace(fromName) ? effectiveFrom : $"{fromName} <{effectiveFrom}>";
+                    req.Content = new StringContent(
+                        JsonSerializer.Serialize(new
+                        {
+                            from = fromFormatted,
+                            to = new[] { cleanTo },
+                            subject,
+                            text = bodyText,
+                            html = string.IsNullOrWhiteSpace(bodyHtml) ? null : bodyHtml
+                        }, JsonOpts),
+                        Encoding.UTF8,
+                        "application/json");
+                    using var resp = await SharedHttp.SendAsync(req, ct);
+                    if (resp.IsSuccessStatusCode)
+                    {
+                        status = "SentResendHttps";
+                    }
+                    else
+                    {
+                        var body = await resp.Content.ReadAsStringAsync(ct);
+                        status = "QueuedOutboxFallback";
+                        errorDetail = $"Resend HTTP {(int)resp.StatusCode}: {(body.Length > 140 ? body[..140] : body)}";
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Falha HTTP {Mode} ao enviar e-mail para {Email}", mode, cleanTo);
+                status = "QueuedOutboxFallback";
+                errorDetail = ex.Message;
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(cfg.Host) && !string.IsNullOrWhiteSpace(cleanTo))
+        {
+            try
+            {
                 var cleanPassword = NormalizeSmtpPassword(cfg.Host, cfg.Password);
                 using var message = new MailMessage
                 {
-                    From = new MailAddress(effectiveFrom, string.IsNullOrWhiteSpace(cfg.FromName) ? "Plataforma PITAKO" : cfg.FromName),
+                    From = new MailAddress(effectiveFrom, fromName),
                     Subject = subject,
                     Body = string.IsNullOrWhiteSpace(bodyHtml) ? bodyText : bodyHtml,
                     IsBodyHtml = !string.IsNullOrWhiteSpace(bodyHtml)
@@ -200,6 +324,12 @@ public sealed class PitakoEmailService(
                 smtpCts.CancelAfter(TimeSpan.FromSeconds(15));
                 await client.SendMailAsync(message, smtpCts.Token);
                 status = "SentSmtp";
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                logger.LogWarning("Timeout SMTP ao conectar em {Host}:{Port} (Render Free bloqueia portas 587/465).", cfg.Host, cfg.Port);
+                status = "QueuedOutboxFallback";
+                errorDetail = $"Timeout na porta {cfg.Port}. O plano Free do Render bloqueia portas SMTP 587/465; selecione envio via HTTPS (Google Apps Script, Brevo ou Resend).";
             }
             catch (Exception ex)
             {

@@ -576,7 +576,7 @@ public static class PitakoV1Endpoints
                     customerId = res.Value.Customer.Id,
                     subscriptionId = res.Value.Subscription.Id,
                     status = res.Value.Subscription.Status,
-                    welcomeEmailSent = mailEntry?.DeliveryStatus == "SentSmtp",
+                    welcomeEmailSent = PitakoEmailService.IsSentStatus(mailEntry?.DeliveryStatus),
                     welcomeEmailStatus = mailEntry?.DeliveryStatus ?? "QueuedOutboxFallback",
                     welcomeEmailError = mailEntry?.ErrorDetail
                 });
@@ -592,6 +592,12 @@ public static class PitakoV1Endpoints
             var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
             if (err is not null) return err;
             var cfg = await emailSvc.GetSettingsAsync(ct);
+            var cred = (cfg.HttpApiKeyOrUrl ?? string.Empty).Trim();
+            var maskedCred = string.IsNullOrWhiteSpace(cred)
+                ? null
+                : cred.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                    ? cred
+                    : cred.Length <= 8 ? "****" : $"{cred[..4]}****{cred[^4..]}";
             return Results.Ok(new
             {
                 cfg.Host,
@@ -601,7 +607,10 @@ public static class PitakoV1Endpoints
                 hasPassword = !string.IsNullOrWhiteSpace(cfg.Password),
                 cfg.FromEmail,
                 cfg.FromName,
-                cfg.PublicWebBaseUrl
+                cfg.PublicWebBaseUrl,
+                providerMode = PitakoEmailService.ResolveEffectiveProviderMode(cfg),
+                hasHttpApiKeyOrUrl = !string.IsNullOrWhiteSpace(cred),
+                maskedHttpApiKeyOrUrl = maskedCred
             });
         });
 
@@ -613,6 +622,10 @@ public static class PitakoV1Endpoints
             var cleanPassword = string.IsNullOrWhiteSpace(req.Password)
                 ? current.Password
                 : PitakoEmailService.NormalizeSmtpPassword(req.Host, req.Password);
+            var rawHttp = (req.HttpApiKeyOrUrl ?? string.Empty).Trim();
+            var nextHttp = string.IsNullOrWhiteSpace(rawHttp)
+                ? ((req.ProviderMode ?? "Smtp").Equals("Smtp", StringComparison.OrdinalIgnoreCase) ? string.Empty : (current.HttpApiKeyOrUrl ?? string.Empty))
+                : rawHttp;
             var next = new EmailSmtpSettingsDto(
                 req.Host,
                 req.Port,
@@ -621,12 +634,15 @@ public static class PitakoV1Endpoints
                 cleanPassword,
                 req.FromEmail,
                 req.FromName,
-                req.PublicWebBaseUrl);
+                req.PublicWebBaseUrl,
+                req.ProviderMode ?? "Smtp",
+                nextHttp);
             await emailSvc.SaveSettingsAsync(next, user!.Id, ct);
             var saved = await emailSvc.GetSettingsAsync(ct);
             return Results.Ok(new
             {
                 saved = true,
+                providerMode = PitakoEmailService.ResolveEffectiveProviderMode(saved),
                 effectiveFromEmail = PitakoEmailService.ResolveEffectiveFromEmail(saved)
             });
         });
@@ -642,13 +658,14 @@ public static class PitakoV1Endpoints
             if (err is not null) return err;
 
             if (string.IsNullOrWhiteSpace(req.ToEmail) || !req.ToEmail.Contains('@'))
-                return ApiSecurityGuard.ProblemFromError(Error.Validation("Email.Invalid", "Informe um e-mail de destino válido para testar o SMTP."));
+                return ApiSecurityGuard.ProblemFromError(Error.Validation("Email.Invalid", "Informe um e-mail de destino válido para testar o envio."));
 
             var cfg = await emailSvc.GetSettingsAsync(ct);
+            var mode = PitakoEmailService.ResolveEffectiveProviderMode(cfg);
             var entry = await emailSvc.SendAsync(
                 req.ToEmail.Trim(),
-                "Teste de Envio SMTP — Plataforma PITAKO",
-                $"Este é um e-mail de teste real enviado pela Plataforma PITAKO via servidor SMTP ({cfg.Host}:{cfg.Port}).\nSe você recebeu esta mensagem, o envio automático de boas-vindas, reset de senha e alertas de vencimento está 100% operacional!",
+                "Teste de Envio — Plataforma PITAKO",
+                $"Este é um e-mail de teste real enviado pela Plataforma PITAKO (modo {mode}).\nSe você recebeu esta mensagem, o envio automático de boas-vindas, reset de senha e alertas de vencimento está 100% operacional!",
                 kind: "SmtpConnectionTest",
                 ct: ct);
 
@@ -657,7 +674,7 @@ public static class PitakoV1Endpoints
                 deliveryStatus = entry.DeliveryStatus,
                 errorDetail = entry.ErrorDetail,
                 effectiveFromEmail = PitakoEmailService.ResolveEffectiveFromEmail(cfg),
-                sentSmtp = entry.DeliveryStatus == "SentSmtp"
+                sentSmtp = PitakoEmailService.IsSentStatus(entry.DeliveryStatus)
             });
         });
 
@@ -3111,7 +3128,7 @@ public sealed record SaasLoginReq(string Email, string Password);
 public sealed record StoreLoginReq(string StoreSlug, string Email, string Password);
 public sealed record PasswordRecoveryReq(string Email, string? StoreSlug = null, string? WebBaseUrl = null);
 public sealed record CompletePasswordResetReq(string Token, string NewPassword);
-public sealed record SaveEmailSmtpReq(string Host, int Port, bool UseSsl, string Username, string? Password, string FromEmail, string FromName, string PublicWebBaseUrl);
+public sealed record SaveEmailSmtpReq(string Host, int Port, bool UseSsl, string Username, string? Password, string FromEmail, string FromName, string PublicWebBaseUrl, string? ProviderMode = null, string? HttpApiKeyOrUrl = null);
 public sealed record TestSmtpEmailReq(string ToEmail);
 public sealed record SaveGlobalWaBridgeReq(string? BridgeUrl, string? ApiKey);
 public sealed record CreateMasterPlanReq(string Code, string Name, decimal PriceAmount, string? Description = null, int TrialDays = 14, bool IsUnlimited = false, int? MaxEstablishments = null, int? MaxUnits = null, int? MaxMarketplaces = null, int? MaxUsers = null, int? MaxDevices = null, int? MaxSessions = null, int? MaxMonthlyOrders = null, IReadOnlyList<string>? EnabledModules = null, bool? IsActive = null, int? BillingCycle = null);
