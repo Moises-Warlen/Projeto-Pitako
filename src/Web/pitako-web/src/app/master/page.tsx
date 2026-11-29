@@ -293,6 +293,10 @@ export default function MasterPanelPage() {
   const [selectedModules, setSelectedModules] = useState<string[]>(ALL_MODULES.map((m) => m.code));
   const [globalAiKeyInput, setGlobalAiKeyInput] = useState("");
   const [globalAiMasked, setGlobalAiMasked] = useState<string | null>(null);
+  const [globalWaBridgeUrl, setGlobalWaBridgeUrl] = useState("");
+  const [globalWaBridgeKey, setGlobalWaBridgeKey] = useState("");
+  const [globalWaBridgeMasked, setGlobalWaBridgeMasked] = useState<string | null>(null);
+  const [globalWaBridgeActive, setGlobalWaBridgeActive] = useState(false);
 
   async function refreshAll() {
     const session = loadSession();
@@ -302,14 +306,15 @@ export default function MasterPanelPage() {
     }
     setSaasToken(session.accessToken);
 
-    const [meRes, plansRes, custRes, indRes, smtpRes, outboxRes, aiRes] = await Promise.all([
+    const [meRes, plansRes, custRes, indRes, smtpRes, outboxRes, aiRes, waBridgeRes] = await Promise.all([
       apiFetch<{ effectiveModules?: string[] }>("/api/v1/auth/me", {}, session.accessToken),
       apiFetch<PlanItem[]>("/api/v1/master/plans", {}, session.accessToken),
       apiFetch<MasterOverviewResponse>("/api/v1/master/customers", {}, session.accessToken),
       apiFetch<MasterIndicatorsDto>("/api/v1/master/overview-indicators", {}, session.accessToken),
       apiFetch<{ host: string; port: number; useSsl: boolean; username: string; fromEmail: string; fromName: string; publicWebBaseUrl: string }>("/api/v1/master/email-settings", {}, session.accessToken),
       apiFetch<{ id: string; sentAtUtc: string; toEmail: string; subject: string; bodyText: string; kind: string; deliveryStatus: string; errorDetail?: string | null }[]>("/api/v1/master/email-outbox", {}, session.accessToken),
-      apiFetch<{ hasGlobalAiKey: boolean; maskedKey?: string | null }>("/api/v1/master/ai-settings", {}, session.accessToken)
+      apiFetch<{ hasGlobalAiKey: boolean; maskedKey?: string | null }>("/api/v1/master/ai-settings", {}, session.accessToken),
+      apiFetch<{ isConfigured: boolean; bridgeUrl?: string; maskedApiKey?: string | null }>("/api/v1/master/wa-bridge-settings", {}, session.accessToken)
     ]);
 
     if (meRes.ok && Array.isArray(meRes.data?.effectiveModules)) {
@@ -318,6 +323,12 @@ export default function MasterPanelPage() {
 
     if (aiRes.ok && aiRes.data) {
       setGlobalAiMasked(aiRes.data.maskedKey || null);
+    }
+
+    if (waBridgeRes.ok && waBridgeRes.data) {
+      setGlobalWaBridgeActive(Boolean(waBridgeRes.data.isConfigured));
+      setGlobalWaBridgeUrl(waBridgeRes.data.bridgeUrl || "");
+      setGlobalWaBridgeMasked(waBridgeRes.data.maskedApiKey || null);
     }
 
     if (indRes.ok && indRes.data) {
@@ -2057,6 +2068,113 @@ export default function MasterPanelPage() {
                 <button type="submit" disabled={submittingForm} className="rounded-lg bg-emerald-600 px-3.5 py-2 font-bold text-white hover:bg-emerald-700 disabled:opacity-50">
                   Salvar IA
                 </button>
+              </form>
+            </div>
+
+            <div className="mt-6 border-t border-zinc-800 pt-5">
+              <h3 className="mb-1 text-sm font-bold text-white">WhatsApp Bridge Global (Evolution API para Todas as Lojas)</h3>
+              <p className="mb-3 text-[11px] text-zinc-400">
+                Conecte 1 Evolution API padrão para que todas as lojas existentes e futuras gerem QR Code real por loja (cada loja usa sua própria instância isolada e webhook).
+                {globalWaBridgeActive && (
+                  <span className="ml-1 font-bold text-emerald-400">
+                    Ativa ({globalWaBridgeMasked})
+                  </span>
+                )}
+              </p>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  await withSubmitLock(async () => {
+                    const session = loadSession();
+                    if (!session) return;
+                    const res = await apiFetch<{ isConfigured: boolean; bridgeUrl?: string; maskedApiKey?: string | null }>(
+                      "/api/v1/master/wa-bridge-settings",
+                      {
+                        method: "PUT",
+                        body: JSON.stringify({
+                          bridgeUrl: globalWaBridgeUrl.trim(),
+                          apiKey: globalWaBridgeKey.trim()
+                        })
+                      },
+                      session.accessToken
+                    );
+                    if (res.ok && res.data) {
+                      setGlobalWaBridgeActive(Boolean(res.data.isConfigured));
+                      setGlobalWaBridgeUrl(res.data.bridgeUrl || "");
+                      setGlobalWaBridgeMasked(res.data.maskedApiKey || null);
+                      setGlobalWaBridgeKey("");
+                      notifyAction(
+                        res.data.isConfigured
+                          ? "WhatsApp Bridge Global salva! Agora todas as lojas podem conectar o próprio QR Code."
+                          : "WhatsApp Bridge Global removida."
+                      );
+                    } else {
+                      notifyAction(res.errorMessage || "Erro ao salvar WhatsApp Bridge Global.", "error");
+                    }
+                  });
+                }}
+                className="space-y-2 text-xs"
+              >
+                <input
+                  value={globalWaBridgeUrl}
+                  onChange={(e) => setGlobalWaBridgeUrl(e.target.value)}
+                  placeholder="URL da Evolution API (ex: https://evo.seudominio.com.br)"
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
+                />
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={globalWaBridgeKey}
+                    onChange={(e) => setGlobalWaBridgeKey(e.target.value)}
+                    placeholder={
+                      globalWaBridgeMasked
+                        ? `Global API Key (${globalWaBridgeMasked} · vazio mantém)`
+                        : "Global API Key da Evolution API"
+                    }
+                    className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
+                  />
+                  <button
+                    type="submit"
+                    disabled={submittingForm}
+                    className="rounded-lg bg-emerald-600 px-3.5 py-2 font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    Salvar Bridge
+                  </button>
+                  {globalWaBridgeActive && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmDialog({
+                          title: "Remover WhatsApp Bridge Global",
+                          message: "Remover a URL e chave global da Evolution API? Lojas sem Bridge própria voltarão ao modo sandbox até configurar novamente.",
+                          confirmLabel: "Remover Bridge",
+                          onConfirm: async () => {
+                            const session = loadSession();
+                            if (!session) return;
+                            const res = await apiFetch(
+                              "/api/v1/master/wa-bridge-settings",
+                              { method: "PUT", body: JSON.stringify({ bridgeUrl: "", apiKey: "" }) },
+                              session.accessToken
+                            );
+                            if (res.ok) {
+                              setGlobalWaBridgeActive(false);
+                              setGlobalWaBridgeUrl("");
+                              setGlobalWaBridgeMasked(null);
+                              setGlobalWaBridgeKey("");
+                              notifyAction("WhatsApp Bridge Global removida!");
+                            } else {
+                              notifyAction(res.errorMessage || "Erro ao remover Bridge.", "error");
+                            }
+                          }
+                        });
+                      }}
+                      className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 font-bold text-rose-300 hover:bg-rose-500/20"
+                    >
+                      Remover
+                    </button>
+                  )}
+                </div>
               </form>
             </div>
           </section>

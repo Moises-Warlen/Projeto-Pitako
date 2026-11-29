@@ -89,6 +89,9 @@ internal static class PitakoBotTrainingHelper
     private const int MaxSettingValueLen = 1900;
     public const string GlobalAiSecretSettingKey = "platform.ai_api_key_protected";
     public const string GlobalAiMaskedSettingKey = "platform.ai_api_key_masked";
+    public const string GlobalWaBridgeUrlKey = "platform.wa_bridge_url";
+    public const string GlobalWaBridgeSecretKey = "platform.wa_bridge_apikey_protected";
+    public const string GlobalWaBridgeMaskedKey = "platform.wa_bridge_apikey_masked";
 
     public static async Task<BotTrainingBundleDto> LoadTrainingAsync(
         IGlobalSettingRepository repo,
@@ -336,6 +339,29 @@ internal static class PitakoBotTrainingHelper
         if (!string.IsNullOrWhiteSpace(cfg.BridgeUrl) && !string.IsNullOrWhiteSpace(decryptedKey))
             return (cfg, decryptedKey, false);
 
+        // 2. Global WhatsApp Bridge configured in Master Panel (shared with all existing & future stores)
+        var globalUrl = (await repo.FindByKeyAsync(GlobalWaBridgeUrlKey, ct))?.Value;
+        var globalSecret = (await repo.FindByKeyAsync(GlobalWaBridgeSecretKey, ct))?.Value;
+        var globalMasked = (await repo.FindByKeyAsync(GlobalWaBridgeMaskedKey, ct))?.Value;
+        if (!string.IsNullOrWhiteSpace(globalUrl) && !string.IsNullOrWhiteSpace(globalSecret))
+        {
+            try
+            {
+                var unprotectedGlobalKey = protector.Unprotect(globalSecret);
+                var inst = string.IsNullOrWhiteSpace(cfg.InstanceName) ? (defaultSlug ?? tenantId.ToString("N")[..10]) : cfg.InstanceName;
+                return (new WhatsAppBridgeConfig
+                {
+                    BridgeUrl = globalUrl.Trim().TrimEnd('/'),
+                    InstanceName = inst,
+                    MaskedApiKey = !string.IsNullOrWhiteSpace(globalMasked)
+                        ? globalMasked
+                        : (unprotectedGlobalKey.Length <= 8 ? "****" : $"{unprotectedGlobalKey[..4]}****{unprotectedGlobalKey[^4..]}")
+                }, unprotectedGlobalKey.Trim(), true);
+            }
+            catch { }
+        }
+
+        // 3. Server environment fallback
         var envUrl = configuration?["PITAKO_WA_BRIDGE_URL"] ?? Environment.GetEnvironmentVariable("PITAKO_WA_BRIDGE_URL");
         var envKey = configuration?["PITAKO_WA_BRIDGE_APIKEY"] ?? Environment.GetEnvironmentVariable("PITAKO_WA_BRIDGE_APIKEY");
         if (!string.IsNullOrWhiteSpace(envUrl) && !string.IsNullOrWhiteSpace(envKey))

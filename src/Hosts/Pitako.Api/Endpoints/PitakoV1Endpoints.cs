@@ -1171,6 +1171,82 @@ public static class PitakoV1Endpoints
             return Results.Ok(new { saved = true, hasGlobalAiKey = true, maskedKey = masked });
         });
 
+        master.MapGet("/wa-bridge-settings", async (
+            ApiSecurityGuard guard,
+            IGlobalSettingRepository settingRepo,
+            IConfiguration configuration,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            if (err is not null) return err;
+
+            var dbUrl = (await settingRepo.FindByKeyAsync(PitakoBotTrainingHelper.GlobalWaBridgeUrlKey, ct))?.Value;
+            var dbMasked = (await settingRepo.FindByKeyAsync(PitakoBotTrainingHelper.GlobalWaBridgeMaskedKey, ct))?.Value;
+            var envUrl = configuration["PITAKO_WA_BRIDGE_URL"] ?? Environment.GetEnvironmentVariable("PITAKO_WA_BRIDGE_URL");
+            var envKey = configuration["PITAKO_WA_BRIDGE_APIKEY"] ?? Environment.GetEnvironmentVariable("PITAKO_WA_BRIDGE_APIKEY");
+            var hasDb = !string.IsNullOrWhiteSpace(dbUrl) && !string.IsNullOrWhiteSpace(dbMasked);
+            var hasEnv = !string.IsNullOrWhiteSpace(envUrl) && !string.IsNullOrWhiteSpace(envKey);
+
+            return Results.Ok(new
+            {
+                isConfigured = hasDb || hasEnv,
+                bridgeUrl = hasDb ? dbUrl : (hasEnv ? envUrl!.Trim().TrimEnd('/') : string.Empty),
+                maskedApiKey = hasDb ? dbMasked : (hasEnv ? "Variável de Ambiente" : null),
+                fromEnv = !hasDb && hasEnv
+            });
+        });
+
+        master.MapPut("/wa-bridge-settings", async (
+            SaveGlobalWaBridgeReq req,
+            ApiSecurityGuard guard,
+            IGlobalSettingRepository settingRepo,
+            IWhatsAppSecretProtector protector,
+            IClock clock,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            if (err is not null) return err;
+
+            var actorGuard = MasterActorGuard.EnsureMasterPermission(user!, PermissionAction.Edit);
+            if (actorGuard.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(actorGuard.Error);
+
+            var cleanUrl = (req.BridgeUrl ?? string.Empty).Trim().TrimEnd('/');
+            var cleanKey = (req.ApiKey ?? string.Empty).Trim();
+            var now = clock.UtcNow;
+
+            if (string.IsNullOrWhiteSpace(cleanUrl))
+            {
+                await MasterAiSettingHelper.UpsertGlobalAsync(settingRepo, PitakoBotTrainingHelper.GlobalWaBridgeUrlKey, string.Empty, "URL Global Bridge WhatsApp", now, ct);
+                await MasterAiSettingHelper.UpsertGlobalAsync(settingRepo, PitakoBotTrainingHelper.GlobalWaBridgeSecretKey, string.Empty, "API Key Global Bridge WhatsApp", now, ct);
+                await MasterAiSettingHelper.UpsertGlobalAsync(settingRepo, PitakoBotTrainingHelper.GlobalWaBridgeMaskedKey, string.Empty, "API Key Mascarada Bridge WhatsApp", now, ct);
+                await settingRepo.SaveChangesAsync(ct);
+                return Results.Ok(new { saved = true, isConfigured = false, bridgeUrl = string.Empty, maskedApiKey = (string?)null });
+            }
+
+            string? masked = (await settingRepo.FindByKeyAsync(PitakoBotTrainingHelper.GlobalWaBridgeMaskedKey, ct))?.Value;
+            if (!string.IsNullOrWhiteSpace(cleanKey) && !cleanKey.Contains('*', StringComparison.Ordinal))
+            {
+                masked = cleanKey.Length <= 8 ? "****" : $"{cleanKey[..4]}****{cleanKey[^4..]}";
+                var encrypted = protector.Protect(cleanKey);
+                await MasterAiSettingHelper.UpsertGlobalAsync(settingRepo, PitakoBotTrainingHelper.GlobalWaBridgeSecretKey, encrypted, "API Key Global Bridge WhatsApp", now, ct);
+                await MasterAiSettingHelper.UpsertGlobalAsync(settingRepo, PitakoBotTrainingHelper.GlobalWaBridgeMaskedKey, masked, "API Key Mascarada Bridge WhatsApp", now, ct);
+            }
+
+            var hasSecret = !string.IsNullOrWhiteSpace((await settingRepo.FindByKeyAsync(PitakoBotTrainingHelper.GlobalWaBridgeSecretKey, ct))?.Value) ||
+                            (!string.IsNullOrWhiteSpace(cleanKey) && !cleanKey.Contains('*', StringComparison.Ordinal));
+            if (!hasSecret)
+            {
+                return ApiSecurityGuard.ProblemFromError(Error.Validation("WaBridge.ApiKeyRequired", "Informe a API Key da sua Evolution API."));
+            }
+
+            await MasterAiSettingHelper.UpsertGlobalAsync(settingRepo, PitakoBotTrainingHelper.GlobalWaBridgeUrlKey, cleanUrl, "URL Global Bridge WhatsApp", now, ct);
+            await settingRepo.SaveChangesAsync(ct);
+            return Results.Ok(new { saved = true, isConfigured = true, bridgeUrl = cleanUrl, maskedApiKey = masked });
+        });
+
         master.MapPost("/billing/sweep-delinquency", async (
             int? gracePeriodDays,
             ApiSecurityGuard guard,
@@ -3037,6 +3113,7 @@ public sealed record PasswordRecoveryReq(string Email, string? StoreSlug = null,
 public sealed record CompletePasswordResetReq(string Token, string NewPassword);
 public sealed record SaveEmailSmtpReq(string Host, int Port, bool UseSsl, string Username, string? Password, string FromEmail, string FromName, string PublicWebBaseUrl);
 public sealed record TestSmtpEmailReq(string ToEmail);
+public sealed record SaveGlobalWaBridgeReq(string? BridgeUrl, string? ApiKey);
 public sealed record CreateMasterPlanReq(string Code, string Name, decimal PriceAmount, string? Description = null, int TrialDays = 14, bool IsUnlimited = false, int? MaxEstablishments = null, int? MaxUnits = null, int? MaxMarketplaces = null, int? MaxUsers = null, int? MaxDevices = null, int? MaxSessions = null, int? MaxMonthlyOrders = null, IReadOnlyList<string>? EnabledModules = null, bool? IsActive = null, int? BillingCycle = null);
 public sealed record CreateCustomerSubReq(string CustomerName, string DocumentNumber, string BillingEmail, string? Phone, Guid PlanId, bool StartWithTrial = false);
 public sealed record ConfirmCustomerPaidReq(string? PaymentMethod = null, string? Reference = null);
