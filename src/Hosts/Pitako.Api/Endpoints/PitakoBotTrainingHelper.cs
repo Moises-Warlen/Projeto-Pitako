@@ -86,6 +86,7 @@ internal static class PitakoBotTrainingHelper
 {
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
     private static readonly HttpClient SharedHttp = new() { Timeout = TimeSpan.FromSeconds(14) };
+    private static readonly HttpClient BridgeHttp = new() { Timeout = TimeSpan.FromSeconds(75) };
     private const int MaxSettingValueLen = 1900;
     public const string GlobalAiSecretSettingKey = "platform.ai_api_key_protected";
     public const string GlobalAiMaskedSettingKey = "platform.ai_api_key_masked";
@@ -423,6 +424,31 @@ internal static class PitakoBotTrainingHelper
         await repo.SaveChangesAsync(ct);
     }
 
+    private static (string? QrCode, string? Base64, string? PairingCode, bool Connected) ParseEvolutionQrPayload(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+            return (null, null, null, false);
+
+        using var doc = JsonDocument.Parse(body);
+        var root = doc.RootElement;
+        string? qrCode = null;
+        string? base64 = null;
+        string? pairingCode = null;
+        if (root.TryGetProperty("code", out var cEl) && cEl.ValueKind == JsonValueKind.String) qrCode = cEl.GetString();
+        if (root.TryGetProperty("base64", out var bEl) && bEl.ValueKind == JsonValueKind.String) base64 = bEl.GetString();
+        if (root.TryGetProperty("pairingCode", out var pEl) && pEl.ValueKind == JsonValueKind.String) pairingCode = pEl.GetString();
+        if (root.TryGetProperty("qrcode", out var qObj) && qObj.ValueKind == JsonValueKind.Object)
+        {
+            if (string.IsNullOrWhiteSpace(qrCode) && qObj.TryGetProperty("code", out var c2) && c2.ValueKind == JsonValueKind.String) qrCode = c2.GetString();
+            if (string.IsNullOrWhiteSpace(base64) && qObj.TryGetProperty("base64", out var b2) && b2.ValueKind == JsonValueKind.String) base64 = b2.GetString();
+            if (string.IsNullOrWhiteSpace(pairingCode) && qObj.TryGetProperty("pairingCode", out var p2) && p2.ValueKind == JsonValueKind.String) pairingCode = p2.GetString();
+        }
+        var connected = root.TryGetProperty("instance", out var instEl) &&
+            instEl.TryGetProperty("state", out var stEl) &&
+            string.Equals(stEl.GetString(), "open", StringComparison.OrdinalIgnoreCase);
+        return (qrCode, base64, pairingCode, connected);
+    }
+
     public static async Task<EvolutionConnectOutcome> CallEvolutionConnectAsync(
         string bridgeUrl,
         string apiKey,
@@ -433,7 +459,29 @@ internal static class PitakoBotTrainingHelper
         try
         {
             var baseUrl = bridgeUrl.TrimEnd('/');
-            // Ensure instance exists (Evolution API v1/v2 compatible)
+            var encodedInst = Uri.EscapeDataString(instanceName);
+
+            // 1. Try existing instance connect first (also wakes sleeping Render container cleanly)
+            using (var initialReq = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/instance/connect/{encodedInst}"))
+            {
+                initialReq.Headers.TryAddWithoutValidation("apikey", apiKey);
+                using var initialResp = await BridgeHttp.SendAsync(initialReq, ct);
+                var initialBody = await initialResp.Content.ReadAsStringAsync(ct);
+                if (initialResp.IsSuccessStatusCode)
+                {
+                    var parsed = ParseEvolutionQrPayload(initialBody);
+                    if (parsed.Connected || !string.IsNullOrWhiteSpace(parsed.QrCode) || !string.IsNullOrWhiteSpace(parsed.Base64))
+                    {
+                        return new EvolutionConnectOutcome(true, parsed.QrCode, parsed.Base64, parsed.PairingCode, parsed.Connected, null);
+                    }
+                }
+                else if (initialResp.StatusCode == System.Net.HttpStatusCode.Unauthorized || initialResp.StatusCode == System.Net.HttpStatusCode.Forbidden)
+                {
+                    return new EvolutionConnectOutcome(false, null, null, null, false, $"API Key da Evolution API inválida ou recusada (HTTP {(int)initialResp.StatusCode}).");
+                }
+            }
+
+            // 2. Instance doesn't exist yet -> create it with QR & Webhook enabled
             using (var createReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/instance/create"))
             {
                 createReq.Headers.TryAddWithoutValidation("apikey", apiKey);
@@ -445,35 +493,41 @@ internal static class PitakoBotTrainingHelper
                     webhook = string.IsNullOrWhiteSpace(webhookUrl) ? null : new { url = webhookUrl, byEvents = false, base64 = false, events = new[] { "MESSAGES_UPSERT", "CONNECTION_UPDATE" } }
                 };
                 createReq.Content = new StringContent(JsonSerializer.Serialize(payload, JsonOpts), Encoding.UTF8, "application/json");
-                try { await SharedHttp.SendAsync(createReq, ct); } catch { /* ignore if already exists */ }
+                using var createResp = await BridgeHttp.SendAsync(createReq, ct);
+                var createBody = await createResp.Content.ReadAsStringAsync(ct);
+                if (createResp.IsSuccessStatusCode)
+                {
+                    var createdQr = ParseEvolutionQrPayload(createBody);
+                    if (createdQr.Connected || !string.IsNullOrWhiteSpace(createdQr.QrCode) || !string.IsNullOrWhiteSpace(createdQr.Base64))
+                    {
+                        return new EvolutionConnectOutcome(true, createdQr.QrCode, createdQr.Base64, createdQr.PairingCode, createdQr.Connected, null);
+                    }
+                }
             }
 
-            using var connectReq = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/instance/connect/{Uri.EscapeDataString(instanceName)}");
-            connectReq.Headers.TryAddWithoutValidation("apikey", apiKey);
-            using var resp = await SharedHttp.SendAsync(connectReq, ct);
-            var body = await resp.Content.ReadAsStringAsync(ct);
-            if (!resp.IsSuccessStatusCode)
-                return new EvolutionConnectOutcome(false, null, null, null, false, $"Bridge retornou HTTP {(int)resp.StatusCode}: {(body.Length > 180 ? body[..180] : body)}");
-
-            using var doc = JsonDocument.Parse(body);
-            var root = doc.RootElement;
-            string? qrCode = null;
-            string? base64 = null;
-            string? pairingCode = null;
-            if (root.TryGetProperty("code", out var cEl)) qrCode = cEl.GetString();
-            if (root.TryGetProperty("base64", out var bEl)) base64 = bEl.GetString();
-            if (root.TryGetProperty("pairingCode", out var pEl)) pairingCode = pEl.GetString();
-            if (string.IsNullOrWhiteSpace(qrCode) && root.TryGetProperty("qrcode", out var qObj) && qObj.ValueKind == JsonValueKind.Object)
+            // 3. Poll /instance/connect briefly (up to 3 tries) while Baileys emits the first QR matrix
+            for (var attempt = 0; attempt < 3; attempt++)
             {
-                if (qObj.TryGetProperty("code", out var c2)) qrCode = c2.GetString();
-                if (qObj.TryGetProperty("base64", out var b2)) base64 = b2.GetString();
+                if (attempt > 0)
+                    await Task.Delay(1500, ct);
+
+                using var connectReq = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/instance/connect/{encodedInst}");
+                connectReq.Headers.TryAddWithoutValidation("apikey", apiKey);
+                using var resp = await BridgeHttp.SendAsync(connectReq, ct);
+                var body = await resp.Content.ReadAsStringAsync(ct);
+                if (!resp.IsSuccessStatusCode)
+                    return new EvolutionConnectOutcome(false, null, null, null, false, $"Bridge retornou HTTP {(int)resp.StatusCode}: {(body.Length > 180 ? body[..180] : body)}");
+
+                var parsed = ParseEvolutionQrPayload(body);
+                if (parsed.Connected || !string.IsNullOrWhiteSpace(parsed.QrCode) || !string.IsNullOrWhiteSpace(parsed.Base64))
+                    return new EvolutionConnectOutcome(true, parsed.QrCode, parsed.Base64, parsed.PairingCode, parsed.Connected, null);
             }
 
-            var connected = root.TryGetProperty("instance", out var instEl) &&
-                instEl.TryGetProperty("state", out var stEl) &&
-                string.Equals(stEl.GetString(), "open", StringComparison.OrdinalIgnoreCase);
-
-            return new EvolutionConnectOutcome(true, qrCode, base64, pairingCode, connected, null);
+            return new EvolutionConnectOutcome(false, null, null, null, false, "A Evolution API acordou, mas ainda está gerando o QR Code. Clique em 'Conectar via QR Code' novamente em 3 segundos.");
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return new EvolutionConnectOutcome(false, null, null, null, false, $"A Bridge ({bridgeUrl}) demorou mais de 75s para responder (hibernando no Render). Abra {bridgeUrl} no navegador para acordar ou aguarde 30s e clique em 'Conectar via QR Code' novamente.");
         }
         catch (Exception ex)
         {
@@ -491,7 +545,7 @@ internal static class PitakoBotTrainingHelper
         {
             using var req = new HttpRequestMessage(HttpMethod.Get, $"{bridgeUrl.TrimEnd('/')}/instance/connectionState/{Uri.EscapeDataString(instanceName)}");
             req.Headers.TryAddWithoutValidation("apikey", apiKey);
-            using var resp = await SharedHttp.SendAsync(req, ct);
+            using var resp = await BridgeHttp.SendAsync(req, ct);
             if (!resp.IsSuccessStatusCode)
                 return (false, $"HTTP {(int)resp.StatusCode}");
 
@@ -528,7 +582,7 @@ internal static class PitakoBotTrainingHelper
             req.Headers.TryAddWithoutValidation("apikey", apiKey);
             var payload = new { number, text };
             req.Content = new StringContent(JsonSerializer.Serialize(payload, JsonOpts), Encoding.UTF8, "application/json");
-            using var resp = await SharedHttp.SendAsync(req, ct);
+            using var resp = await BridgeHttp.SendAsync(req, ct);
             if (resp.IsSuccessStatusCode)
                 return (true, "Enviado via Bridge WhatsApp Web");
             var err = await resp.Content.ReadAsStringAsync(ct);

@@ -77,7 +77,8 @@ export async function apiFetch<T>(
   token?: string
 ): Promise<{ ok: boolean; status: number; data?: T; errorMessage?: string }> {
   const isLocalBackend = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(API_BASE_URL);
-  const timeoutMs = isLocalBackend ? 15_000 : 65_000;
+  const isLongBridgeCall = path.includes("/whatsapp/qr-session");
+  const timeoutMs = isLongBridgeCall ? 80_000 : isLocalBackend ? 20_000 : 65_000;
   const controller = !options.signal ? new AbortController() : null;
   const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
 

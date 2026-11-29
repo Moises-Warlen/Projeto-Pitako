@@ -468,6 +468,8 @@ export function AdminWhatsAppBotPanel({
     setQrBusy(true);
     setQrError(null);
     setQrLiveBase64("");
+    setQrDataUrl("");
+    setQrPayloadText("");
     setQrModeOpen(true);
     try {
       const res = await apiFetch<{
@@ -718,6 +720,12 @@ export function AdminWhatsAppBotPanel({
             {qrError && (
               <div className="mb-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700">
                 {qrError}
+              </div>
+            )}
+
+            {qrBusy && !qrLiveBase64 && !qrPayloadText && (
+              <div className="py-6 text-xs font-semibold text-slate-600">
+                Conectando na Evolution API e gerando QR Code oficial... na primeira conexão pode levar até 30 segundos.
               </div>
             )}
 
