@@ -204,6 +204,11 @@ public sealed class OrderManagementService
             return orderRes;
 
         var order = orderRes.Value;
+        if (request.FulfillmentMode == FulfillmentMode.Delivery)
+        {
+            order.SetDestinationCoordinates(request.DestinationLatitude, request.DestinationLongitude);
+            order.EnsureDeliveryPin(utcNow);
+        }
         if (request.IsTestOrder)
         {
             order.ConfirmPayment(actor.Id, "Simulação Modo Pedido Teste (Admin)", utcNow);
@@ -341,6 +346,128 @@ public sealed class OrderManagementService
             return Result.Failure<Order>(res.Error);
 
         await _orderRepo.SaveChangesAsync(cancellationToken);
+        return Result.Success(order);
+    }
+
+    public async Task<Result<Order>> ReturnDispatchedOrderToReadyAsync(
+        User actor,
+        Guid orderId,
+        string reason,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = ValidateTenantActor(actor, PermissionAction.Edit);
+        if (guard.IsFailure)
+            return Result.Failure<Order>(guard.Error);
+
+        var order = await _orderRepo.FindByIdAsync(orderId, cancellationToken);
+        if (order is null)
+            return Result.Failure<Order>(Error.NotFound("Order.NotFound", "Pedido não encontrado."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, order);
+        var utcNow = _clock.UtcNow;
+        var res = order.ReturnFromDispatchToReady(actor.Id, reason, utcNow);
+        if (res.IsFailure)
+            return Result.Failure<Order>(res.Error);
+
+        await _orderRepo.SaveChangesAsync(cancellationToken);
+        await _realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(
+            order.TenantId,
+            order.Id,
+            order.OrderNumber,
+            "OrderStatusChanged",
+            order.Status,
+            utcNow), cancellationToken);
+
+        return Result.Success(order);
+    }
+
+    public async Task<Result> VerifyDeliveryPinForOrderAsync(
+        Guid orderId,
+        string? pinInput,
+        CancellationToken cancellationToken = default)
+    {
+        var order = await _orderRepo.FindByIdAsync(orderId, cancellationToken);
+        if (order is null)
+            return Result.Failure(Error.NotFound("Order.NotFound", "Pedido não encontrado."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, order);
+        var utcNow = _clock.UtcNow;
+        if (string.IsNullOrWhiteSpace(order.DeliveryPinCode))
+            order.EnsureDeliveryPin(utcNow);
+
+        var res = order.VerifyDeliveryPin(pinInput, utcNow);
+        await _orderRepo.SaveChangesAsync(cancellationToken);
+        return res;
+    }
+
+    public async Task<Result<Order>> EnsureAndGetDeliveryPinAsync(Guid orderId, CancellationToken cancellationToken = default)
+    {
+        var order = await _orderRepo.FindByIdAsync(orderId, cancellationToken);
+        if (order is null)
+            return Result.Failure<Order>(Error.NotFound("Order.NotFound", "Pedido não encontrado."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, order);
+        order.EnsureDeliveryPin(_clock.UtcNow);
+        await _orderRepo.SaveChangesAsync(cancellationToken);
+        return Result.Success(order);
+    }
+
+    public async Task<Result<Order>> TransitionLogisticsOrderStatusAsync(
+        User actor,
+        Guid orderId,
+        OrderStatus nextStatus,
+        string reason,
+        bool confirmPayment,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = ValidateTenantActor(actor, PermissionAction.View);
+        if (guard.IsFailure)
+            return Result.Failure<Order>(guard.Error);
+
+        if (!actor.HasPermission(SystemModules.Delivery, PermissionAction.Edit) &&
+            !actor.HasPermission(SystemModules.Orders, PermissionAction.Edit))
+        {
+            return Result.Failure<Order>(Error.Forbidden("Order.Forbidden", "Permissão insuficiente para atualizar entrega do pedido."));
+        }
+
+        var order = await _orderRepo.FindByIdAsync(orderId, cancellationToken);
+        if (order is null)
+            return Result.Failure<Order>(Error.NotFound("Order.NotFound", "Pedido não encontrado."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, order);
+        var utcNow = _clock.UtcNow;
+
+        if (order.Status < nextStatus && nextStatus <= OrderStatus.Completed)
+        {
+            var chain = nextStatus switch
+            {
+                OrderStatus.Dispatched => new[] { OrderStatus.Accepted, OrderStatus.InPreparation, OrderStatus.Ready, OrderStatus.Dispatched },
+                OrderStatus.Completed when order.FulfillmentMode == FulfillmentMode.Delivery => new[] { OrderStatus.Accepted, OrderStatus.InPreparation, OrderStatus.Ready, OrderStatus.Dispatched, OrderStatus.Completed },
+                OrderStatus.Completed => new[] { OrderStatus.Accepted, OrderStatus.InPreparation, OrderStatus.Ready, OrderStatus.Completed },
+                _ => new[] { nextStatus }
+            };
+
+            foreach (var step in chain)
+            {
+                if (order.Status >= step) continue;
+                var stepRes = order.TransitionTo(step, actor.Id, reason, utcNow);
+                if (stepRes.IsFailure)
+                    return Result.Failure<Order>(stepRes.Error);
+            }
+        }
+
+        if (confirmPayment && !order.IsPaymentConfirmed)
+            order.ConfirmPayment(actor.Id, reason, utcNow);
+
+        await _orderRepo.SaveChangesAsync(cancellationToken);
+        await _realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(
+            order.TenantId,
+            order.Id,
+            order.OrderNumber,
+            "OrderStatusChanged",
+            order.Status,
+            utcNow), cancellationToken);
+
         return Result.Success(order);
     }
 

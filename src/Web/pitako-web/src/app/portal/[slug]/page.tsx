@@ -100,7 +100,10 @@ export default function StorePortalLoginPage({ params }: { params: { slug: strin
         email
       });
 
-      router.push("/admin");
+      const meRes = await apiFetch<{ establishmentRole?: number | string }>("/api/v1/auth/me", {}, res.data.accessToken);
+      const roleVal = meRes.data?.establishmentRole;
+      const isCourier = roleVal === 7 || String(roleVal ?? "").toLowerCase() === "courier";
+      router.push(isCourier ? "/entregador" : "/admin");
     } finally {
       setLoading(false);
     }

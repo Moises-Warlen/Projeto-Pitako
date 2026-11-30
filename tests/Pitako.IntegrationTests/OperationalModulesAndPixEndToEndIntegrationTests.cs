@@ -107,10 +107,20 @@ public sealed class OperationalModulesAndPixEndToEndIntegrationTests : IAsyncLif
         Assert.StartsWith("T-", totemCheckoutJson.GetProperty("pickupCallCode").GetString());
         Assert.Contains("BR.GOV.BCB.PIX", totemCheckoutJson.GetProperty("pixBrCode").GetString(), StringComparison.OrdinalIgnoreCase);
 
-        // Verify public PIX confirmation on Totem order
-        var verifyPixRes = await client.PostAsJsonAsync(
+        // Anonymous public PIX check on real Totem order must NOT mark payment confirmed without store/gateway verification
+        var verifyPixAnonRes = await client.PostAsJsonAsync(
             $"/api/v1/public/store/acai-demo/orders/{Uri.EscapeDataString(totemOrderNumber)}/verify-pix",
             new { });
+        Assert.Equal(HttpStatusCode.OK, verifyPixAnonRes.StatusCode);
+        var verifyPixAnonJson = await verifyPixAnonRes.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.False(verifyPixAnonJson.GetProperty("isPaymentConfirmed").GetBoolean());
+
+        // Authenticated store operator confirming PIX succeeds
+        using var verifyPixAuthReq = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"/api/v1/public/store/acai-demo/orders/{Uri.EscapeDataString(totemOrderNumber)}/verify-pix");
+        verifyPixAuthReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", storeToken);
+        var verifyPixRes = await client.SendAsync(verifyPixAuthReq);
         Assert.Equal(HttpStatusCode.OK, verifyPixRes.StatusCode);
         var verifyPixJson = await verifyPixRes.Content.ReadFromJsonAsync<JsonElement>();
         Assert.True(verifyPixJson.GetProperty("isPaymentConfirmed").GetBoolean());

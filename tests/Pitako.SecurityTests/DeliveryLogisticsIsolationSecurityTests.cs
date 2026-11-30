@@ -138,4 +138,42 @@ public sealed class DeliveryLogisticsIsolationSecurityTests : IAsyncLifetime
         Assert.True(courierCreateAttempt.IsFailure);
         Assert.Equal("Delivery.Forbidden", courierCreateAttempt.Error.Code);
     }
+
+    [Fact]
+    public async Task TenantA_ShouldNeverReadOrModify_DeliveryHubSettingsShiftsChatsOrConfirmationsOfTenantB()
+    {
+        var tenantA = Guid.NewGuid();
+        var tenantB = Guid.NewGuid();
+
+        var ctxB = new TenantContext();
+        ctxB.SetTenant(tenantB, TenantResolutionSource.AuthenticatedSession);
+        await using (var dbB = CreateDb(ctxB))
+        {
+            var hubB = new EfDeliveryHubRepository(dbB);
+            var settingsB = DeliveryHubSettings.CreateDefault(tenantB);
+            settingsB.Update(true, 25, false, true, true, true);
+            await hubB.AddSettingsAsync(settingsB);
+
+            var shiftB = DeliveryShift.Create(tenantB, null, "Turno B", "18:00 - 23:00", Money.Create(110m).Value, "Sex, Sab").Value;
+            await hubB.AddShiftAsync(shiftB);
+
+            var chatB = DeliveryChatMessage.Create(tenantB, null, null, "Motoboy B", "Loja / Despacho", "#B99", "Mensagem sigilosa B", _clock.UtcNow).Value;
+            await hubB.AddChatMessageAsync(chatB);
+
+            var confB = DeliveryConfirmation.Create(tenantB, Guid.NewGuid(), null, null, "#B99", "9911", true, null, -23.5, -46.6, "OK", _clock.UtcNow).Value;
+            await hubB.AddConfirmationAsync(confB);
+
+            await hubB.SaveChangesAsync();
+        }
+
+        var ctxA = new TenantContext();
+        ctxA.SetTenant(tenantA, TenantResolutionSource.AuthenticatedSession);
+        await using var dbA = CreateDb(ctxA);
+        var hubA = new EfDeliveryHubRepository(dbA);
+
+        Assert.Null(await hubA.FindSettingsAsync());
+        Assert.Empty(await hubA.ListShiftsAsync());
+        Assert.Empty(await hubA.ListRecentChatMessagesAsync());
+        Assert.Empty(await hubA.ListRecentConfirmationsAsync());
+    }
 }

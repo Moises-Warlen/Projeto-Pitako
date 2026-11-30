@@ -17,7 +17,8 @@ public enum DeliveryStopStatus
 {
     Pending = 1,
     Delivered = 2,
-    Failed = 3
+    Failed = 3,
+    Cancelled = 4
 }
 
 public sealed record DispatchStopInput(
@@ -101,6 +102,20 @@ public sealed class DeliveryRunStop : Entity<Guid>, ITenantScopedEntity
         Status = DeliveryStopStatus.Failed;
         CompletedAtUtc = utcNow;
         ResolutionNotes = reason.Trim();
+    }
+
+    internal void MarkCancelled(DateTimeOffset utcNow, string? reason)
+    {
+        Status = DeliveryStopStatus.Cancelled;
+        CompletedAtUtc = utcNow;
+        ResolutionNotes = string.IsNullOrWhiteSpace(reason) ? "Parada cancelada/transferida" : reason.Trim();
+    }
+
+    internal void UpdateSequenceAndLeg(int sequence, decimal legDistanceKm, Money commission)
+    {
+        StopSequence = sequence;
+        LegDistanceKm = decimal.Round(legDistanceKm, 2, MidpointRounding.ToEven);
+        CourierCommission = Money.Create(commission.Amount, commission.Currency).Value;
     }
 
     public void AssignTenant(Guid tenantId)
@@ -221,6 +236,9 @@ public sealed class DeliveryDispatchRun : TenantScopedAggregateRoot
     public DateTimeOffset AssignedAtUtc { get; private set; }
     public DateTimeOffset? DispatchedAtUtc { get; private set; }
     public DateTimeOffset? CompletedAtUtc { get; private set; }
+    public DateTimeOffset? CancelledAtUtc { get; private set; }
+    public Guid? CancelledByUserId { get; private set; }
+    public string? CancellationReason { get; private set; }
     public string? Notes { get; private set; }
 
     public IReadOnlyCollection<DeliveryRunStop> Stops => _stops.AsReadOnly();
@@ -293,7 +311,7 @@ public sealed class DeliveryDispatchRun : TenantScopedAggregateRoot
             remaining.RemoveAt(bestIndex);
 
             totalDistanceKm += bestKm;
-            var stopCommission = courier.CalculateCommissionForStop(chosen.DeliveryFee);
+            var stopCommission = courier.CalculateCommissionForStop(chosen.DeliveryFee, bestKm);
             totalCommission = totalCommission.Add(stopCommission);
 
             orderedStops.Add(new DeliveryRunStop(
@@ -372,5 +390,204 @@ public sealed class DeliveryDispatchRun : TenantScopedAggregateRoot
         }
 
         return Result.Success();
+    }
+
+    public Result CancelRoute(DeliveryCourier courier, Guid? actorUserId, string reason, DateTimeOffset utcNow)
+    {
+        ArgumentNullException.ThrowIfNull(courier);
+
+        if (Status is DispatchRunStatus.Completed or DispatchRunStatus.Cancelled)
+            return Result.Failure(Error.Conflict("Dispatch.TerminalStatus", "Corrida já está concluída ou cancelada."));
+        if (string.IsNullOrWhiteSpace(reason))
+            return Result.Failure(Error.Validation("Dispatch.CancellationReasonRequired", "Motivo do cancelamento da rota é obrigatório."));
+
+        Status = DispatchRunStatus.Cancelled;
+        CancelledAtUtc = utcNow;
+        CancelledByUserId = actorUserId == Guid.Empty ? null : actorUserId;
+        CancellationReason = reason.Trim();
+
+        foreach (var stop in _stops.Where(s => s.Status == DeliveryStopStatus.Pending))
+            stop.MarkCancelled(utcNow, $"Rota cancelada: {CancellationReason}");
+
+        if (courier.Availability == CourierAvailabilityStatus.OnRoute)
+            courier.MarkAvailable();
+
+        return Result.Success();
+    }
+
+    public Result<DeliveryRunStop> RemovePendingStopForTransfer(
+        Guid stopId,
+        GeoCoordinate storeOrigin,
+        DeliveryCourier courier,
+        DateTimeOffset utcNow,
+        string? reason = null)
+    {
+        ArgumentNullException.ThrowIfNull(storeOrigin);
+        ArgumentNullException.ThrowIfNull(courier);
+
+        if (Status is DispatchRunStatus.Completed or DispatchRunStatus.Cancelled)
+            return Result.Failure<DeliveryRunStop>(Error.Conflict("Dispatch.TerminalStatus", "Não é possível transferir parada de corrida encerrada."));
+
+        var stop = _stops.FirstOrDefault(s => s.Id == stopId);
+        if (stop is null)
+            return Result.Failure<DeliveryRunStop>(Error.NotFound("Dispatch.StopNotFound", "Parada não encontrada nesta corrida."));
+        if (stop.Status != DeliveryStopStatus.Pending)
+            return Result.Failure<DeliveryRunStop>(Error.Conflict("Dispatch.StopAlreadyResolved", "Somente paradas pendentes podem ser transferidas."));
+
+        stop.MarkCancelled(utcNow, string.IsNullOrWhiteSpace(reason) ? "Transferida para outro motoboy" : reason.Trim());
+        RecalculateRouteMetrics(storeOrigin, courier);
+
+        if (_stops.All(s => s.Status != DeliveryStopStatus.Pending))
+        {
+            if (_stops.Any(s => s.Status == DeliveryStopStatus.Delivered))
+            {
+                Status = DispatchRunStatus.Completed;
+                CompletedAtUtc = utcNow;
+            }
+            else
+            {
+                Status = DispatchRunStatus.Cancelled;
+                CancelledAtUtc = utcNow;
+                CancellationReason = string.IsNullOrWhiteSpace(reason) ? "Todas as paradas transferidas" : reason.Trim();
+            }
+
+            if (courier.Availability == CourierAvailabilityStatus.OnRoute)
+                courier.MarkAvailable();
+        }
+
+        return Result.Success(stop);
+    }
+
+    public Result<DeliveryRunStop> AddStopAndReoptimize(
+        DispatchStopInput newStop,
+        DeliveryCourier targetCourier,
+        GeoCoordinate storeOrigin)
+    {
+        ArgumentNullException.ThrowIfNull(newStop);
+        ArgumentNullException.ThrowIfNull(targetCourier);
+        ArgumentNullException.ThrowIfNull(storeOrigin);
+
+        if (Status is DispatchRunStatus.Completed or DispatchRunStatus.Cancelled)
+            return Result.Failure<DeliveryRunStop>(Error.Conflict("Dispatch.TerminalStatus", "Corrida de destino já está encerrada."));
+        if (_stops.Any(s => s.OrderId == newStop.OrderId && s.Status == DeliveryStopStatus.Pending))
+            return Result.Failure<DeliveryRunStop>(Error.Conflict("Dispatch.DuplicateOrderInRun", "Pedido já está pendente nesta rota."));
+
+        var coordRes = GeoCoordinate.Create(newStop.DestinationLatitude, newStop.DestinationLongitude);
+        if (coordRes.IsFailure)
+            return Result.Failure<DeliveryRunStop>(coordRes.Error);
+
+        var created = new DeliveryRunStop(
+            Guid.NewGuid(),
+            TenantId,
+            Id,
+            newStop.OrderId,
+            newStop.OrderNumber.Trim().ToUpperInvariant(),
+            newStop.CustomerName.Trim(),
+            newStop.DestinationAddress.Trim(),
+            newStop.DestinationLatitude,
+            newStop.DestinationLongitude,
+            _stops.Count + 1,
+            0m,
+            newStop.DeliveryFee,
+            Money.Zero(newStop.DeliveryFee.Currency));
+
+        _stops.Add(created);
+        ReoptimizePendingStops(storeOrigin, targetCourier);
+        return Result.Success(created);
+    }
+
+    public Result ReorderPendingStops(IReadOnlyList<Guid> orderedPendingStopIds, GeoCoordinate storeOrigin, DeliveryCourier courier)
+    {
+        ArgumentNullException.ThrowIfNull(orderedPendingStopIds);
+        ArgumentNullException.ThrowIfNull(storeOrigin);
+        ArgumentNullException.ThrowIfNull(courier);
+
+        if (Status is DispatchRunStatus.Completed or DispatchRunStatus.Cancelled)
+            return Result.Failure(Error.Conflict("Dispatch.TerminalStatus", "Corrida já encerrada."));
+
+        var pending = _stops.Where(s => s.Status == DeliveryStopStatus.Pending).ToList();
+        var pendingMap = pending.ToDictionary(s => s.Id);
+        var reordered = new List<DeliveryRunStop>();
+
+        foreach (var sid in orderedPendingStopIds)
+        {
+            if (pendingMap.Remove(sid, out var st))
+                reordered.Add(st);
+        }
+        reordered.AddRange(pendingMap.Values.OrderBy(s => s.StopSequence));
+
+        var done = _stops.Where(s => s.Status != DeliveryStopStatus.Pending).OrderBy(s => s.StopSequence).ToList();
+        _stops.Clear();
+        _stops.AddRange(done);
+        _stops.AddRange(reordered);
+
+        RecalculateRouteMetrics(storeOrigin, courier);
+        return Result.Success();
+    }
+
+    private void ReoptimizePendingStops(GeoCoordinate storeOrigin, DeliveryCourier courier)
+    {
+        var nonPending = _stops.Where(s => s.Status != DeliveryStopStatus.Pending).OrderBy(s => s.StopSequence).ToList();
+        var remaining = _stops.Where(s => s.Status == DeliveryStopStatus.Pending).ToList();
+
+        var lastDone = nonPending.LastOrDefault(s => s.Status == DeliveryStopStatus.Delivered);
+        var current = lastDone is not null
+            ? new GeoCoordinate(lastDone.DestinationLatitude, lastDone.DestinationLongitude)
+            : storeOrigin;
+
+        var optimizedPending = new List<DeliveryRunStop>();
+        while (remaining.Count > 0)
+        {
+            var bestIdx = 0;
+            var bestKm = decimal.MaxValue;
+            for (var i = 0; i < remaining.Count; i++)
+            {
+                var km = GeoDistanceCalculator.CalculateKilometers(
+                    current,
+                    new GeoCoordinate(remaining[i].DestinationLatitude, remaining[i].DestinationLongitude));
+                if (km < bestKm)
+                {
+                    bestKm = km;
+                    bestIdx = i;
+                }
+            }
+            var chosen = remaining[bestIdx];
+            remaining.RemoveAt(bestIdx);
+            optimizedPending.Add(chosen);
+            current = new GeoCoordinate(chosen.DestinationLatitude, chosen.DestinationLongitude);
+        }
+
+        _stops.Clear();
+        _stops.AddRange(nonPending);
+        _stops.AddRange(optimizedPending);
+        RecalculateRouteMetrics(storeOrigin, courier);
+    }
+
+    private void RecalculateRouteMetrics(GeoCoordinate storeOrigin, DeliveryCourier courier)
+    {
+        var current = storeOrigin;
+        var seq = 1;
+        decimal totalKm = 0m;
+        var totalComm = Money.Zero(TotalCommission.Currency);
+
+        foreach (var stop in _stops)
+        {
+            if (stop.Status == DeliveryStopStatus.Cancelled)
+            {
+                stop.UpdateSequenceAndLeg(seq++, 0m, Money.Zero(stop.DeliveryFeeSnapshot.Currency));
+                continue;
+            }
+
+            var coord = new GeoCoordinate(stop.DestinationLatitude, stop.DestinationLongitude);
+            var legKm = GeoDistanceCalculator.CalculateKilometers(current, coord);
+            var comm = courier.CalculateCommissionForStop(stop.DeliveryFeeSnapshot, legKm);
+            stop.UpdateSequenceAndLeg(seq++, legKm, comm);
+            totalKm += legKm;
+            totalComm = totalComm.Add(comm);
+            current = coord;
+        }
+
+        TotalEstimatedDistanceKm = decimal.Round(totalKm, 2, MidpointRounding.ToEven);
+        TotalCommission = Money.Create(totalComm.Amount, TotalCommission.Currency).Value;
     }
 }

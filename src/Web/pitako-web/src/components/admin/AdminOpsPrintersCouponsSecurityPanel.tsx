@@ -1,6 +1,6 @@
 "use client";
 
-import { CheckCircle2, Copy, CreditCard, MessageCircle, Plus, Printer, Save, ShieldAlert, Tag, Ticket, Trash2 } from "lucide-react";
+import { CheckCircle2, Copy, CreditCard, MapPin, MessageCircle, Pause, Play, Plus, Printer, Save, ShieldAlert, Tag, Ticket, Trash2, Truck } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import { StoreOperatingHoursEntry } from "@/types/menu";
@@ -765,6 +765,81 @@ export function AdminOperationalSettingsPanel({
   const [waGatewayUrl, setWaGatewayUrl] = useState("");
   const [waGatewayToken, setWaGatewayToken] = useState("");
 
+  // Política oficial de Delivery & Frete (/api/v1/delivery/policy)
+  const [policyId, setPolicyId] = useState<string | null>(null);
+  const [originLat, setOriginLat] = useState("-20.5386");
+  const [originLng, setOriginLng] = useState("-47.4008");
+  const [maxRadiusKm, setMaxRadiusKm] = useState("15");
+  const [calcMode, setCalcMode] = useState("3");
+  const [baseFeeAmt, setBaseFeeAmt] = useState("5.00");
+  const [includedKmVal, setIncludedKmVal] = useState("2");
+  const [policyFeePerKm, setPolicyFeePerKm] = useState("1.50");
+  const [estMinutes, setEstMinutes] = useState("35");
+  const [minOrderAmt, setMinOrderAmt] = useState("0");
+  const [freeThresholdAmt, setFreeThresholdAmt] = useState("");
+  const [isDeliveryEnabled, setIsDeliveryEnabled] = useState(true);
+  const [allowPickup, setAllowPickup] = useState(true);
+  const [policyPaused, setPolicyPaused] = useState(false);
+  const [policyPauseReason, setPolicyPauseReason] = useState<string | null>(null);
+  const [distanceTiers, setDistanceTiers] = useState<Array<{ id: string; minKm: number; maxKm: number; fee: number; estimatedMinutes: number }>>([]);
+  const [zoneRules, setZoneRules] = useState<Array<{ id: string; zoneName: string; zipCodePrefix?: string | null; fee: number; estimatedMinutes: number; isBlocked: boolean }>>([]);
+  const [newTierMin, setNewTierMin] = useState("0");
+  const [newTierMax, setNewTierMax] = useState("3");
+  const [newTierFee, setNewTierFee] = useState("6.00");
+  const [newTierMinTime, setNewTierMinTime] = useState("30");
+  const [newZoneName, setNewZoneName] = useState("");
+  const [newZoneCep, setNewZoneCep] = useState("");
+  const [newZoneFee, setNewZoneFee] = useState("7.00");
+  const [newZoneMins, setNewZoneMins] = useState("35");
+  const [newZoneBlocked, setNewZoneBlocked] = useState(false);
+  const [geocodingOrigin, setGeocodingOrigin] = useState(false);
+
+  const loadDeliveryPolicy = useCallback(async () => {
+    if (!token) return;
+    const res = await apiFetch<{
+      id: string;
+      originLatitude: number;
+      originLongitude: number;
+      maxRadiusKm: number;
+      calculationMode: number;
+      baseFee: number;
+      includedKm: number;
+      feePerKm: number;
+      baseEstimatedMinutes: number;
+      minimumOrderAmount: number;
+      freeShippingThreshold?: number | null;
+      isDeliveryEnabled: boolean;
+      allowPickup: boolean;
+      isTemporarilyPaused: boolean;
+      pauseReason?: string | null;
+      distanceTiers: Array<{ id: string; minKm: number; maxKm: number; fee: number; estimatedMinutes: number }>;
+      zoneRules: Array<{ id: string; zoneName: string; zipCodePrefix?: string | null; fee: number; estimatedMinutes: number; isBlocked: boolean }>;
+    } | null>("/api/v1/delivery/policy", {}, token);
+    if (!res.ok || !res.data) return;
+    const p = res.data;
+    setPolicyId(p.id);
+    setOriginLat(String(p.originLatitude));
+    setOriginLng(String(p.originLongitude));
+    setMaxRadiusKm(String(p.maxRadiusKm));
+    setCalcMode(String(p.calculationMode));
+    setBaseFeeAmt(String(p.baseFee));
+    setIncludedKmVal(String(p.includedKm));
+    setPolicyFeePerKm(String(p.feePerKm));
+    setEstMinutes(String(p.baseEstimatedMinutes));
+    setMinOrderAmt(String(p.minimumOrderAmount));
+    setFreeThresholdAmt(p.freeShippingThreshold != null ? String(p.freeShippingThreshold) : "");
+    setIsDeliveryEnabled(Boolean(p.isDeliveryEnabled));
+    setAllowPickup(Boolean(p.allowPickup));
+    setPolicyPaused(Boolean(p.isTemporarilyPaused));
+    setPolicyPauseReason(p.pauseReason || null);
+    setDistanceTiers(p.distanceTiers || []);
+    setZoneRules(p.zoneRules || []);
+  }, [token]);
+
+  useEffect(() => {
+    void loadDeliveryPolicy();
+  }, [loadDeliveryPolicy]);
+
   useEffect(() => {
     if (!token) return;
     apiFetch<{
@@ -837,7 +912,138 @@ export function AdminOperationalSettingsPanel({
     } else onNotify(res.errorMessage || "Erro ao salvar configurações.");
   }
 
+  async function geocodeStoreOrigin() {
+    if (!storeAddress.trim()) {
+      onNotify("Preencha o Endereço (Ponto de Partida) acima antes de geocodificar.");
+      return;
+    }
+    setGeocodingOrigin(true);
+    const res = await apiFetch<{ latitude: number; longitude: number; provider: string }>(
+      "/api/v1/delivery/geocode",
+      { method: "POST", body: JSON.stringify({ address: storeAddress.trim() }) },
+      token
+    );
+    setGeocodingOrigin(false);
+    if (res.ok && res.data) {
+      setOriginLat(String(res.data.latitude));
+      setOriginLng(String(res.data.longitude));
+      onNotify(`Coordenadas localizadas via ${res.data.provider}: ${res.data.latitude}, ${res.data.longitude}`);
+    } else {
+      onNotify(res.errorMessage || "Não foi possível geocodificar o endereço automaticamente.");
+    }
+  }
+
+  async function saveOfficialPolicy() {
+    const payload = {
+      originLatitude: Number(originLat),
+      originLongitude: Number(originLng),
+      maxRadiusKm: Number(maxRadiusKm),
+      calculationMode: Number(calcMode),
+      baseFeeAmount: Number(baseFeeAmt),
+      includedKm: Number(includedKmVal),
+      feePerKmAmount: Number(policyFeePerKm),
+      baseEstimatedMinutes: Number(estMinutes),
+      minimumOrderAmount: Number(minOrderAmt),
+      freeShippingThresholdAmount: freeThresholdAmt.trim() ? Number(freeThresholdAmt) : null,
+      isDeliveryEnabled,
+      allowPickup
+    };
+    const res = policyId
+      ? await apiFetch(`/api/v1/delivery/policy/${policyId}`, { method: "PUT", body: JSON.stringify(payload) }, token)
+      : await apiFetch("/api/v1/delivery/policy", { method: "POST", body: JSON.stringify(payload) }, token);
+
+    if (res.ok) {
+      onNotify("Política oficial de delivery e cálculo de frete salva!");
+      await loadDeliveryPolicy();
+      await onReload();
+    } else {
+      onNotify(res.errorMessage || "Erro ao salvar política de delivery.");
+    }
+  }
+
+  async function togglePolicyPause() {
+    if (!policyId) return;
+    const endpoint = policyPaused ? `/api/v1/delivery/policy/${policyId}/resume` : `/api/v1/delivery/policy/${policyId}/pause`;
+    const body = policyPaused ? undefined : JSON.stringify({ reason: "Pausa operacional nas entregas" });
+    const res = await apiFetch(endpoint, { method: "POST", body }, token);
+    if (res.ok) {
+      onNotify(policyPaused ? "Entregas reativadas no cardápio!" : "Entregas pausadas temporariamente.");
+      await loadDeliveryPolicy();
+    } else {
+      onNotify(res.errorMessage || "Erro ao alterar pausa de entregas.");
+    }
+  }
+
+  async function handleAddTier() {
+    if (!policyId) return onNotify("Salve a política principal primeiro.");
+    const res = await apiFetch(
+      `/api/v1/delivery/policy/${policyId}/tiers`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          minKm: Number(newTierMin),
+          maxKm: Number(newTierMax),
+          feeAmount: Number(newTierFee),
+          estimatedMinutes: Number(newTierMinTime)
+        })
+      },
+      token
+    );
+    if (res.ok) {
+      onNotify("Faixa de distância adicionada!");
+      await loadDeliveryPolicy();
+    } else {
+      onNotify(res.errorMessage || "Erro ao adicionar faixa de KM.");
+    }
+  }
+
+  async function handleRemoveTier(tierId: string) {
+    if (!policyId) return;
+    const res = await apiFetch(`/api/v1/delivery/policy/${policyId}/tiers/${tierId}`, { method: "DELETE" }, token);
+    if (res.ok) {
+      onNotify("Faixa removida.");
+      await loadDeliveryPolicy();
+    }
+  }
+
+  async function handleAddZone() {
+    if (!policyId) return onNotify("Salve a política principal primeiro.");
+    if (!newZoneName.trim()) return;
+    const res = await apiFetch(
+      `/api/v1/delivery/policy/${policyId}/zones`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          zoneName: newZoneName.trim(),
+          zipCodePrefix: newZoneCep.trim() || null,
+          feeAmount: Number(newZoneFee),
+          estimatedMinutes: Number(newZoneMins),
+          isBlocked: newZoneBlocked
+        })
+      },
+      token
+    );
+    if (res.ok) {
+      setNewZoneName("");
+      setNewZoneCep("");
+      onNotify("Bairro / Zona adicionado à política!");
+      await loadDeliveryPolicy();
+    } else {
+      onNotify(res.errorMessage || "Erro ao adicionar zona/bairro.");
+    }
+  }
+
+  async function handleRemoveZone(zoneId: string) {
+    if (!policyId) return;
+    const res = await apiFetch(`/api/v1/delivery/policy/${policyId}/zones/${zoneId}`, { method: "DELETE" }, token);
+    if (res.ok) {
+      onNotify("Zona removida.");
+      await loadDeliveryPolicy();
+    }
+  }
+
   return (
+    <div className="space-y-6">
     <form onSubmit={saveAll} className="space-y-6">
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <h3 className="text-sm font-extrabold text-slate-900">Configurações da Loja & Frete</h3>
@@ -1000,5 +1206,167 @@ export function AdminOperationalSettingsPanel({
         <Save className="h-4 w-4" /> Salvar Configurações Completas
       </button>
     </form>
+
+    {/* Política Oficial de Frete, Raio, Faixas e Bairros */}
+    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+            <Truck className="h-4 w-4 text-sky-600" /> Regras Oficiais de Frete, Raio GPS, Faixas de KM e Bairros
+          </h3>
+          <p className="text-[11px] text-slate-500">
+            Fonte única oficial para cotação do cardápio digital, checkout e ponto de partida das rotas.
+          </p>
+        </div>
+        {policyId && (
+          <button
+            type="button"
+            onClick={() => void togglePolicyPause()}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-extrabold ${
+              policyPaused ? "bg-emerald-600 text-white hover:bg-emerald-700" : "bg-amber-100 text-amber-900 hover:bg-amber-200"
+            }`}
+          >
+            {policyPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+            {policyPaused ? "Retomar Entregas" : "Pausar Entregas"}
+          </button>
+        )}
+      </div>
+
+      {policyPaused && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-bold text-amber-900">
+          Entregas temporariamente pausadas {policyPauseReason ? `(${policyPauseReason})` : ""}.
+        </div>
+      )}
+
+      <div className="grid gap-3 text-xs sm:grid-cols-4">
+        <div>
+          <label className="font-bold text-slate-700">Modo de Cálculo</label>
+          <select value={calcMode} onChange={(e) => setCalcMode(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-bold">
+            <option value="1">Taxa Fixa Única</option>
+            <option value="2">Tabela por Faixas de KM</option>
+            <option value="3">Taxa Base + Adicional por KM</option>
+            <option value="4">Por Bairro / Prefixo CEP</option>
+          </select>
+        </div>
+        <div>
+          <label className="font-bold text-slate-700">Latitude da Loja</label>
+          <input value={originLat} onChange={(e) => setOriginLat(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-mono" />
+        </div>
+        <div>
+          <label className="font-bold text-slate-700">Longitude da Loja</label>
+          <input value={originLng} onChange={(e) => setOriginLng(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-mono" />
+        </div>
+        <div className="flex items-end">
+          <button
+            type="button"
+            disabled={geocodingOrigin}
+            onClick={() => void geocodeStoreOrigin()}
+            className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-sky-300 bg-sky-50 px-3 py-2 font-extrabold text-sky-900 hover:bg-sky-100 disabled:opacity-50"
+          >
+            <MapPin className="h-3.5 w-3.5" /> {geocodingOrigin ? "Localizando..." : "Geocodificar Endereço"}
+          </button>
+        </div>
+
+        <div>
+          <label className="font-bold text-slate-700">Raio Máximo (km)</label>
+          <input type="number" step="0.5" value={maxRadiusKm} onChange={(e) => setMaxRadiusKm(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-mono" />
+        </div>
+        <div>
+          <label className="font-bold text-slate-700">Taxa Base (R$)</label>
+          <input type="number" step="0.5" value={baseFeeAmt} onChange={(e) => setBaseFeeAmt(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-mono" />
+        </div>
+        <div>
+          <label className="font-bold text-slate-700">KM Inclusos na Base</label>
+          <input type="number" step="0.5" value={includedKmVal} onChange={(e) => setIncludedKmVal(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-mono" />
+        </div>
+        <div>
+          <label className="font-bold text-slate-700">Adicional por KM (R$)</label>
+          <input type="number" step="0.5" value={policyFeePerKm} onChange={(e) => setPolicyFeePerKm(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-mono" />
+        </div>
+
+        <div>
+          <label className="font-bold text-slate-700">Tempo Estimado Base (min)</label>
+          <input type="number" value={estMinutes} onChange={(e) => setEstMinutes(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-mono" />
+        </div>
+        <div>
+          <label className="font-bold text-slate-700">Pedido Mínimo (R$)</label>
+          <input type="number" step="1" value={minOrderAmt} onChange={(e) => setMinOrderAmt(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-mono" />
+        </div>
+        <div>
+          <label className="font-bold text-slate-700">Frete Grátis Acima de (R$)</label>
+          <input type="number" step="1" value={freeThresholdAmt} onChange={(e) => setFreeThresholdAmt(e.target.value)} placeholder="Opcional" className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-mono" />
+        </div>
+        <div className="flex flex-col justify-center gap-1.5">
+          <label className="flex items-center gap-2 font-bold text-slate-700">
+            <input type="checkbox" checked={isDeliveryEnabled} onChange={(e) => setIsDeliveryEnabled(e.target.checked)} />
+            Delivery Ativo
+          </label>
+          <label className="flex items-center gap-2 font-bold text-slate-700">
+            <input type="checkbox" checked={allowPickup} onChange={(e) => setAllowPickup(e.target.checked)} />
+            Aceitar Retirada no Balcão
+          </label>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        onClick={() => void saveOfficialPolicy()}
+        className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-extrabold text-white hover:bg-slate-800"
+      >
+        <Save className="h-3.5 w-3.5" /> {policyId ? "Atualizar Política Oficial de Frete" : "Criar Política Oficial de Frete"}
+      </button>
+
+      {policyId && (
+        <div className="grid gap-5 border-t border-slate-100 pt-4 md:grid-cols-2">
+          {/* Faixas de KM */}
+          <div className="space-y-2 text-xs">
+            <h4 className="font-extrabold text-slate-900">Faixas de Distância (KM) ({distanceTiers.length})</h4>
+            <div className="space-y-1.5">
+              {distanceTiers.map((t) => (
+                <div key={t.id} className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2">
+                  <span><strong>{t.minKm} a {t.maxKm} km</strong> · R$ {t.fee.toFixed(2)} · {t.estimatedMinutes} min</span>
+                  <button type="button" onClick={() => void handleRemoveTier(t.id)} className="text-rose-600 hover:underline"><Trash2 className="h-3.5 w-3.5" /></button>
+                </div>
+              ))}
+            </div>
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              <input type="number" step="0.5" value={newTierMin} onChange={(e) => setNewTierMin(e.target.value)} placeholder="De km" className="w-16 rounded-lg border px-2 py-1 font-mono" />
+              <input type="number" step="0.5" value={newTierMax} onChange={(e) => setNewTierMax(e.target.value)} placeholder="Até km" className="w-16 rounded-lg border px-2 py-1 font-mono" />
+              <input type="number" step="0.5" value={newTierFee} onChange={(e) => setNewTierFee(e.target.value)} placeholder="Taxa R$" className="w-20 rounded-lg border px-2 py-1 font-mono" />
+              <input type="number" value={newTierMinTime} onChange={(e) => setNewTierMinTime(e.target.value)} placeholder="Min" className="w-16 rounded-lg border px-2 py-1 font-mono" />
+              <button type="button" onClick={() => void handleAddTier()} className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1 font-bold text-white hover:bg-sky-700">
+                <Plus className="h-3 w-3" /> Faixa
+              </button>
+            </div>
+          </div>
+
+          {/* Zonas / Bairros */}
+          <div className="space-y-2 text-xs">
+            <h4 className="font-extrabold text-slate-900">Bairros / Prefixos CEP ({zoneRules.length})</h4>
+            <div className="space-y-1.5">
+              {zoneRules.map((z) => (
+                <div key={z.id} className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2">
+                  <span>
+                    <strong>{z.zoneName}</strong> {z.zipCodePrefix ? `(${z.zipCodePrefix})` : ""} · {z.isBlocked ? <span className="text-rose-600 font-bold">Bloqueado</span> : `R$ ${z.fee.toFixed(2)} (${z.estimatedMinutes} min)`}
+                  </span>
+                  <button type="button" onClick={() => void handleRemoveZone(z.id)} className="text-rose-600 hover:underline"><Trash2 className="h-3.5 w-3.5" /></button>
+                </div>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+              <input value={newZoneName} onChange={(e) => setNewZoneName(e.target.value)} placeholder="Bairro" className="min-w-[110px] flex-1 rounded-lg border px-2 py-1" />
+              <input value={newZoneCep} onChange={(e) => setNewZoneCep(e.target.value)} placeholder="CEP prefixo" className="w-24 rounded-lg border px-2 py-1 font-mono" />
+              <input type="number" step="0.5" value={newZoneFee} onChange={(e) => setNewZoneFee(e.target.value)} placeholder="Taxa" className="w-16 rounded-lg border px-2 py-1 font-mono" />
+              <input type="number" value={newZoneMins} onChange={(e) => setNewZoneMins(e.target.value)} placeholder="Min" className="w-14 rounded-lg border px-2 py-1 font-mono" />
+              <label className="flex items-center gap-1 font-bold"><input type="checkbox" checked={newZoneBlocked} onChange={(e) => setNewZoneBlocked(e.target.checked)} /> Bloq.</label>
+              <button type="button" onClick={() => void handleAddZone()} className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1 font-bold text-white hover:bg-slate-800">
+                <Plus className="h-3 w-3" /> Zona
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+    </div>
   );
 }

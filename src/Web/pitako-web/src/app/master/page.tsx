@@ -300,6 +300,10 @@ export default function MasterPanelPage() {
   const [globalWaBridgeKey, setGlobalWaBridgeKey] = useState("");
   const [globalWaBridgeMasked, setGlobalWaBridgeMasked] = useState<string | null>(null);
   const [globalWaBridgeActive, setGlobalWaBridgeActive] = useState(false);
+  const [mapsKeyInput, setMapsKeyInput] = useState("");
+  const [mapsProviderMode, setMapsProviderMode] = useState("GoogleWithOsmFallback");
+  const [mapsMasked, setMapsMasked] = useState<string | null>(null);
+  const [mapsConfigured, setMapsConfigured] = useState(false);
 
   async function refreshAll() {
     const session = loadSession();
@@ -309,7 +313,7 @@ export default function MasterPanelPage() {
     }
     setSaasToken(session.accessToken);
 
-    const [meRes, plansRes, custRes, indRes, smtpRes, outboxRes, aiRes, waBridgeRes] = await Promise.all([
+    const [meRes, plansRes, custRes, indRes, smtpRes, outboxRes, aiRes, waBridgeRes, mapsRes] = await Promise.all([
       apiFetch<{ effectiveModules?: string[] }>("/api/v1/auth/me", {}, session.accessToken),
       apiFetch<PlanItem[]>("/api/v1/master/plans", {}, session.accessToken),
       apiFetch<MasterOverviewResponse>("/api/v1/master/customers", {}, session.accessToken),
@@ -317,7 +321,8 @@ export default function MasterPanelPage() {
       apiFetch<{ host: string; port: number; useSsl: boolean; username: string; fromEmail: string; fromName: string; publicWebBaseUrl: string; providerMode?: string; maskedHttpApiKeyOrUrl?: string | null }>("/api/v1/master/email-settings", {}, session.accessToken),
       apiFetch<{ id: string; sentAtUtc: string; toEmail: string; subject: string; bodyText: string; kind: string; deliveryStatus: string; errorDetail?: string | null }[]>("/api/v1/master/email-outbox", {}, session.accessToken),
       apiFetch<{ hasGlobalAiKey: boolean; maskedKey?: string | null }>("/api/v1/master/ai-settings", {}, session.accessToken),
-      apiFetch<{ isConfigured: boolean; bridgeUrl?: string; maskedApiKey?: string | null }>("/api/v1/master/wa-bridge-settings", {}, session.accessToken)
+      apiFetch<{ isConfigured: boolean; bridgeUrl?: string; maskedApiKey?: string | null }>("/api/v1/master/wa-bridge-settings", {}, session.accessToken),
+      apiFetch<{ isConfigured: boolean; providerMode?: string; maskedApiKey?: string | null }>("/api/v1/master/maps-settings", {}, session.accessToken)
     ]);
 
     if (meRes.ok && Array.isArray(meRes.data?.effectiveModules)) {
@@ -332,6 +337,12 @@ export default function MasterPanelPage() {
       setGlobalWaBridgeActive(Boolean(waBridgeRes.data.isConfigured));
       setGlobalWaBridgeUrl(waBridgeRes.data.bridgeUrl || "");
       setGlobalWaBridgeMasked(waBridgeRes.data.maskedApiKey || null);
+    }
+
+    if (mapsRes.ok && mapsRes.data) {
+      setMapsConfigured(Boolean(mapsRes.data.isConfigured));
+      setMapsProviderMode(mapsRes.data.providerMode || "GoogleWithOsmFallback");
+      setMapsMasked(mapsRes.data.maskedApiKey || null);
     }
 
     if (indRes.ok && indRes.data) {
@@ -2237,6 +2248,97 @@ export default function MasterPanelPage() {
                             }
                           }
                         });
+                      }}
+                      className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 font-bold text-rose-300 hover:bg-rose-500/20"
+                    >
+                      Remover
+                    </button>
+                  )}
+                </div>
+              </form>
+            </div>
+
+            <div className="mt-6 border-t border-zinc-800 pt-5">
+              <h3 className="mb-1 text-sm font-bold text-white">Google Maps & Geocodificação Global (Rotas & GPS)</h3>
+              <p className="mb-3 text-[11px] text-zinc-400">
+                Configure a chave global da API do Google Maps/Geocoding para converter endereços de entregas em coordenadas reais para todas as lojas (com fallback automático OpenStreetMap Nominatim).
+                {mapsConfigured && mapsMasked && (
+                  <span className="ml-1 font-bold text-emerald-400">Ativa ({mapsMasked})</span>
+                )}
+              </p>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  await withSubmitLock(async () => {
+                    const session = loadSession();
+                    if (!session) return;
+                    const res = await apiFetch<{ isConfigured: boolean; providerMode: string; maskedApiKey?: string | null }>(
+                      "/api/v1/master/maps-settings",
+                      {
+                        method: "PUT",
+                        body: JSON.stringify({
+                          googleMapsApiKey: mapsKeyInput.trim() || null,
+                          providerMode: mapsProviderMode
+                        })
+                      },
+                      session.accessToken
+                    );
+                    if (res.ok && res.data) {
+                      setMapsConfigured(Boolean(res.data.isConfigured));
+                      setMapsProviderMode(res.data.providerMode || "GoogleWithOsmFallback");
+                      setMapsMasked(res.data.maskedApiKey || null);
+                      setMapsKeyInput("");
+                      notifyAction("Configurações globais de Mapas & Geocodificação salvas!");
+                    } else {
+                      notifyAction(res.errorMessage || "Erro ao salvar configurações do Google Maps.", "error");
+                    }
+                  });
+                }}
+                className="space-y-2 text-xs"
+              >
+                <div className="flex flex-wrap gap-2">
+                  <select
+                    value={mapsProviderMode}
+                    onChange={(e) => setMapsProviderMode(e.target.value)}
+                    aria-label="Modo do provedor de mapas"
+                    className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
+                  >
+                    <option value="GoogleWithOsmFallback">Google Maps + Fallback OpenStreetMap</option>
+                    <option value="OsmOnly">Somente OpenStreetMap Nominatim</option>
+                  </select>
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={mapsKeyInput}
+                    onChange={(e) => setMapsKeyInput(e.target.value)}
+                    placeholder={mapsMasked ? `Google Maps Key (${mapsMasked} · vazio mantém)` : "Google Maps API Key (AIza...)"}
+                    className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
+                  />
+                  <button
+                    type="submit"
+                    disabled={submittingForm}
+                    className="rounded-lg bg-sky-600 px-3.5 py-2 font-bold text-white hover:bg-sky-700 disabled:opacity-50"
+                  >
+                    Salvar Mapas
+                  </button>
+                  {mapsConfigured && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const session = loadSession();
+                        if (!session) return;
+                        const res = await apiFetch<{ isConfigured: boolean; providerMode: string; maskedApiKey?: string | null }>(
+                          "/api/v1/master/maps-settings",
+                          { method: "PUT", body: JSON.stringify({ googleMapsApiKey: "", providerMode: "OsmOnly" }) },
+                          session.accessToken
+                        );
+                        if (res.ok) {
+                          setMapsConfigured(false);
+                          setMapsMasked(null);
+                          setMapsKeyInput("");
+                          setMapsProviderMode("OsmOnly");
+                          notifyAction("Chave Google Maps removida (usando OpenStreetMap Nominatim).");
+                        }
                       }}
                       className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 font-bold text-rose-300 hover:bg-rose-500/20"
                     >

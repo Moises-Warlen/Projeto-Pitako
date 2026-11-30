@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using Pitako.MultiTenancy;
 using Pitako.SharedKernel.Abstractions;
 using Pitako.SharedKernel.Results;
@@ -244,6 +245,13 @@ public sealed class Order : TenantScopedAggregateRoot
     public string? CustomerIdentifier { get; private set; }
     public string? CustomerPhone { get; private set; }
     public string? DeliveryAddressSummary { get; private set; }
+    public double? DestinationLatitude { get; private set; }
+    public double? DestinationLongitude { get; private set; }
+    public string? DeliveryPinCode { get; private set; }
+    public DateTimeOffset? DeliveryPinExpiresAtUtc { get; private set; }
+    public int DeliveryPinFailedAttempts { get; private set; }
+    public DateTimeOffset? DeliveryPinLockedUntilUtc { get; private set; }
+    public DateTimeOffset? DeliveryPinConsumedAtUtc { get; private set; }
     public string? AppliedCouponCode { get; private set; }
     public string? PaymentMethod { get; private set; }
     public bool LgpdConsentAccepted { get; private set; }
@@ -433,6 +441,81 @@ public sealed class Order : TenantScopedAggregateRoot
             Status,
             actorUserId,
             $"[PAYMENT_CONFIRMED] {(string.IsNullOrWhiteSpace(notes) ? "Pagamento confirmado" : notes.Trim())}",
+            utcNow));
+
+        return Result.Success();
+    }
+
+    public void SetDestinationCoordinates(double? latitude, double? longitude)
+    {
+        if (latitude.HasValue && longitude.HasValue &&
+            !double.IsNaN(latitude.Value) && !double.IsNaN(longitude.Value) &&
+            latitude.Value is >= -90d and <= 90d &&
+            longitude.Value is >= -180d and <= 180d)
+        {
+            DestinationLatitude = Math.Round(latitude.Value, 6);
+            DestinationLongitude = Math.Round(longitude.Value, 6);
+        }
+    }
+
+    public string EnsureDeliveryPin(DateTimeOffset utcNow)
+    {
+        if (!string.IsNullOrWhiteSpace(DeliveryPinCode) &&
+            DeliveryPinConsumedAtUtc is null &&
+            (!DeliveryPinExpiresAtUtc.HasValue || DeliveryPinExpiresAtUtc.Value > utcNow))
+        {
+            return DeliveryPinCode;
+        }
+
+        DeliveryPinCode = RandomNumberGenerator.GetInt32(1000, 10000).ToString();
+        DeliveryPinExpiresAtUtc = utcNow.AddHours(12);
+        DeliveryPinFailedAttempts = 0;
+        DeliveryPinLockedUntilUtc = null;
+        DeliveryPinConsumedAtUtc = null;
+        return DeliveryPinCode;
+    }
+
+    public Result VerifyDeliveryPin(string? pinInput, DateTimeOffset utcNow)
+    {
+        if (string.IsNullOrWhiteSpace(DeliveryPinCode))
+            return Result.Failure(Error.Validation("DeliveryPin.NotGenerated", "Este pedido não possui PIN de entrega ativo."));
+        if (DeliveryPinConsumedAtUtc.HasValue)
+            return Result.Failure(Error.Conflict("DeliveryPin.AlreadyUsed", "PIN de entrega já utilizado."));
+        if (DeliveryPinLockedUntilUtc.HasValue && DeliveryPinLockedUntilUtc.Value > utcNow)
+            return Result.Failure(Error.Forbidden("DeliveryPin.Locked", "Muitas tentativas incorretas de PIN. Aguarde alguns minutos."));
+        if (DeliveryPinExpiresAtUtc.HasValue && DeliveryPinExpiresAtUtc.Value <= utcNow)
+            return Result.Failure(Error.Validation("DeliveryPin.Expired", "PIN de entrega expirado. Solicite um novo código na loja."));
+
+        var cleaned = new string((pinInput ?? string.Empty).Where(char.IsDigit).ToArray());
+        if (!string.Equals(cleaned, DeliveryPinCode, StringComparison.Ordinal))
+        {
+            DeliveryPinFailedAttempts++;
+            if (DeliveryPinFailedAttempts >= 5)
+                DeliveryPinLockedUntilUtc = utcNow.AddMinutes(15);
+
+            return Result.Failure(Error.Validation("DeliveryPin.Invalid", "PIN de entrega incorreto."));
+        }
+
+        DeliveryPinConsumedAtUtc = utcNow;
+        DeliveryPinLockedUntilUtc = null;
+        return Result.Success();
+    }
+
+    public Result ReturnFromDispatchToReady(Guid? actorUserId, string reason, DateTimeOffset utcNow)
+    {
+        if (Status != OrderStatus.Dispatched)
+            return Result.Failure(Error.Conflict("Order.NotDispatched", "Apenas pedidos em entrega podem retornar para prontos."));
+
+        var previous = Status;
+        Status = OrderStatus.Ready;
+        _statusHistory.Add(new OrderStatusHistory(
+            Guid.NewGuid(),
+            TenantId,
+            Id,
+            previous,
+            OrderStatus.Ready,
+            actorUserId,
+            string.IsNullOrWhiteSpace(reason) ? "Retornou para fila de despacho" : reason.Trim(),
             utcNow));
 
         return Result.Success();

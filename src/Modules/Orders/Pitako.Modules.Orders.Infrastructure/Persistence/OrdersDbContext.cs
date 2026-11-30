@@ -127,6 +127,13 @@ internal sealed class OrderConfiguration : IEntityTypeConfiguration<Order>
         builder.Property(x => x.CustomerIdentifier).HasColumnName("customer_identifier").HasMaxLength(160);
         builder.Property(x => x.CustomerPhone).HasColumnName("customer_phone").HasMaxLength(40);
         builder.Property(x => x.DeliveryAddressSummary).HasColumnName("delivery_address_summary").HasMaxLength(400);
+        builder.Property(x => x.DestinationLatitude).HasColumnName("destination_latitude");
+        builder.Property(x => x.DestinationLongitude).HasColumnName("destination_longitude");
+        builder.Property(x => x.DeliveryPinCode).HasColumnName("delivery_pin_code").HasMaxLength(16);
+        builder.Property(x => x.DeliveryPinExpiresAtUtc).HasColumnName("delivery_pin_expires_at_utc");
+        builder.Property(x => x.DeliveryPinFailedAttempts).HasColumnName("delivery_pin_failed_attempts").HasDefaultValue(0).IsRequired();
+        builder.Property(x => x.DeliveryPinLockedUntilUtc).HasColumnName("delivery_pin_locked_until_utc");
+        builder.Property(x => x.DeliveryPinConsumedAtUtc).HasColumnName("delivery_pin_consumed_at_utc");
         builder.Property(x => x.AppliedCouponCode).HasColumnName("applied_coupon_code").HasMaxLength(40);
         builder.Property(x => x.PaymentMethod).HasColumnName("payment_method").HasMaxLength(40);
         builder.Property(x => x.LgpdConsentAccepted).HasColumnName("lgpd_consent_accepted").IsRequired();

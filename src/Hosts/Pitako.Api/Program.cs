@@ -61,6 +61,18 @@ public static class PitakoApiHostBuilder
                 opt.Window = TimeSpan.FromMinutes(1);
                 opt.QueueLimit = 0;
             });
+            options.AddFixedWindowLimiter("public-order-tracking", opt =>
+            {
+                opt.PermitLimit = 45;
+                opt.Window = TimeSpan.FromMinutes(1);
+                opt.QueueLimit = 0;
+            });
+            options.AddFixedWindowLimiter("delivery-pin-verify", opt =>
+            {
+                opt.PermitLimit = 12;
+                opt.Window = TimeSpan.FromMinutes(1);
+                opt.QueueLimit = 0;
+            });
         });
 
         builder.Services.AddPitakoModularMonolith(builder.Configuration, builder.Environment, sharedSqliteConnection);

@@ -315,6 +315,7 @@ public static class PitakoServiceCollectionExtensions
         services.AddScoped<IDeliveryCourierRepository, EfDeliveryCourierRepository>();
         services.AddScoped<IDeliveryDispatchRunRepository, EfDeliveryDispatchRunRepository>();
         services.AddScoped<ICourierGpsPingRepository, EfCourierGpsPingRepository>();
+        services.AddScoped<IDeliveryHubRepository, EfDeliveryHubRepository>();
         services.AddScoped<DeliveryPolicyAndFreightService>();
         services.AddScoped<IDeliveryFreightQuoteService>(
             sp => sp.GetRequiredService<DeliveryPolicyAndFreightService>());
@@ -570,6 +571,200 @@ public static class PitakoServiceCollectionExtensions
                 await EnsureSqliteColumnAsync(conn, "paid_addons", "category_name", "TEXT NULL", ct);
                 await EnsureSqliteColumnAsync(conn, "paid_addons", "cost_price_amount", "REAL NOT NULL DEFAULT 0", ct);
                 await EnsureSqliteColumnAsync(conn, "paid_addons", "cost_price_currency", "TEXT NOT NULL DEFAULT 'BRL'", ct);
+            }
+            else if (db is OrdersDbContext)
+            {
+                await EnsureSqliteColumnAsync(conn, "orders", "destination_latitude", "REAL NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "orders", "destination_longitude", "REAL NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "orders", "delivery_pin_code", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "orders", "delivery_pin_expires_at_utc", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "orders", "delivery_pin_failed_attempts", "INTEGER NOT NULL DEFAULT 0", ct);
+                await EnsureSqliteColumnAsync(conn, "orders", "delivery_pin_locked_until_utc", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "orders", "delivery_pin_consumed_at_utc", "TEXT NULL", ct);
+            }
+            else if (db is DeliveryLogisticsDbContext)
+            {
+                await EnsureSqliteColumnAsync(conn, "delivery_couriers", "document_number", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "delivery_couriers", "photo_url", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "delivery_couriers", "daily_rate_amount", "TEXT NOT NULL DEFAULT '0'", ct);
+                await EnsureSqliteColumnAsync(conn, "delivery_couriers", "daily_rate_currency", "TEXT NOT NULL DEFAULT 'BRL'", ct);
+                await EnsureSqliteColumnAsync(conn, "delivery_couriers", "per_km_rate_amount", "TEXT NOT NULL DEFAULT '0'", ct);
+                await EnsureSqliteColumnAsync(conn, "delivery_couriers", "per_km_rate_currency", "TEXT NOT NULL DEFAULT 'BRL'", ct);
+                await EnsureSqliteColumnAsync(conn, "delivery_couriers", "is_active", "INTEGER NOT NULL DEFAULT 1", ct);
+
+                await EnsureSqliteColumnAsync(conn, "delivery_dispatch_runs", "cancelled_at_utc", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "delivery_dispatch_runs", "cancelled_by_user_id", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "delivery_dispatch_runs", "cancellation_reason", "TEXT NULL", ct);
+
+                await EnsureSqliteTableAsync(conn, "delivery_hub_settings", """
+                    CREATE TABLE IF NOT EXISTS "delivery_hub_settings" (
+                        "id" TEXT NOT NULL CONSTRAINT "PK_delivery_hub_settings" PRIMARY KEY,
+                        "auto_dispatch_enabled" INTEGER NOT NULL,
+                        "sla_target_minutes" INTEGER NOT NULL,
+                        "auto_sync_marketplaces" INTEGER NOT NULL,
+                        "require_delivery_pin" INTEGER NOT NULL,
+                        "require_delivery_photo" INTEGER NOT NULL,
+                        "whatsapp_notify_on_dispatch" INTEGER NOT NULL,
+                        "tenant_id" TEXT NOT NULL,
+                        "created_at_utc" TEXT NOT NULL,
+                        "updated_at_utc" TEXT NULL
+                    );
+                    CREATE UNIQUE INDEX IF NOT EXISTS "IX_delivery_hub_settings_tenant_id" ON "delivery_hub_settings" ("tenant_id");
+                    """, ct);
+
+                await EnsureSqliteTableAsync(conn, "delivery_shifts", """
+                    CREATE TABLE IF NOT EXISTS "delivery_shifts" (
+                        "id" TEXT NOT NULL CONSTRAINT "PK_delivery_shifts" PRIMARY KEY,
+                        "courier_id" TEXT NULL,
+                        "courier_name" TEXT NOT NULL,
+                        "shift_window" TEXT NOT NULL,
+                        "daily_rate_amount" TEXT NOT NULL,
+                        "daily_rate_currency" TEXT NOT NULL,
+                        "days_csv" TEXT NOT NULL,
+                        "active" INTEGER NOT NULL,
+                        "tenant_id" TEXT NOT NULL,
+                        "created_at_utc" TEXT NOT NULL,
+                        "updated_at_utc" TEXT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS "IX_delivery_shifts_tenant_id_active" ON "delivery_shifts" ("tenant_id", "active");
+                    """, ct);
+
+                await EnsureSqliteTableAsync(conn, "delivery_chat_messages", """
+                    CREATE TABLE IF NOT EXISTS "delivery_chat_messages" (
+                        "id" TEXT NOT NULL CONSTRAINT "PK_delivery_chat_messages" PRIMARY KEY,
+                        "courier_id" TEXT NULL,
+                        "sender_user_id" TEXT NULL,
+                        "courier_name" TEXT NOT NULL,
+                        "sender_role" TEXT NOT NULL,
+                        "order_number" TEXT NULL,
+                        "message" TEXT NOT NULL,
+                        "sent_at_utc" TEXT NOT NULL,
+                        "tenant_id" TEXT NOT NULL,
+                        "created_at_utc" TEXT NOT NULL,
+                        "updated_at_utc" TEXT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS "IX_delivery_chat_messages_tenant_id_sent_at_utc" ON "delivery_chat_messages" ("tenant_id", "sent_at_utc");
+                    """, ct);
+
+                await EnsureSqliteTableAsync(conn, "delivery_confirmations", """
+                    CREATE TABLE IF NOT EXISTS "delivery_confirmations" (
+                        "id" TEXT NOT NULL CONSTRAINT "PK_delivery_confirmations" PRIMARY KEY,
+                        "order_id" TEXT NOT NULL,
+                        "dispatch_run_id" TEXT NULL,
+                        "courier_id" TEXT NULL,
+                        "order_number" TEXT NOT NULL,
+                        "confirmation_code" TEXT NOT NULL,
+                        "pin_verified" INTEGER NOT NULL,
+                        "photo_url" TEXT NULL,
+                        "latitude" REAL NULL,
+                        "longitude" REAL NULL,
+                        "notes" TEXT NOT NULL,
+                        "confirmed_at_utc" TEXT NOT NULL,
+                        "tenant_id" TEXT NOT NULL,
+                        "created_at_utc" TEXT NOT NULL,
+                        "updated_at_utc" TEXT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS "IX_delivery_confirmations_tenant_id_confirmed_at_utc" ON "delivery_confirmations" ("tenant_id", "confirmed_at_utc");
+                    CREATE INDEX IF NOT EXISTS "IX_delivery_confirmations_tenant_id_order_id" ON "delivery_confirmations" ("tenant_id", "order_id");
+                    """, ct);
+
+                await EnsureSqliteTableAsync(conn, "delivery_occurrences", """
+                    CREATE TABLE IF NOT EXISTS "delivery_occurrences" (
+                        "id" TEXT NOT NULL CONSTRAINT "PK_delivery_occurrences" PRIMARY KEY,
+                        "order_id" TEXT NOT NULL,
+                        "dispatch_run_id" TEXT NOT NULL,
+                        "stop_id" TEXT NOT NULL,
+                        "courier_id" TEXT NOT NULL,
+                        "order_number" TEXT NOT NULL,
+                        "courier_name" TEXT NOT NULL,
+                        "reason_code" INTEGER NOT NULL,
+                        "reason_label" TEXT NOT NULL,
+                        "details" TEXT NOT NULL,
+                        "photo_url" TEXT NULL,
+                        "latitude" REAL NULL,
+                        "longitude" REAL NULL,
+                        "resolution_status" INTEGER NOT NULL,
+                        "occurred_at_utc" TEXT NOT NULL,
+                        "resolved_at_utc" TEXT NULL,
+                        "resolution_notes" TEXT NULL,
+                        "tenant_id" TEXT NOT NULL,
+                        "created_at_utc" TEXT NOT NULL,
+                        "updated_at_utc" TEXT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS "IX_delivery_occurrences_tenant_id_occurred_at_utc" ON "delivery_occurrences" ("tenant_id", "occurred_at_utc");
+                    CREATE INDEX IF NOT EXISTS "IX_delivery_occurrences_tenant_id_order_id" ON "delivery_occurrences" ("tenant_id", "order_id");
+                    """, ct);
+
+                await EnsureSqliteTableAsync(conn, "delivery_transfer_logs", """
+                    CREATE TABLE IF NOT EXISTS "delivery_transfer_logs" (
+                        "id" TEXT NOT NULL CONSTRAINT "PK_delivery_transfer_logs" PRIMARY KEY,
+                        "order_id" TEXT NOT NULL,
+                        "order_number" TEXT NOT NULL,
+                        "from_run_id" TEXT NOT NULL,
+                        "to_run_id" TEXT NOT NULL,
+                        "from_courier_id" TEXT NOT NULL,
+                        "to_courier_id" TEXT NOT NULL,
+                        "from_courier_name" TEXT NOT NULL,
+                        "to_courier_name" TEXT NOT NULL,
+                        "actor_user_id" TEXT NULL,
+                        "reason" TEXT NOT NULL,
+                        "transferred_at_utc" TEXT NOT NULL,
+                        "tenant_id" TEXT NOT NULL,
+                        "created_at_utc" TEXT NOT NULL,
+                        "updated_at_utc" TEXT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS "IX_delivery_transfer_logs_tenant_id_transferred_at_utc" ON "delivery_transfer_logs" ("tenant_id", "transferred_at_utc");
+                    """, ct);
+
+                await EnsureSqliteTableAsync(conn, "delivery_financial_adjustments", """
+                    CREATE TABLE IF NOT EXISTS "delivery_financial_adjustments" (
+                        "id" TEXT NOT NULL CONSTRAINT "PK_delivery_financial_adjustments" PRIMARY KEY,
+                        "courier_id" TEXT NOT NULL,
+                        "kind" INTEGER NOT NULL,
+                        "amount" TEXT NOT NULL,
+                        "currency" TEXT NOT NULL,
+                        "description" TEXT NOT NULL,
+                        "occurred_at_utc" TEXT NOT NULL,
+                        "created_by_user_id" TEXT NULL,
+                        "settlement_id" TEXT NULL,
+                        "tenant_id" TEXT NOT NULL,
+                        "created_at_utc" TEXT NOT NULL,
+                        "updated_at_utc" TEXT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS "IX_delivery_financial_adjustments_tenant_id_courier_id_occurred_at_utc" ON "delivery_financial_adjustments" ("tenant_id", "courier_id", "occurred_at_utc");
+                    """, ct);
+
+                await EnsureSqliteTableAsync(conn, "delivery_courier_settlements", """
+                    CREATE TABLE IF NOT EXISTS "delivery_courier_settlements" (
+                        "id" TEXT NOT NULL CONSTRAINT "PK_delivery_courier_settlements" PRIMARY KEY,
+                        "courier_id" TEXT NOT NULL,
+                        "courier_name" TEXT NOT NULL,
+                        "period_start_utc" TEXT NOT NULL,
+                        "period_end_utc" TEXT NOT NULL,
+                        "deliveries_count" INTEGER NOT NULL,
+                        "total_distance_km" TEXT NOT NULL,
+                        "commission_total_amount" TEXT NOT NULL,
+                        "commission_total_currency" TEXT NOT NULL,
+                        "shifts_total_amount" TEXT NOT NULL,
+                        "shifts_total_currency" TEXT NOT NULL,
+                        "bonuses_total_amount" TEXT NOT NULL,
+                        "bonuses_total_currency" TEXT NOT NULL,
+                        "deductions_total_amount" TEXT NOT NULL,
+                        "deductions_total_currency" TEXT NOT NULL,
+                        "advances_total_amount" TEXT NOT NULL,
+                        "advances_total_currency" TEXT NOT NULL,
+                        "net_payable_amount" TEXT NOT NULL,
+                        "net_payable_currency" TEXT NOT NULL,
+                        "status" INTEGER NOT NULL,
+                        "paid_at_utc" TEXT NULL,
+                        "paid_by_user_id" TEXT NULL,
+                        "notes" TEXT NULL,
+                        "tenant_id" TEXT NOT NULL,
+                        "created_at_utc" TEXT NOT NULL,
+                        "updated_at_utc" TEXT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS "IX_delivery_courier_settlements_tenant_id_courier_id_period_end_utc" ON "delivery_courier_settlements" ("tenant_id", "courier_id", "period_end_utc");
+                    """, ct);
             }
         }
     }

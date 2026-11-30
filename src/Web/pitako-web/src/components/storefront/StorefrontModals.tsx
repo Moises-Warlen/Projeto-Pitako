@@ -223,10 +223,38 @@ export function OrderTrackingModal({
                 </span>
               </div>
               <p className="mt-1 text-xs text-slate-600">
-                Cliente: {initialOrder.customerName} · {initialOrder.paymentMethod || "Pagamento combinado"}
+                {initialOrder.phoneVerificationRequired
+                  ? "Informe os 4 últimos dígitos do telefone no campo acima para liberar nome, endereço, itens e PIX."
+                  : `Cliente: ${initialOrder.customerName || "Cliente"} · ${initialOrder.paymentMethod || "Pagamento combinado"}`}
               </p>
               {initialOrder.deliveryAddressSummary && (
                 <p className="mt-1 text-xs text-slate-600">Entrega: {initialOrder.deliveryAddressSummary}</p>
+              )}
+
+              {!initialOrder.phoneVerificationRequired && initialOrder.deliveryPinCode && initialOrder.statusCode < 6 && (
+                <div className="mt-3 flex items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2 text-xs">
+                  <div>
+                    <p className="font-extrabold text-indigo-950">PIN de Confirmação na Entrega</p>
+                    <p className="text-[11px] text-indigo-800">Informe este código ao motoboy ao receber o pedido.</p>
+                  </div>
+                  <span className="rounded-lg bg-indigo-600 px-3 py-1 font-mono text-base font-black tracking-widest text-white">
+                    {initialOrder.deliveryPinCode}
+                  </span>
+                </div>
+              )}
+
+              {!initialOrder.phoneVerificationRequired && initialOrder.statusCode === 5 && initialOrder.courierFirstName && (
+                <div className="mt-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-950">
+                  <p className="font-extrabold">🛵 Motoboy a caminho: {initialOrder.courierFirstName}</p>
+                  {initialOrder.courierLatitude != null && initialOrder.courierLongitude != null ? (
+                    <p className="mt-0.5 text-[11px] text-emerald-800">
+                      GPS em tempo real ativo ({initialOrder.courierLatitude.toFixed(4)}, {initialOrder.courierLongitude.toFixed(4)})
+                      {initialOrder.courierLastLocationAtUtc ? ` · ${new Date(initialOrder.courierLastLocationAtUtc).toLocaleTimeString("pt-BR")}` : ""}
+                    </p>
+                  ) : (
+                    <p className="mt-0.5 text-[11px] text-emerald-800">Em deslocamento para o endereço informado.</p>
+                  )}
+                </div>
               )}
 
               <div className="mt-4 grid grid-cols-4 gap-2">

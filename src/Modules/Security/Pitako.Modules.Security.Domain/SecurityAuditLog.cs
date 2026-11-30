@@ -19,7 +19,8 @@ public enum SecurityEventType
     PasswordResetRejected = 10,
     PermissionsUpdated = 11,
     CrossTenantAttemptBlocked = 12,
-    UnauthorizedMasterAccessAttempt = 13
+    UnauthorizedMasterAccessAttempt = 13,
+    LogisticsOperation = 14
 }
 
 /// <summary>

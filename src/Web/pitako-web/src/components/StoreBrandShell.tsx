@@ -65,6 +65,7 @@ export function StoreBrandShell({
   const [receivedOrdersCount, setReceivedOrdersCount] = useState<number>(0);
   const [alarmMuted, setAlarmMuted] = useState<boolean>(false);
   const [opsToken, setOpsToken] = useState<string>("");
+  const [isCourierRole, setIsCourierRole] = useState<boolean>(false);
   const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
   const [unreadConversations, setUnreadConversations] = useState<
     Array<{
@@ -108,13 +109,19 @@ export function StoreBrandShell({
     primeAlertAudio();
     setAlarmMuted(getOrderAlarmMuted());
     return subscribeOrderAlarmMute(setAlarmMuted);
-  }, [hideOpsNav]);
+  }, [hideOpsNav, isCourierRole]);
 
   useEffect(() => {
     if (hideOpsNav) return;
     const s = loadSession();
-    if (s && s.scope === "Establishment") setOpsToken(s.accessToken);
-  }, [hideOpsNav]);
+    if (s && s.scope === "Establishment") {
+      setOpsToken(s.accessToken);
+      void apiFetch<{ establishmentRole?: number | string }>("/api/v1/auth/me", {}, s.accessToken).then((me) => {
+        const rv = me.data?.establishmentRole;
+        setIsCourierRole(rv === 7 || String(rv ?? "").toLowerCase() === "courier");
+      });
+    }
+  }, [hideOpsNav, isCourierRole]);
 
   useEffect(() => {
     if (!liveToast) return;
@@ -123,7 +130,7 @@ export function StoreBrandShell({
   }, [liveToast]);
 
   const pollLiveAlerts = useCallback(async () => {
-    if (hideOpsNav) return;
+    if (hideOpsNav || isCourierRole) return;
     const session = loadSession();
     if (!session || session.scope !== "Establishment") return;
 
@@ -216,7 +223,7 @@ export function StoreBrandShell({
     lastInboundCountRef.current = d.totalInboundChatMessages;
     lastInboundIdRef.current = d.latestInboundMessageId ?? null;
     lastWaiterIdsRef.current = waiterIdsStr;
-  }, [hideOpsNav]);
+  }, [hideOpsNav, isCourierRole]);
 
   async function resolveWaiterCallFromBanner(id: string) {
     const session = loadSession();
@@ -309,6 +316,34 @@ export function StoreBrandShell({
   const loadHeaderStatus = useCallback(async () => {
     const session = loadSession();
     if (!session || session.scope !== "Establishment") return;
+
+    const meRes = !hideOpsNav
+      ? await apiFetch<{ establishmentRole?: number | string }>("/api/v1/auth/me", {}, session.accessToken)
+      : { ok: false, data: null as { establishmentRole?: number | string } | null };
+    const rv = meRes.data?.establishmentRole;
+    const isCourier = rv === 7 || String(rv ?? "").toLowerCase() === "courier";
+    setIsCourierRole(isCourier);
+
+    if (isCourier) {
+      if (!theme && session.storeSlug) {
+        const pubRes = await apiFetch<{
+          tradeName?: string;
+          formattedCnpj?: string;
+          branding?: { logoUrl?: string | null; primaryColorHex?: string; secondaryColorHex?: string; accentColorHex?: string };
+        }>(`/api/v1/public/store/${encodeURIComponent(session.storeSlug)}`);
+        if (pubRes.ok && pubRes.data) {
+          setLoadedTheme({
+            tradeName: pubRes.data.tradeName || "Estabelecimento",
+            formattedCnpj: pubRes.data.formattedCnpj || "",
+            logoUrl: pubRes.data.branding?.logoUrl ?? null,
+            primaryColorHex: pubRes.data.branding?.primaryColorHex || "#1E293B",
+            secondaryColorHex: pubRes.data.branding?.secondaryColorHex || "#F8FAFC",
+            accentColorHex: pubRes.data.branding?.accentColorHex || "#0F766E"
+          });
+        }
+      }
+      return;
+    }
 
     const [brandRes, ordersRes] = await Promise.all([
       apiFetch<{
@@ -415,13 +450,15 @@ export function StoreBrandShell({
     "--store-accent": resolvedTheme.accentColorHex
   } as React.CSSProperties;
 
-  const navItems = [
-    { href: "/admin", label: "Painel Loja" },
-    { href: "/pdv", label: "PDV & Balança" },
-    { href: "/pedidos", label: "Kanban Pedidos" },
-    { href: "/salao", label: "Salão & Mesas" },
-    { href: "/integracoes", label: "Integrações" }
-  ];
+  const navItems = isCourierRole
+    ? [{ href: "/entregador", label: "Minhas Entregas" }]
+    : [
+        { href: "/admin", label: "Painel Loja" },
+        { href: "/pdv", label: "PDV & Balança" },
+        { href: "/pedidos", label: "Kanban Pedidos" },
+        { href: "/salao", label: "Salão & Mesas" },
+        { href: "/integracoes", label: "Integrações" }
+      ];
 
   return (
     <div style={styleVars} className="min-h-screen w-full max-w-full overflow-x-hidden bg-slate-50 text-slate-900">
@@ -445,7 +482,7 @@ export function StoreBrandShell({
                 <p className="truncate text-base font-bold leading-tight">{resolvedTheme.tradeName}</p>
                 {!hideOpsNav && (
                   <span className="shrink-0 rounded-md bg-white/15 px-2 py-0.5 text-[10px] font-extrabold tracking-wider text-white/95">
-                    GESTOR PRO
+                    {isCourierRole ? "ENTREGADOR" : "GESTOR PRO"}
                   </span>
                 )}
               </div>
@@ -457,7 +494,7 @@ export function StoreBrandShell({
 
           {!hideOpsNav && (
             <div className="flex flex-wrap items-center gap-3">
-              {statusKnown && (
+              {statusKnown && !isCourierRole && (
                 <button
                   type="button"
                   onClick={() => void toggleStoreOpenFromHeader()}
@@ -473,22 +510,24 @@ export function StoreBrandShell({
                 </button>
               )}
 
-              <Link
-                href="/pedidos"
-                title="Pedidos pendentes no Kanban"
-                className={`relative inline-flex h-8 w-8 items-center justify-center rounded-lg text-white transition ${
-                  receivedOrdersCount > 0 ? "animate-pulse bg-amber-500 text-slate-950" : "bg-white/15 hover:bg-white/25"
-                }`}
-              >
-                <Bell className="h-4 w-4" />
-                {pendingOrdersCount > 0 && (
-                  <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-extrabold text-slate-900">
-                    {pendingOrdersCount}
-                  </span>
-                )}
-              </Link>
+              {!isCourierRole && (
+                <Link
+                  href="/pedidos"
+                  title="Pedidos pendentes no Kanban"
+                  className={`relative inline-flex h-8 w-8 items-center justify-center rounded-lg text-white transition ${
+                    receivedOrdersCount > 0 ? "animate-pulse bg-amber-500 text-slate-950" : "bg-white/15 hover:bg-white/25"
+                  }`}
+                >
+                  <Bell className="h-4 w-4" />
+                  {pendingOrdersCount > 0 && (
+                    <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-400 px-1 text-[10px] font-extrabold text-slate-900">
+                      {pendingOrdersCount}
+                    </span>
+                  )}
+                </Link>
+              )}
 
-              {receivedOrdersCount > 0 && (
+              {!isCourierRole && receivedOrdersCount > 0 && (
                 <button
                   type="button"
                   onClick={() => setOrderAlarmMuted(!alarmMuted)}
@@ -511,6 +550,7 @@ export function StoreBrandShell({
                 </span>
               )}
 
+              {!isCourierRole && (
               <div ref={chatBoxRef} className="relative">
                 <button
                   type="button"
@@ -687,6 +727,7 @@ export function StoreBrandShell({
                   </div>
                 )}
               </div>
+              )}
 
               <button
                 type="button"

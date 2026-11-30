@@ -2043,7 +2043,7 @@ public static partial class PitakoStoreSuiteEndpoints
                 .Select(o => (o.CompletedAtUtc!.Value - o.PlacedAtUtc).TotalMinutes)
                 .Where(m => m > 0 && m < 300)
                 .ToList();
-            var avgPrepMinutes = finishedMinutes.Count > 0 ? Math.Round(finishedMinutes.Average(), 0) : 24;
+            var avgPrepMinutes = finishedMinutes.Count > 0 ? Math.Round(finishedMinutes.Average(), 0) : 0;
 
             var byHour = Enumerable.Range(0, 24)
                 .Select(h => new
@@ -2068,34 +2068,20 @@ public static partial class PitakoStoreSuiteEndpoints
                 .ToList();
 
             var couriers = await courierRepo.ListAllAsync(ct);
-            var runs = (await runRepo.ListRecentAsync(250, ct))
-                .Where(r => r.AssignedAtUtc >= cutoffUtc && r.AssignedAtUtc <= endUtc)
-                .ToList();
-            if (courierId.HasValue && courierId.Value != Guid.Empty)
-                runs = runs.Where(r => r.CourierId == courierId.Value).ToList();
-            if (!string.IsNullOrWhiteSpace(runStatus) && !runStatus.Equals("All", StringComparison.OrdinalIgnoreCase))
-                runs = runs.Where(r => r.Status.ToString().Equals(runStatus.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
-
+            var courierRepoIdFilter = courierId;
             var courierMap = couriers.ToDictionary(c => c.Id);
-            var orderMap = allOrders.ToDictionary(o => o.Id);
+            var unified = await DeliverySettlementCalculator.ComputeAsync(
+                couriers,
+                runRepo,
+                http.RequestServices.GetRequiredService<IDeliveryHubRepository>(),
+                orderRepo,
+                cutoffUtc,
+                endUtc,
+                courierRepoIdFilter,
+                runStatus,
+                ct);
 
-            decimal cashCollected = 0m;
-            foreach (var r in runs)
-            {
-                foreach (var st in r.Stops)
-                {
-                    if (orderMap.TryGetValue(st.OrderId, out var ord) &&
-                        (ord.PaymentMethod?.Contains("Dinheiro", StringComparison.OrdinalIgnoreCase) ?? false))
-                    {
-                        cashCollected += ord.TotalAmount.Amount;
-                    }
-                }
-            }
-
-            var totalFreightPayable = runs.Sum(r => r.TotalCommission.Amount);
-            var totalStops = runs.Sum(r => r.Stops.Count);
-            var totalDistanceKm = runs.Sum(r => r.TotalEstimatedDistanceKm);
-            var settlementBalance = decimal.Round(totalFreightPayable - cashCollected, 2, MidpointRounding.ToEven);
+            var settlementBalance = decimal.Round(unified.TotalNetPayable - unified.TotalCashCollected, 2, MidpointRounding.ToEven);
 
             return Results.Ok(new
             {
@@ -2143,12 +2129,18 @@ public static partial class PitakoStoreSuiteEndpoints
                         vehicleType = c.VehicleType.ToString(),
                         c.LicensePlate
                     }),
-                    totalDeliveries = totalStops,
-                    totalDistanceKm,
-                    totalFreightPayable,
-                    cashCollected,
+                    totalDeliveries = unified.TotalDeliveredStops,
+                    totalDistanceKm = unified.TotalDistanceKm,
+                    totalCommissions = unified.TotalCommissions,
+                    totalShifts = unified.TotalShifts,
+                    totalBonuses = unified.TotalBonuses,
+                    totalDeductions = unified.TotalDeductions,
+                    totalAdvances = unified.TotalAdvances,
+                    totalFreightPayable = unified.TotalNetPayable,
+                    cashCollected = unified.TotalCashCollected,
                     settlementBalance,
-                    runs = runs.Select(r => new
+                    rows = unified.CourierRows,
+                    runs = unified.ValidRuns.Select(r => new
                     {
                         r.Id,
                         r.RunCode,

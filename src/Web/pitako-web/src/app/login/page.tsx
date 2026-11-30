@@ -93,7 +93,14 @@ export default function LoginPage() {
         email
       });
 
-      router.push(mode === "saas" ? "/master" : "/admin");
+      if (mode === "saas") {
+        router.push("/master");
+      } else {
+        const meRes = await apiFetch<{ establishmentRole?: number | string }>("/api/v1/auth/me", {}, res.data.accessToken);
+        const roleVal = meRes.data?.establishmentRole;
+        const isCourier = roleVal === 7 || String(roleVal ?? "").toLowerCase() === "courier";
+        router.push(isCourier ? "/entregador" : "/admin");
+      }
     } finally {
       setLoading(false);
     }

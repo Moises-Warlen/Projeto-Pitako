@@ -187,6 +187,10 @@ export default function PublicStorefrontPage() {
       const queryPhone = urlParams.get("tel")?.trim() || "";
       const savedOrderNum = queryOrderNum || window.localStorage.getItem(`pitako_last_order_${slug}`);
       const savedPhone = queryPhone || window.localStorage.getItem(`pitako_last_order_phone_${slug}`) || "";
+      if (queryOrderNum && queryPhone) {
+        window.localStorage.setItem(`pitako_last_order_${slug}`, queryOrderNum);
+        window.localStorage.setItem(`pitako_last_order_phone_${slug}`, queryPhone);
+      }
       if (savedOrderNum) {
         void apiFetch<OrderTrackingResponse>(
           `/api/v1/public/store/${slug}/orders/${encodeURIComponent(savedOrderNum)}?phone=${encodeURIComponent(savedPhone)}`
@@ -524,6 +528,12 @@ export default function PublicStorefrontPage() {
       `/api/v1/public/store/${slug}/orders/${encodeURIComponent(orderNumber)}?phone=${encodeURIComponent(phone)}`
     );
     if (res.ok && res.data) {
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem(`pitako_last_order_${slug}`, res.data.orderNumber);
+        if (phone.trim()) {
+          window.localStorage.setItem(`pitako_last_order_phone_${slug}`, phone.trim());
+        }
+      }
       setTrackedOrder(res.data);
       return null;
     }
@@ -538,8 +548,12 @@ export default function PublicStorefrontPage() {
     if (!verifyRes.ok) {
       return verifyRes.errorMessage || "Não foi possível consultar o PIX no momento.";
     }
+    const savedPhone =
+      typeof window !== "undefined"
+        ? window.localStorage.getItem(`pitako_last_order_phone_${slug}`) || ""
+        : "";
     const refreshRes = await apiFetch<OrderTrackingResponse>(
-      `/api/v1/public/store/${slug}/orders/${encodeURIComponent(orderNumber)}`
+      `/api/v1/public/store/${slug}/orders/${encodeURIComponent(orderNumber)}?phone=${encodeURIComponent(savedPhone)}`
     );
     if (refreshRes.ok && refreshRes.data) {
       setTrackedOrder(refreshRes.data);

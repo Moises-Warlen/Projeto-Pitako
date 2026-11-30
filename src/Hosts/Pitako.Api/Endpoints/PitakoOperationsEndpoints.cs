@@ -23,11 +23,13 @@ using Pitako.Modules.Orders.Application.Services;
 using Pitako.Modules.Orders.Domain;
 using Pitako.Modules.PdvCashier.Application.Abstractions;
 using Pitako.Modules.PdvCashier.Application.Services;
+using Pitako.Modules.Security.Application.Abstractions;
 using Pitako.Modules.Security.Application.Services;
 using Pitako.Modules.Security.Domain;
 using Pitako.Modules.Tenants.Application.Abstractions;
 using Pitako.Modules.Tenants.Domain;
 using Pitako.Modules.WhatsAppSupport.Application.Abstractions;
+using Pitako.Modules.WhatsAppSupport.Application.Services;
 using Pitako.MultiTenancy;
 using Pitako.SharedKernel.Results;
 using Pitako.SharedKernel.Time;
@@ -633,6 +635,9 @@ public static class PitakoOperationsEndpoints
                     customerOrderCount = totalCustomerOrders,
                     customerPreviousOrdersCount = Math.Max(0, totalCustomerOrders - 1),
                     o.DeliveryAddressSummary,
+                    o.DestinationLatitude,
+                    o.DestinationLongitude,
+                    deliveryPinCode = o.DeliveryPinCode,
                     o.PaymentMethod,
                     o.IsPaymentConfirmed,
                     itemsSubtotal = o.ItemsSubtotal.Amount,
@@ -718,10 +723,12 @@ public static class PitakoOperationsEndpoints
         v1.MapPost("/public/store/{slug}/orders/{orderNumber}/verify-pix", async (
             string slug,
             string orderNumber,
+            ApiSecurityGuard guard,
             ITenantRepository tenantRepo,
             ITenantContextSetter setter,
             IOrderRepository orderRepo,
             OrderManagementService orderSvc,
+            HttpContext http,
             CancellationToken ct) =>
         {
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
@@ -735,8 +742,35 @@ public static class PitakoOperationsEndpoints
 
             if (!order.IsPaymentConfirmed)
             {
-                var actor = User.CreateEstablishmentUser(tenant.Id, "Conciliação PIX", $"pix@{tenant.Slug}.local", "PixConfirm!2026", EstablishmentRole.Manager).Value;
-                await orderSvc.ConfirmPaymentAsync(actor, order.Id, "Confirmação bancária PIX", ct);
+                var operatorUser = await guard.TryGetAuthenticatedStoreOperatorAsync(http, tenant.Id, ct);
+                var isAuthorizedOperator = operatorUser is not null &&
+                    (operatorUser.HasPermission(SystemModules.Orders, PermissionAction.Edit) ||
+                     operatorUser.HasPermission(SystemModules.Pdv, PermissionAction.Create) ||
+                     operatorUser.HasPermission(SystemModules.Finance, PermissionAction.Edit));
+                var isSandboxTestOrder = order.OrderNumber.StartsWith("TESTE-", StringComparison.OrdinalIgnoreCase);
+
+                if (isAuthorizedOperator)
+                {
+                    await orderSvc.ConfirmPaymentAsync(operatorUser!, order.Id, "Confirmação manual PIX pelo operador", ct);
+                    order = await orderRepo.FindByOrderNumberAsync(orderNumber, ct) ?? order;
+                }
+                else if (isSandboxTestOrder)
+                {
+                    var testActor = User.CreateEstablishmentUser(tenant.Id, "Modo Teste PIX", $"pix-teste@{tenant.Slug}.local", "PixConfirm!2026", EstablishmentRole.Manager).Value;
+                    await orderSvc.ConfirmPaymentAsync(testActor, order.Id, "Confirmação simulada PIX (Modo Teste)", ct);
+                    order = await orderRepo.FindByOrderNumberAsync(orderNumber, ct) ?? order;
+                }
+                else
+                {
+                    return Results.Ok(new
+                    {
+                        order.OrderNumber,
+                        isPaymentConfirmed = false,
+                        requiresConfirmation = true,
+                        status = "Aguardando confirmação da loja ou conciliação bancária",
+                        message = "PIX ainda aguardando conferência pela loja ou gateway configurado."
+                    });
+                }
             }
 
             return Results.Ok(new { order.OrderNumber, isPaymentConfirmed = true, status = "Pagamento PIX Confirmado" });
@@ -746,10 +780,12 @@ public static class PitakoOperationsEndpoints
             string slug,
             string orderNumber,
             PayOnlineCardPublicReq req,
+            ApiSecurityGuard guard,
             ITenantRepository tenantRepo,
             ITenantContextSetter setter,
             IOrderRepository orderRepo,
             OrderManagementService orderSvc,
+            HttpContext http,
             CancellationToken ct) =>
         {
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
@@ -761,6 +797,20 @@ public static class PitakoOperationsEndpoints
             if (order is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Order.NotFound", "Pedido não encontrado."));
 
+            var operatorUser = await guard.TryGetAuthenticatedStoreOperatorAsync(http, tenant.Id, ct);
+            var isAuthorizedOperator = operatorUser is not null &&
+                (operatorUser.HasPermission(SystemModules.Orders, PermissionAction.Edit) ||
+                 operatorUser.HasPermission(SystemModules.Pdv, PermissionAction.Create) ||
+                 operatorUser.HasPermission(SystemModules.Finance, PermissionAction.Edit));
+            var isSandboxTestOrder = order.OrderNumber.StartsWith("TESTE-", StringComparison.OrdinalIgnoreCase);
+
+            if (!isAuthorizedOperator && !isSandboxTestOrder)
+            {
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden(
+                    "Payment.OnlineGatewayRequired",
+                    "Confirmação de cartão online requer gateway integrado ou operador autenticado da loja."));
+            }
+
             var cleanLast4 = new string((req.CardLast4 ?? "").Where(char.IsDigit).ToArray());
             if (cleanLast4.Length > 4) cleanLast4 = cleanLast4[^4..];
             var installments = req.PaymentType.Contains("Débito", StringComparison.OrdinalIgnoreCase) ? 1 : Math.Clamp(req.Installments, 1, 12);
@@ -769,7 +819,7 @@ public static class PitakoOperationsEndpoints
 
             if (!order.IsPaymentConfirmed)
             {
-                var actor = User.CreateEstablishmentUser(tenant.Id, "Gateway Cartão Online", $"card@{tenant.Slug}.local", "CardPay!2026", EstablishmentRole.Manager).Value;
+                var actor = operatorUser ?? User.CreateEstablishmentUser(tenant.Id, "Modo Teste Cartão", $"card-teste@{tenant.Slug}.local", "CardPay!2026", EstablishmentRole.Manager).Value;
                 await orderSvc.ConfirmPaymentAsync(actor, order.Id, $"Pagamento online aprovado ({label})", ct);
             }
 
@@ -778,13 +828,32 @@ public static class PitakoOperationsEndpoints
 
         var delivery = v1.MapGroup("/delivery");
 
-        delivery.MapGet("/couriers", async (ApiSecurityGuard guard, IDeliveryCourierRepository courierRepo, IDeliveryDispatchRunRepository runRepo, HttpContext http, CancellationToken ct) =>
+        delivery.MapGet("/couriers", async (
+            ApiSecurityGuard guard,
+            IDeliveryCourierRepository courierRepo,
+            IDeliveryDispatchRunRepository runRepo,
+            IDeliveryHubRepository hubRepo,
+            IUserRepository userRepo,
+            HttpContext http,
+            CancellationToken ct) =>
         {
-            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, ct);
             if (err is not null) return err;
 
             var couriers = await courierRepo.ListAllAsync(ct);
-            var runs = await runRepo.ListRecentAsync(20, ct);
+            var runs = await runRepo.ListRecentAsync(30, ct);
+            var activeOrderIds = await runRepo.ListActiveOrderIdsAsync(ct);
+            var transferLogs = await hubRepo.ListRecentTransferLogsAsync(30, ct);
+            var occurrences = await hubRepo.ListOccurrencesAsync(30, ct);
+            var tenantUsers = user!.TenantId.HasValue
+                ? await userRepo.ListByTenantAsync(user.TenantId.Value, ct)
+                : Array.Empty<User>();
+            var courierUsers = tenantUsers
+                .Where(u => u.IsActive && u.EstablishmentRole == EstablishmentRole.Courier)
+                .OrderBy(u => u.FullName)
+                .Select(u => new { u.Id, u.FullName, email = u.Email })
+                .ToList();
+
             return Results.Ok(new
             {
                 couriers = couriers.Select(c => new
@@ -793,9 +862,26 @@ public static class PitakoOperationsEndpoints
                     c.FullName,
                     c.Phone,
                     vehicleType = c.VehicleType.ToString(),
+                    vehicleTypeCode = (int)c.VehicleType,
                     status = c.Availability.ToString(),
-                    c.LicensePlate
+                    isActive = c.IsActive,
+                    c.LicensePlate,
+                    c.DocumentNumber,
+                    c.PhotoUrl,
+                    commissionMode = c.CommissionMode.ToString(),
+                    commissionModeCode = (int)c.CommissionMode,
+                    fixedCommissionAmount = c.FixedCommission.Amount,
+                    c.FreightCommissionPercentage,
+                    dailyRateAmount = c.DailyRate.Amount,
+                    perKmRateAmount = c.PerKmRate.Amount,
+                    c.LinkedUserId,
+                    hasLiveGps = c.LastKnownLatitude.HasValue && c.LastKnownLongitude.HasValue,
+                    c.LastKnownLatitude,
+                    c.LastKnownLongitude,
+                    c.LastLocationAtUtc
                 }),
+                courierUsers,
+                activeOrderIds,
                 recentRuns = runs.Select(r => new
                 {
                     r.Id,
@@ -804,6 +890,8 @@ public static class PitakoOperationsEndpoints
                     status = r.Status.ToString(),
                     startedAtUtc = r.DispatchedAtUtc,
                     r.CompletedAtUtc,
+                    r.CancelledAtUtc,
+                    r.CancellationReason,
                     totalEstimatedDistanceKm = r.TotalEstimatedDistanceKm,
                     courierCommissionAmount = r.TotalCommission.Amount,
                     r.AssignedAtUtc,
@@ -818,22 +906,91 @@ public static class PitakoOperationsEndpoints
                         s.DestinationLatitude,
                         s.DestinationLongitude,
                         distanceFromPreviousKm = s.LegDistanceKm,
-                        status = s.Status.ToString()
+                        commissionAmount = s.CourierCommission.Amount,
+                        status = s.Status.ToString(),
+                        failureReason = s.ResolutionNotes,
+                        s.CompletedAtUtc
                     })
+                }),
+                transferLogs = transferLogs.Select(t => new
+                {
+                    t.Id,
+                    t.OrderId,
+                    t.OrderNumber,
+                    sourceRunId = t.FromRunId,
+                    targetRunId = t.ToRunId,
+                    t.FromCourierName,
+                    t.ToCourierName,
+                    t.Reason,
+                    t.TransferredAtUtc
+                }),
+                occurrences = occurrences.Select(o => new
+                {
+                    o.Id,
+                    o.DispatchRunId,
+                    dispatchStopId = o.StopId,
+                    o.OrderId,
+                    o.OrderNumber,
+                    o.CourierId,
+                    o.CourierName,
+                    reasonCode = o.ReasonCode.ToString(),
+                    o.ReasonLabel,
+                    o.Details,
+                    o.PhotoUrl,
+                    o.Latitude,
+                    o.Longitude,
+                    resolutionStatus = o.ResolutionStatus.ToString(),
+                    o.ResolutionNotes,
+                    reportedAtUtc = o.OccurredAtUtc,
+                    o.ResolvedAtUtc
                 })
             });
         });
 
         delivery.MapPost("/couriers", async (RegisterCourierReq req, ApiSecurityGuard guard, CourierDispatchAndGpsService svc, HttpContext http, CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Create, ct);
             if (err is not null) return err;
-            return ToHttp(await svc.RegisterCourierAsync(user!, req.FullName, req.Phone, req.VehicleType, req.CommissionMode, req.FixedCommissionAmount, req.FreightCommissionPercentage, null, req.LicensePlate, ct), StatusCodes.Status201Created);
+            var res = await svc.RegisterCourierAsync(
+                user!,
+                req.FullName,
+                req.Phone,
+                req.VehicleType,
+                req.CommissionMode,
+                req.FixedCommissionAmount,
+                req.FreightCommissionPercentage,
+                req.LinkedUserId,
+                req.LicensePlate,
+                ct,
+                req.DocumentNumber,
+                req.PhotoUrl,
+                req.DailyRateAmount,
+                req.PerKmRateAmount);
+            if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
+            var c = res.Value;
+            return Results.Created($"/api/v1/delivery/couriers/{c.Id}", new
+            {
+                c.Id,
+                c.FullName,
+                c.Phone,
+                vehicleType = c.VehicleType.ToString(),
+                status = c.Availability.ToString(),
+                c.IsActive,
+                c.LicensePlate,
+                c.DocumentNumber,
+                c.PhotoUrl,
+                commissionMode = c.CommissionMode.ToString(),
+                fixedCommissionAmount = c.FixedCommission.Amount,
+                c.FreightCommissionPercentage,
+                dailyRateAmount = c.DailyRate.Amount,
+                perKmRateAmount = c.PerKmRate.Amount,
+                c.LinkedUserId
+            });
         });
 
         delivery.MapPost("/dispatch-runs/optimize", async (OptimizeDispatchRunReq req, ApiSecurityGuard guard, CourierDispatchAndGpsService svc, HttpContext http, CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Create, ct);
             if (err is not null) return err;
 
             var stops = req.Stops.Select(s => new DispatchStopInput(
@@ -880,20 +1037,60 @@ public static class PitakoOperationsEndpoints
             IDeliveryDispatchRunRepository runRepo,
             IOrderRepository orderRepo,
             OrderManagementService orderSvc,
+            IDeliveryHubRepository hubRepo,
+            IGlobalSettingRepository settingRepo,
+            ITenantRepository tenantRepo,
+            IWhatsAppChannelConfigRepository channelRepo,
+            IWhatsAppConversationRepository convRepo,
+            IWhatsAppSecretProtector protector,
+            IConfiguration configuration,
+            IInboxRealtimeNotifier inboxNotifier,
+            IClock clock,
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
             var startRes = await svc.StartRunAsync(user!, runId, ct);
             if (startRes.IsFailure) return ApiSecurityGuard.ProblemFromError(startRes.Error);
 
+            var tenantId = user!.TenantId ?? Guid.Empty;
+            var hubState = await DeliveryHubPersistenceHelper.LoadAsync(hubRepo, settingRepo, tenantId, clock.UtcNow, ct);
+
             var run = await runRepo.FindByIdAsync(runId, ct);
             if (run is not null)
             {
                 foreach (var stop in run.Stops)
-                    await AdvanceOrderUpToAsync(orderSvc, orderRepo, user!, stop.OrderId, OrderStatus.Dispatched, false, ct);
+                {
+                    var ordRes = await orderSvc.TransitionLogisticsOrderStatusAsync(user!, stop.OrderId, OrderStatus.Dispatched, "Saiu para entrega no romaneio", false, ct);
+                    var ord = ordRes.IsSuccess ? ordRes.Value : await orderRepo.FindByIdAsync(stop.OrderId, ct);
+                    if (ord is not null && hubState.Settings.WhatsappNotifyOnDispatch && tenantId != Guid.Empty)
+                    {
+                        var pinRes = await orderSvc.EnsureAndGetDeliveryPinAsync(ord.Id, ct);
+                        var pinCode = pinRes.IsSuccess ? pinRes.Value.DeliveryPinCode : ord.DeliveryPinCode;
+                        var pinPart = hubState.Settings.RequireDeliveryPin && !string.IsNullOrWhiteSpace(pinCode)
+                            ? $" Seu PIN de confirmação na entrega é: {pinCode}."
+                            : string.Empty;
+                        try
+                        {
+                            await PitakoStoreSuiteEndpoints.TryNotifyCustomerOrderUpdateAsync(
+                                tenantId,
+                                ord,
+                                $"🛵 Seu pedido #{ord.OrderNumber.TrimStart('#')} saiu para entrega!{pinPart}",
+                                tenantRepo,
+                                channelRepo,
+                                convRepo,
+                                clock.UtcNow,
+                                ct,
+                                settingRepo,
+                                protector,
+                                configuration,
+                                inboxNotifier);
+                        }
+                        catch { /* notificação WhatsApp não bloqueia saída da rota */ }
+                    }
+                }
             }
 
             return Results.Ok(new { started = true, runId });
@@ -905,27 +1102,88 @@ public static class PitakoOperationsEndpoints
             ResolveDispatchStopReq? req,
             ApiSecurityGuard guard,
             CourierDispatchAndGpsService svc,
+            IDeliveryDispatchRunRepository runRepo,
+            IDeliveryHubRepository hubRepo,
+            IGlobalSettingRepository settingRepo,
             IOrderRepository orderRepo,
             OrderManagementService orderSvc,
+            ISecurityAuditRepository auditRepo,
+            IClock clock,
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
+            var existingRun = await runRepo.FindByIdAsync(runId, ct);
+            if (existingRun is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Dispatch.NotFound", "Rota não encontrada."));
+            var targetStop = existingRun.Stops.FirstOrDefault(s => s.Id == stopId);
+            if (targetStop is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Dispatch.StopNotFound", "Parada não encontrada."));
+
             var delivered = req?.Delivered ?? true;
+            var adminOverride = req?.AdminOverride == true && user!.EstablishmentRole != EstablishmentRole.Courier;
+            var tenantId = user!.TenantId ?? Guid.Empty;
+            var hubState = await DeliveryHubPersistenceHelper.LoadAsync(hubRepo, settingRepo, tenantId, clock.UtcNow, ct);
+
+            var pinVerified = false;
+            if (delivered && hubState.Settings.RequireDeliveryPin)
+            {
+                if (!adminOverride)
+                {
+                    var pinRes = await orderSvc.VerifyDeliveryPinForOrderAsync(targetStop.OrderId, req?.PinCode, ct);
+                    if (pinRes.IsFailure)
+                        return ApiSecurityGuard.ProblemFromError(pinRes.Error);
+                    pinVerified = true;
+                }
+            }
+
+            if (delivered && hubState.Settings.RequireDeliveryPhoto && string.IsNullOrWhiteSpace(req?.PhotoUrl) && !adminOverride)
+                return ApiSecurityGuard.ProblemFromError(Error.Validation("Delivery.PhotoRequired", "A loja exige comprovante fotográfico para finalizar a entrega."));
+
             var res = await svc.ResolveStopAsync(user!, runId, stopId, delivered, req?.Notes, ct);
             if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
 
             var stop = res.Value.Stops.FirstOrDefault(s => s.Id == stopId);
             if (delivered && stop is not null)
-                await AdvanceOrderUpToAsync(orderSvc, orderRepo, user!, stop.OrderId, OrderStatus.Completed, true, ct);
+            {
+                var trRes = await orderSvc.TransitionLogisticsOrderStatusAsync(user!, stop.OrderId, OrderStatus.Completed, req?.Notes ?? "Entrega confirmada no painel", true, ct);
+                if (trRes.IsFailure)
+                    return ApiSecurityGuard.ProblemFromError(trRes.Error);
+
+                var confRes = DeliveryConfirmation.Create(
+                    tenantId,
+                    stop.OrderId,
+                    res.Value.Id,
+                    res.Value.CourierId,
+                    stop.OrderNumberSnapshot,
+                    pinVerified ? req?.PinCode : (adminOverride ? "OVERRIDE-ADMIN" : "BAIXA-PAINEL"),
+                    pinVerified,
+                    req?.PhotoUrl,
+                    req?.Latitude,
+                    req?.Longitude,
+                    adminOverride ? $"[Override Admin por {user.FullName}] {req?.Notes}".Trim() : req?.Notes,
+                    clock.UtcNow);
+                if (confRes.IsSuccess)
+                {
+                    await hubRepo.AddConfirmationAsync(confRes.Value, ct);
+                    await hubRepo.SaveChangesAsync(ct);
+                }
+
+                if (adminOverride)
+                {
+                    await auditRepo.AddAsync(new SecurityAuditLog(
+                        Guid.NewGuid(), SecurityEventType.LogisticsOperation, UserScope.Establishment, tenantId, user.Id, null, user.Email, http.Connection.RemoteIpAddress?.ToString(), true, $"Delivery.PinOverrideCompleted: Baixa sem PIN de {stop.OrderNumberSnapshot}", clock.UtcNow), ct);
+                }
+            }
 
             return Results.Ok(new
             {
                 runId = res.Value.Id,
                 runStatus = res.Value.Status.ToString(),
-                completedAtUtc = res.Value.CompletedAtUtc
+                completedAtUtc = res.Value.CompletedAtUtc,
+                pinVerified
             });
         });
 
@@ -934,19 +1192,61 @@ public static class PitakoOperationsEndpoints
             ApiSecurityGuard guard,
             CourierDispatchAndGpsService svc,
             IDeliveryDispatchRunRepository runRepo,
-            IOrderRepository orderRepo,
+            IDeliveryCourierRepository courierRepo,
+            IDeliveryHubRepository hubRepo,
+            IGlobalSettingRepository settingRepo,
             OrderManagementService orderSvc,
+            ISecurityAuditRepository auditRepo,
+            IClock clock,
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Edit, ct);
             if (err is not null) return err;
+
+            CompleteAllDispatchReq? req = null;
+            if ((http.Request.ContentLength ?? 0) > 0)
+            {
+                try { req = await JsonSerializer.DeserializeAsync<CompleteAllDispatchReq>(http.Request.Body, new JsonSerializerOptions(JsonSerializerDefaults.Web), ct); }
+                catch { /* ignora payload vazio */ }
+            }
 
             var run = await runRepo.FindByIdAsync(runId, ct);
             if (run is null) return ApiSecurityGuard.ProblemFromError(Error.NotFound("Dispatch.NotFound", "Rota não encontrada."));
 
+            if (user!.EstablishmentRole == EstablishmentRole.Courier)
+            {
+                var courier = await courierRepo.FindByIdAsync(run.CourierId, ct);
+                if (courier is null || courier.LinkedUserId != user.Id)
+                    return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Courier.CannotOperateAnotherCourier", "Entregador só pode finalizar sua própria rota."));
+            }
+
+            var pendingBefore = run.Stops.Where(s => s.Status == DeliveryStopStatus.Pending).OrderBy(s => s.StopSequence).ToList();
+            var tenantId = user.TenantId ?? Guid.Empty;
+            var hubState = await DeliveryHubPersistenceHelper.LoadAsync(hubRepo, settingRepo, tenantId, clock.UtcNow, ct);
+            var adminOverride = req?.AdminOverride == true && user.EstablishmentRole != EstablishmentRole.Courier;
+
+            if (hubState.Settings.RequireDeliveryPin && !adminOverride)
+            {
+                if (pendingBefore.Count > 1)
+                {
+                    return ApiSecurityGuard.ProblemFromError(Error.Validation(
+                        "Delivery.PinPerStopRequired",
+                        "Com PIN de entrega ativo, confirme cada parada individualmente informando o PIN do cliente (ou use baixa administrativa da loja)."));
+                }
+                if (pendingBefore.Count == 1)
+                {
+                    var pinRes = await orderSvc.VerifyDeliveryPinForOrderAsync(pendingBefore[0].OrderId, req?.PinCode, ct);
+                    if (pinRes.IsFailure)
+                        return ApiSecurityGuard.ProblemFromError(pinRes.Error);
+                }
+            }
+
             if (run.Status == DispatchRunStatus.Assigned)
-                await svc.StartRunAsync(user!, runId, ct);
+            {
+                var startRes = await svc.StartRunAsync(user!, runId, ct);
+                if (startRes.IsFailure) return ApiSecurityGuard.ProblemFromError(startRes.Error);
+            }
 
             run = await runRepo.FindByIdAsync(runId, ct);
             if (run is null) return ApiSecurityGuard.ProblemFromError(Error.NotFound("Dispatch.NotFound", "Rota não encontrada."));
@@ -954,9 +1254,33 @@ public static class PitakoOperationsEndpoints
             var pendingStops = run.Stops.Where(s => s.Status == DeliveryStopStatus.Pending).OrderBy(s => s.StopSequence).ToList();
             foreach (var stop in pendingStops)
             {
-                var stopRes = await svc.ResolveStopAsync(user!, runId, stop.Id, true, "Entrega confirmada em baixa da rota", ct);
+                var stopRes = await svc.ResolveStopAsync(user!, runId, stop.Id, true, req?.Notes ?? "Entrega confirmada em baixa da rota", ct);
                 if (stopRes.IsSuccess)
-                    await AdvanceOrderUpToAsync(orderSvc, orderRepo, user!, stop.OrderId, OrderStatus.Completed, true, ct);
+                {
+                    await orderSvc.TransitionLogisticsOrderStatusAsync(user!, stop.OrderId, OrderStatus.Completed, req?.Notes ?? "Baixa coletiva na rota", true, ct);
+                    var confRes = DeliveryConfirmation.Create(
+                        tenantId,
+                        stop.OrderId,
+                        runId,
+                        run.CourierId,
+                        stop.OrderNumberSnapshot,
+                        adminOverride ? "OVERRIDE-ADMIN" : (req?.PinCode ?? "BAIXA-ROTA"),
+                        !adminOverride && hubState.Settings.RequireDeliveryPin,
+                        null,
+                        null,
+                        null,
+                        req?.Notes ?? "Baixa coletiva de rota",
+                        clock.UtcNow);
+                    if (confRes.IsSuccess)
+                        await hubRepo.AddConfirmationAsync(confRes.Value, ct);
+                }
+            }
+            await hubRepo.SaveChangesAsync(ct);
+
+            if (adminOverride && pendingStops.Count > 0)
+            {
+                await auditRepo.AddAsync(new SecurityAuditLog(
+                    Guid.NewGuid(), SecurityEventType.LogisticsOperation, UserScope.Establishment, tenantId, user.Id, null, user.Email, http.Connection.RemoteIpAddress?.ToString(), true, $"Delivery.BulkRouteOverride: Baixa coletiva sem PIN ({pendingStops.Count} paradas)", clock.UtcNow), ct);
             }
 
             var updatedRun = await runRepo.FindByIdAsync(runId, ct);
@@ -975,11 +1299,13 @@ public static class PitakoOperationsEndpoints
             IDeliveryPolicyRepository policyRepo,
             IDeliveryCourierRepository courierRepo,
             IMarketplaceStoreBindingRepository bindingRepo,
+            IDeliveryHubRepository hubRepo,
             IGlobalSettingRepository settingRepo,
+            IClock clock,
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.View, ct);
             if (err is not null) return err;
 
             var tenantId = user!.TenantId ?? Guid.Empty;
@@ -987,27 +1313,20 @@ public static class PitakoOperationsEndpoints
             var policy = await policyRepo.FindEffectivePolicyAsync(null, ct);
             var couriers = await courierRepo.ListAllAsync(ct);
             var bindings = await bindingRepo.ListAllAsync(ct);
-            var state = await DeliveryHubStore.LoadAsync(settingRepo, tenantId, ct);
+            var state = await DeliveryHubPersistenceHelper.LoadAsync(hubRepo, settingRepo, tenantId, clock.UtcNow, ct);
 
-            var originLat = policy?.OriginLatitude ?? -20.5386;
-            var originLng = policy?.OriginLongitude ?? -47.4008;
-
-            var gpsPositions = couriers.Select((c, idx) =>
+            // GPS real exclusivamente a partir de coordenadas registradas no entregador (sem posições fictícias).
+            var gpsPositions = couriers.Select(c => new
             {
-                var seed = Math.Abs(c.Id.GetHashCode()) + idx * 17;
-                var dLat = ((seed % 18) - 9) * 0.0012;
-                var dLng = (((seed / 19) % 18) - 9) * 0.0012;
-                return new
-                {
-                    courierId = c.Id,
-                    courierName = c.FullName,
-                    status = c.Availability.ToString(),
-                    vehicleType = c.VehicleType.ToString(),
-                    latitude = Math.Round(originLat + dLat, 6),
-                    longitude = Math.Round(originLng + dLng, 6),
-                    batteryPct = 76 + (seed % 24),
-                    lastPingUtc = DateTimeOffset.UtcNow.AddSeconds(-(seed % 45))
-                };
+                courierId = c.Id,
+                courierName = c.FullName,
+                status = c.Availability.ToString(),
+                vehicleType = c.VehicleType.ToString(),
+                hasLiveGps = c.LastKnownLatitude.HasValue && c.LastKnownLongitude.HasValue,
+                latitude = c.LastKnownLatitude,
+                longitude = c.LastKnownLongitude,
+                batteryPct = (int?)null,
+                lastPingUtc = c.LastLocationAtUtc
             });
 
             return Results.Ok(new
@@ -1017,7 +1336,7 @@ public static class PitakoOperationsEndpoints
                 settings = state.Settings,
                 shifts = state.Shifts,
                 chatMessages = state.ChatMessages.TakeLast(40),
-                externalRequests = state.ExternalRequests.TakeLast(20),
+                externalRequests = Array.Empty<ExternalFleetDispatchDto>(),
                 confirmations = state.Confirmations.TakeLast(30),
                 gpsPositions,
                 policy = policy is null ? null : new
@@ -1043,198 +1362,279 @@ public static class PitakoOperationsEndpoints
         delivery.MapPut("/hub-ops/settings", async (
             DeliveryHubSettingsReq req,
             ApiSecurityGuard guard,
+            IDeliveryHubRepository hubRepo,
             IGlobalSettingRepository settingRepo,
             IClock clock,
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Administer, ct);
             if (err is not null) return err;
 
             var tenantId = user!.TenantId ?? Guid.Empty;
-            var state = await DeliveryHubStore.LoadAsync(settingRepo, tenantId, ct);
-            state = state with
+            await DeliveryHubPersistenceHelper.LoadAsync(hubRepo, settingRepo, tenantId, clock.UtcNow, ct);
+            var settings = await hubRepo.FindSettingsAsync(ct);
+            if (settings is null)
             {
-                Settings = new DeliveryHubSettingsDto(
-                    req.AutoDispatchEnabled,
-                    Math.Clamp(req.SlaTargetMinutes, 10, 180),
-                    req.ExternalHubActive,
-                    string.IsNullOrWhiteSpace(req.ExternalHubPartner) ? "iFood Entrega Sob Demanda" : req.ExternalHubPartner.Trim(),
-                    req.AutoSyncMarketplaces)
-            };
-            await DeliveryHubStore.SaveAsync(settingRepo, tenantId, state, clock.UtcNow, ct);
-            return Results.Ok(state.Settings);
+                settings = DeliveryHubSettings.CreateDefault(tenantId);
+                await hubRepo.AddSettingsAsync(settings, ct);
+            }
+
+            settings.Update(
+                req.AutoDispatchEnabled,
+                req.SlaTargetMinutes,
+                req.AutoSyncMarketplaces,
+                req.RequireDeliveryPin ?? settings.RequireDeliveryPin,
+                req.RequireDeliveryPhoto ?? settings.RequireDeliveryPhoto,
+                req.WhatsappNotifyOnDispatch ?? settings.WhatsappNotifyOnDispatch);
+            await hubRepo.SaveChangesAsync(ct);
+            return Results.Ok(DeliveryHubPersistenceHelper.ToSettingsDto(settings));
         });
 
         delivery.MapPost("/hub-ops/auto-dispatch", async (
             ApiSecurityGuard guard,
             CourierDispatchAndGpsService dispatchSvc,
             IDeliveryCourierRepository courierRepo,
+            IDeliveryDispatchRunRepository runRepo,
             IDeliveryPolicyRepository policyRepo,
             IOrderRepository orderRepo,
             OrderManagementService orderSvc,
+            IDeliveryHubRepository hubRepo,
             ITenantRepository tenantRepo,
+            IWhatsAppChannelConfigRepository channelRepo,
+            IWhatsAppConversationRepository convRepo,
+            IGlobalSettingRepository settingRepo,
+            IWhatsAppSecretProtector protector,
+            IConfiguration configuration,
+            IInboxRealtimeNotifier inboxNotifier,
+            IClock clock,
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Create, ct);
             if (err is not null) return err;
 
             var couriers = (await courierRepo.ListAllAsync(ct))
-                .Where(c => c.Availability != CourierAvailabilityStatus.Suspended)
+                .Where(c => c.IsActive && c.CanAcceptDispatch())
                 .ToList();
             if (couriers.Count == 0)
-            {
-                var created = await dispatchSvc.RegisterCourierAsync(user!, "Motoboy Frota Própria", "16999990001", CourierVehicleType.Motorcycle, CourierCommissionMode.FixedPerDelivery, 6.50m, 0m, null, "PIT-0001", ct);
-                if (created.IsSuccess) couriers.Add(created.Value);
-            }
-            if (couriers.Count == 0)
-                return ApiSecurityGuard.ProblemFromError(Error.Validation("Dispatch.NoCourier", "Cadastre ou ative ao menos um entregador."));
+                return ApiSecurityGuard.ProblemFromError(Error.Validation("Dispatch.NoCourier", "Nenhum motoboy próprio ativo e disponível para despacho."));
 
-            var allOrders = await orderRepo.ListRecentAllAsync(80, ct);
+            var activeOrderIds = await runRepo.ListActiveOrderIdsAsync(ct);
+            var allOrders = await orderRepo.ListRecentAllAsync(100, ct);
             var pendingDelivery = allOrders
-                .Where(o => o.FulfillmentMode == FulfillmentMode.Delivery && o.Status >= OrderStatus.Received && o.Status <= OrderStatus.Ready)
+                .Where(o => o.FulfillmentMode == FulfillmentMode.Delivery &&
+                            !activeOrderIds.Contains(o.Id) &&
+                            o.Status >= OrderStatus.Received &&
+                            o.Status <= OrderStatus.Ready)
                 .OrderBy(o => o.PlacedAtUtc)
-                .Take(10)
+                .Take(20)
                 .ToList();
 
             if (pendingDelivery.Count == 0)
-                return ApiSecurityGuard.ProblemFromError(Error.Validation("Dispatch.NoOrders", "Nenhum pedido de entrega aguardando despacho."));
+                return ApiSecurityGuard.ProblemFromError(Error.Validation("Dispatch.NoOrders", "Nenhum pedido de entrega disponível aguardando despacho."));
 
             var policy = await policyRepo.FindEffectivePolicyAsync(null, ct);
-            var tenant = user!.TenantId.HasValue ? await tenantRepo.FindByIdAsync(user.TenantId.Value, ct) : null;
+            var tenantId = user!.TenantId ?? Guid.Empty;
+            var tenant = tenantId != Guid.Empty ? await tenantRepo.FindByIdAsync(tenantId, ct) : null;
             var originLat = policy?.OriginLatitude ?? -20.5386;
             var originLng = policy?.OriginLongitude ?? -47.4008;
+            var hubState = await DeliveryHubPersistenceHelper.LoadAsync(hubRepo, settingRepo, tenantId, clock.UtcNow, ct);
 
-            var courier = couriers[0];
-            var stops = pendingDelivery.Select((o, idx) =>
-            {
-                var angle = ((Math.Abs((o.DeliveryAddressSummary ?? o.OrderNumber).GetHashCode()) % 360) * Math.PI) / 180d;
-                var dLat = (1.2 + idx * 0.35) / 111d * Math.Sin(angle);
-                var dLng = (1.2 + idx * 0.35) / 111d * Math.Cos(angle);
-                return new DispatchStopInput(
-                    o.Id,
-                    o.OrderNumber,
-                    o.CustomerName,
-                    o.DeliveryAddressSummary ?? tenant?.Address ?? "Endereço de entrega",
-                    Math.Round(originLat + dLat, 6),
-                    Math.Round(originLng + dLng, 6),
-                    o.NetDeliveryFee);
-            }).ToList();
-
-            var runRes = await dispatchSvc.CreateAndOptimizeDispatchRunAsync(user!, courier.Id, originLat, originLng, stops, "Despacho Automático Food Delivery", ct);
-            if (runRes.IsFailure) return ApiSecurityGuard.ProblemFromError(runRes.Error);
-
-            await dispatchSvc.StartRunAsync(user!, runRes.Value.Id, ct);
+            // Geocodifica pedidos sem coordenada real persistida
+            var geoInputs = new List<(Order Order, double Lat, double Lng)>();
             foreach (var ord in pendingDelivery)
-                await AdvanceOrderUpToAsync(orderSvc, orderRepo, user!, ord.Id, OrderStatus.Dispatched, false, ct);
+            {
+                var lat = ord.DestinationLatitude;
+                var lng = ord.DestinationLongitude;
+                if (!lat.HasValue || !lng.HasValue)
+                {
+                    var geo = await DeliveryGeocodingHelper.TryGeocodeAddressAsync(
+                        ord.DeliveryAddressSummary ?? tenant?.Address,
+                        settingRepo,
+                        protector,
+                        configuration,
+                        ct);
+                    if (geo.HasValue)
+                    {
+                        lat = geo.Value.Latitude;
+                        lng = geo.Value.Longitude;
+                        ord.SetDestinationCoordinates(lat, lng);
+                        await orderRepo.SaveChangesAsync(ct);
+                    }
+                }
+                geoInputs.Add((ord, lat ?? originLat, lng ?? originLng));
+            }
+
+            // Distribui uniformemente entre motoboys disponíveis
+            var createdRuns = new List<DeliveryDispatchRun>();
+            for (int cIdx = 0; cIdx < couriers.Count; cIdx++)
+            {
+                var slice = geoInputs.Where((_, oIdx) => oIdx % couriers.Count == cIdx).ToList();
+                if (slice.Count == 0) continue;
+
+                var stops = slice.Select(item => new DispatchStopInput(
+                    item.Order.Id,
+                    item.Order.OrderNumber,
+                    item.Order.CustomerName,
+                    item.Order.DeliveryAddressSummary ?? tenant?.Address ?? "Endereço de entrega",
+                    item.Lat,
+                    item.Lng,
+                    item.Order.NetDeliveryFee)).ToList();
+
+                var runRes = await dispatchSvc.CreateAndOptimizeDispatchRunAsync(user!, couriers[cIdx].Id, originLat, originLng, stops, "Despacho Automático Frota Própria", ct);
+                if (runRes.IsFailure) continue;
+
+                await dispatchSvc.StartRunAsync(user!, runRes.Value.Id, ct);
+                foreach (var item in slice)
+                {
+                    await orderSvc.TransitionLogisticsOrderStatusAsync(user!, item.Order.Id, OrderStatus.Dispatched, "Saiu para entrega (Auto-despacho)", false, ct);
+                    if (hubState.Settings.WhatsappNotifyOnDispatch && tenantId != Guid.Empty)
+                    {
+                        var pinRes = await orderSvc.EnsureAndGetDeliveryPinAsync(item.Order.Id, ct);
+                        var pinCode = pinRes.IsSuccess ? pinRes.Value.DeliveryPinCode : item.Order.DeliveryPinCode;
+                        var pinPart = hubState.Settings.RequireDeliveryPin && !string.IsNullOrWhiteSpace(pinCode)
+                            ? $" Seu PIN de confirmação: {pinCode}."
+                            : string.Empty;
+                        try
+                        {
+                            await PitakoStoreSuiteEndpoints.TryNotifyCustomerOrderUpdateAsync(
+                                tenantId,
+                                item.Order,
+                                $"🛵 Seu pedido #{item.Order.OrderNumber.TrimStart('#')} saiu para entrega!{pinPart}",
+                                tenantRepo,
+                                channelRepo,
+                                convRepo,
+                                clock.UtcNow,
+                                ct,
+                                settingRepo,
+                                protector,
+                                configuration,
+                                inboxNotifier);
+                        }
+                        catch { }
+                    }
+                }
+                createdRuns.Add(runRes.Value);
+            }
+
+            if (createdRuns.Count == 0)
+                return ApiSecurityGuard.ProblemFromError(Error.Validation("Dispatch.Failed", "Não foi possível gerar rotas automáticas para os pedidos selecionados."));
 
             return Results.Ok(new
             {
-                runId = runRes.Value.Id,
-                runCode = runRes.Value.RunCode,
-                courierName = courier.FullName,
-                dispatchedOrders = pendingDelivery.Count,
-                totalEstimatedDistanceKm = runRes.Value.TotalEstimatedDistanceKm
+                runId = createdRuns[0].Id,
+                runCode = createdRuns[0].RunCode,
+                routesCreated = createdRuns.Count,
+                courierName = string.Join(", ", createdRuns.Select(r => couriers.First(c => c.Id == r.CourierId).FullName)),
+                dispatchedOrders = createdRuns.Sum(r => r.Stops.Count),
+                totalEstimatedDistanceKm = createdRuns.Sum(r => r.TotalEstimatedDistanceKm)
             });
         });
 
         delivery.MapPost("/hub-ops/shifts", async (
             DeliveryShiftReq req,
             ApiSecurityGuard guard,
+            IDeliveryHubRepository hubRepo,
             IGlobalSettingRepository settingRepo,
             IClock clock,
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Create, ct);
             if (err is not null) return err;
 
             var tenantId = user!.TenantId ?? Guid.Empty;
-            var state = await DeliveryHubStore.LoadAsync(settingRepo, tenantId, ct);
-            var list = state.Shifts.ToList();
+            await DeliveryHubPersistenceHelper.LoadAsync(hubRepo, settingRepo, tenantId, clock.UtcNow, ct);
 
             if (!string.IsNullOrWhiteSpace(req.DeleteId))
             {
-                list.RemoveAll(s => s.Id == req.DeleteId);
+                if (!Guid.TryParse(req.DeleteId, out var deleteGuid))
+                    return ApiSecurityGuard.ProblemFromError(Error.Validation("DeliveryShift.InvalidId", "Identificador de escala inválido."));
+                var existing = await hubRepo.FindShiftByIdAsync(deleteGuid, ct);
+                if (existing is not null)
+                {
+                    hubRepo.RemoveShift(existing);
+                    await hubRepo.SaveChangesAsync(ct);
+                }
             }
             else if (!string.IsNullOrWhiteSpace(req.ToggleId))
             {
-                var idx = list.FindIndex(s => s.Id == req.ToggleId);
-                if (idx >= 0) list[idx] = list[idx] with { Active = !list[idx].Active };
+                if (!Guid.TryParse(req.ToggleId, out var toggleGuid))
+                    return ApiSecurityGuard.ProblemFromError(Error.Validation("DeliveryShift.InvalidId", "Identificador de escala inválido."));
+                var existing = await hubRepo.FindShiftByIdAsync(toggleGuid, ct);
+                if (existing is not null)
+                {
+                    existing.ToggleActive();
+                    await hubRepo.SaveChangesAsync(ct);
+                }
             }
             else
             {
-                list.Add(new DeliveryShiftDto(
-                    Guid.NewGuid().ToString("N")[..10],
-                    req.CourierId,
-                    string.IsNullOrWhiteSpace(req.CourierName) ? "Motoboy Escala" : req.CourierName.Trim(),
-                    string.IsNullOrWhiteSpace(req.ShiftWindow) ? "18:00 - 23:30" : req.ShiftWindow.Trim(),
-                    Math.Max(0m, req.DailyRate),
-                    string.IsNullOrWhiteSpace(req.DaysCsv) ? "Sex, Sáb, Dom" : req.DaysCsv.Trim(),
-                    true));
+                var rateRes = Money.Create(Math.Max(0m, req.DailyRate));
+                if (rateRes.IsFailure) return ApiSecurityGuard.ProblemFromError(rateRes.Error);
+                var shiftRes = DeliveryShift.Create(tenantId, req.CourierId, req.CourierName, req.ShiftWindow, rateRes.Value, req.DaysCsv, true);
+                if (shiftRes.IsFailure) return ApiSecurityGuard.ProblemFromError(shiftRes.Error);
+                await hubRepo.AddShiftAsync(shiftRes.Value, ct);
+                await hubRepo.SaveChangesAsync(ct);
             }
 
-            state = state with { Shifts = list };
-            await DeliveryHubStore.SaveAsync(settingRepo, tenantId, state, clock.UtcNow, ct);
-            return Results.Ok(state.Shifts);
+            var updated = await hubRepo.ListShiftsAsync(ct);
+            return Results.Ok(updated.Select(DeliveryHubPersistenceHelper.ToShiftDto));
         });
 
         delivery.MapPost("/hub-ops/chat", async (
             DeliveryChatReq req,
             ApiSecurityGuard guard,
+            IDeliveryCourierRepository courierRepo,
+            IDeliveryHubRepository hubRepo,
             IGlobalSettingRepository settingRepo,
             IClock clock,
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Edit, ct);
             if (err is not null) return err;
             if (string.IsNullOrWhiteSpace(req.Message))
                 return ApiSecurityGuard.ProblemFromError(Error.Validation("Chat.Empty", "Mensagem é obrigatória."));
 
             var tenantId = user!.TenantId ?? Guid.Empty;
-            var state = await DeliveryHubStore.LoadAsync(settingRepo, tenantId, ct);
-            var msgs = state.ChatMessages.ToList();
-            var entry = new DeliveryChatMessageDto(
-                Guid.NewGuid().ToString("N")[..10],
-                req.CourierId,
-                string.IsNullOrWhiteSpace(req.CourierName) ? "Motoboy" : req.CourierName.Trim(),
-                string.IsNullOrWhiteSpace(req.SenderRole) ? "Loja" : req.SenderRole.Trim(),
-                req.OrderNumber,
-                req.Message.Trim(),
-                clock.UtcNow);
-            msgs.Add(entry);
-            state = state with { ChatMessages = msgs.TakeLast(60).ToList() };
-            await DeliveryHubStore.SaveAsync(settingRepo, tenantId, state, clock.UtcNow, ct);
-            return Results.Ok(entry);
+            await DeliveryHubPersistenceHelper.LoadAsync(hubRepo, settingRepo, tenantId, clock.UtcNow, ct);
+
+            var senderRole = string.IsNullOrWhiteSpace(req.SenderRole) ? "Loja / Despacho" : req.SenderRole.Trim();
+            var courierName = req.CourierName;
+            var courierId = req.CourierId;
+
+            if (user.EstablishmentRole == EstablishmentRole.Courier)
+            {
+                var allCouriers = await courierRepo.ListAllAsync(ct);
+                var selfCourier = allCouriers.FirstOrDefault(c => c.LinkedUserId == user.Id);
+                if (selfCourier is null)
+                    return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Courier.ProfileNotLinked", "Sua conta não está vinculada a um motoboy cadastrado."));
+                courierId = selfCourier.Id;
+                courierName = selfCourier.FullName;
+                senderRole = "Motoboy";
+            }
+
+            var msgRes = DeliveryChatMessage.Create(tenantId, courierId, user.Id, courierName, senderRole, req.OrderNumber, req.Message, clock.UtcNow);
+            if (msgRes.IsFailure) return ApiSecurityGuard.ProblemFromError(msgRes.Error);
+
+            await hubRepo.AddChatMessageAsync(msgRes.Value, ct);
+            await hubRepo.SaveChangesAsync(ct);
+            return Results.Ok(DeliveryHubPersistenceHelper.ToChatDto(msgRes.Value));
         });
 
         delivery.MapPost("/hub-ops/request-external-fleet", async (
-            ExternalFleetReq req,
+            ExternalFleetReq _,
             ApiSecurityGuard guard,
-            IGlobalSettingRepository settingRepo,
-            IClock clock,
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, ct);
+            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Administer, ct);
             if (err is not null) return err;
-
-            var tenantId = user!.TenantId ?? Guid.Empty;
-            var state = await DeliveryHubStore.LoadAsync(settingRepo, tenantId, ct);
-            var list = state.ExternalRequests.ToList();
-            var item = new ExternalFleetDispatchDto(
-                $"HUB-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}",
-                string.IsNullOrWhiteSpace(req.Provider) ? "iFood Entrega Sob Demanda" : req.Provider.Trim(),
-                string.IsNullOrWhiteSpace(req.OrderNumber) ? "PEDIDO-FILA" : req.OrderNumber.Trim(),
-                Math.Max(0m, req.EstimatedFee),
-                "Entregador parceiro acionado",
-                clock.UtcNow);
-            list.Add(item);
-            state = state with { ExternalRequests = list.TakeLast(30).ToList() };
-            await DeliveryHubStore.SaveAsync(settingRepo, tenantId, state, clock.UtcNow, ct);
-            return Results.Ok(item);
+            return ApiSecurityGuard.ProblemFromError(Error.Validation(
+                "Delivery.OwnFleetOnly",
+                "Operação logística configurada exclusivamente para motoboys próprios."));
         });
 
         delivery.MapPost("/hub-ops/confirm-delivery", async (
@@ -1242,34 +1642,73 @@ public static class PitakoOperationsEndpoints
             ApiSecurityGuard guard,
             IOrderRepository orderRepo,
             OrderManagementService orderSvc,
+            IDeliveryDispatchRunRepository runRepo,
+            CourierDispatchAndGpsService dispatchSvc,
+            IDeliveryHubRepository hubRepo,
             IGlobalSettingRepository settingRepo,
             IClock clock,
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Create, ct);
             if (err is not null) return err;
 
             var order = await orderRepo.FindByIdAsync(req.OrderId, ct);
             if (order is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Order.NotFound", "Pedido não encontrado."));
 
-            await AdvanceOrderUpToAsync(orderSvc, orderRepo, user!, order.Id, OrderStatus.Completed, true, ct);
-
             var tenantId = user!.TenantId ?? Guid.Empty;
-            var state = await DeliveryHubStore.LoadAsync(settingRepo, tenantId, ct);
-            var confs = state.Confirmations.ToList();
-            var conf = new DeliveryConfirmationDto(
+            var state = await DeliveryHubPersistenceHelper.LoadAsync(hubRepo, settingRepo, tenantId, clock.UtcNow, ct);
+            var adminOverride = req.AdminOverride && user.EstablishmentRole != EstablishmentRole.Courier;
+            var pinVerified = false;
+            if (state.Settings.RequireDeliveryPin && !adminOverride)
+            {
+                var pinRes = await orderSvc.VerifyDeliveryPinForOrderAsync(order.Id, req.ConfirmationCode, ct);
+                if (pinRes.IsFailure)
+                    return ApiSecurityGuard.ProblemFromError(pinRes.Error);
+                pinVerified = true;
+            }
+
+            // Unifica baixa direta com o romaneio ativo caso o pedido pertença a uma rota aberta
+            var activeRun = await runRepo.FindActiveRunByOrderIdAsync(order.Id, ct);
+            Guid? runId = activeRun?.Id;
+            Guid? courierId = activeRun?.CourierId;
+            if (activeRun is not null)
+            {
+                var pendingStop = activeRun.Stops.FirstOrDefault(s => s.OrderId == order.Id && s.Status == DeliveryStopStatus.Pending);
+                if (pendingStop is not null)
+                {
+                    var resStop = await dispatchSvc.ResolveStopAsync(user, activeRun.Id, pendingStop.Id, true, req.Notes ?? "Baixa confirmada no hub", ct);
+                    if (resStop.IsFailure)
+                        return ApiSecurityGuard.ProblemFromError(resStop.Error);
+                }
+            }
+
+            var trRes = await orderSvc.TransitionLogisticsOrderStatusAsync(user, order.Id, OrderStatus.Completed, req.Notes ?? "Entrega confirmada no hub", true, ct);
+            if (trRes.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(trRes.Error);
+
+            var confRes = DeliveryConfirmation.Create(
+                tenantId,
                 order.Id,
+                runId,
+                courierId,
                 order.OrderNumber,
-                string.IsNullOrWhiteSpace(req.ConfirmationCode) ? "BAIXA-DIRETA" : req.ConfirmationCode.Trim(),
-                string.IsNullOrWhiteSpace(req.Notes) ? "Entrega confirmada no Hub Logístico" : req.Notes.Trim(),
+                req.ConfirmationCode,
+                pinVerified,
+                req.PhotoUrl,
+                req.Latitude,
+                req.Longitude,
+                req.Notes,
                 clock.UtcNow);
-            confs.Add(conf);
-            state = state with { Confirmations = confs.TakeLast(50).ToList() };
-            await DeliveryHubStore.SaveAsync(settingRepo, tenantId, state, clock.UtcNow, ct);
-            return Results.Ok(conf);
+            if (confRes.IsFailure) return ApiSecurityGuard.ProblemFromError(confRes.Error);
+
+            await hubRepo.AddConfirmationAsync(confRes.Value, ct);
+            await hubRepo.SaveChangesAsync(ct);
+            return Results.Ok(DeliveryHubPersistenceHelper.ToConfirmationDto(confRes.Value));
         });
+
+        PitakoDeliveryFleetEndpoints.MapDeliveryFleetAndCourierEndpoints(delivery, v1, v1.MapGroup("/master"));
     }
 
     private static async Task AdvanceOrderUpToAsync(
@@ -2103,17 +2542,18 @@ public sealed record TransferTabReq(Guid TargetTableId);
 public sealed record PayTabReq(decimal Amount);
 public sealed record CashMovementReq(decimal Amount, string Reason);
 public sealed record ConfirmOrderPaymentReq(string? Notes = null);
-public sealed record RegisterCourierReq(string FullName, string Phone, CourierVehicleType VehicleType = CourierVehicleType.Motorcycle, CourierCommissionMode CommissionMode = CourierCommissionMode.FixedPerDelivery, decimal FixedCommissionAmount = 6m, decimal FreightCommissionPercentage = 0m, string? LicensePlate = null);
+public sealed record RegisterCourierReq(string FullName, string Phone, CourierVehicleType VehicleType = CourierVehicleType.Motorcycle, CourierCommissionMode CommissionMode = CourierCommissionMode.FixedPerDelivery, decimal FixedCommissionAmount = 6m, decimal FreightCommissionPercentage = 0m, string? LicensePlate = null, Guid? LinkedUserId = null, string? DocumentNumber = null, string? PhotoUrl = null, decimal DailyRateAmount = 0m, decimal PerKmRateAmount = 0m);
 public sealed record OptimizeStopDto(Guid? OrderId, string OrderNumber, string CustomerName, string DestinationAddress, double DestinationLatitude, double DestinationLongitude, decimal DeliveryFee);
 public sealed record OptimizeDispatchRunReq(Guid CourierId, double OriginLatitude, double OriginLongitude, IReadOnlyList<OptimizeStopDto> Stops, string? Notes = null);
-public sealed record ResolveDispatchStopReq(bool Delivered = true, string? Notes = null);
+public sealed record ResolveDispatchStopReq(bool Delivered = true, string? Notes = null, string? PinCode = null, bool AdminOverride = false, string? PhotoUrl = null, double? Latitude = null, double? Longitude = null);
+public sealed record CompleteAllDispatchReq(string? PinCode = null, bool AdminOverride = false, string? Notes = null);
 public sealed record ConnectMarketplaceAccountReq(MarketplaceProvider Provider, string AccountLabel, string ClientOrMerchantIdentifier, string RawSecretPayload);
 public sealed record BindMarketplaceStoreReq(Guid PartnerAccountId, string ExternalMerchantId, string ExternalStoreName, bool AutoAcceptOrders = false);
 public sealed record MapMarketplaceCatalogReq(Guid StoreBindingId, Guid InternalProductId, string InternalItemTitle, string ExternalSkuCode, decimal CurrentPrice);
 public sealed record ToggleMarketplaceStoreReq(bool PauseStore, string? Reason = null);
 public sealed record SimulateMarketplaceOrderReq(string? ExternalOrderCode = null, string? CustomerName = null, string? ItemTitle = null, decimal UnitPrice = 26.90m, decimal DeliveryFee = 5.00m);
 
-public sealed record DeliveryHubSettingsDto(bool AutoDispatchEnabled, int SlaTargetMinutes, bool ExternalHubActive, string ExternalHubPartner, bool AutoSyncMarketplaces);
+public sealed record DeliveryHubSettingsDto(bool AutoDispatchEnabled, int SlaTargetMinutes, bool ExternalHubActive, string ExternalHubPartner, bool AutoSyncMarketplaces, bool RequireDeliveryPin = true, bool RequireDeliveryPhoto = false, bool WhatsappNotifyOnDispatch = true);
 public sealed record DeliveryShiftDto(string Id, Guid? CourierId, string CourierName, string ShiftWindow, decimal DailyRate, string DaysCsv, bool Active);
 public sealed record DeliveryChatMessageDto(string Id, Guid? CourierId, string CourierName, string SenderRole, string? OrderNumber, string Message, DateTimeOffset SentAtUtc);
 public sealed record ExternalFleetDispatchDto(string ProtocolCode, string Provider, string OrderNumber, decimal EstimatedFee, string Status, DateTimeOffset RequestedAtUtc);
@@ -2125,55 +2565,113 @@ public sealed record DeliveryHubStateDto(
     List<ExternalFleetDispatchDto> ExternalRequests,
     List<DeliveryConfirmationDto> Confirmations);
 
-public sealed record DeliveryHubSettingsReq(bool AutoDispatchEnabled, int SlaTargetMinutes = 35, bool ExternalHubActive = false, string? ExternalHubPartner = null, bool AutoSyncMarketplaces = true);
+public sealed record DeliveryHubSettingsReq(bool AutoDispatchEnabled, int SlaTargetMinutes = 35, bool ExternalHubActive = false, string? ExternalHubPartner = null, bool AutoSyncMarketplaces = true, bool? RequireDeliveryPin = null, bool? RequireDeliveryPhoto = null, bool? WhatsappNotifyOnDispatch = null);
 public sealed record DeliveryShiftReq(Guid? CourierId, string? CourierName, string? ShiftWindow, decimal DailyRate = 85m, string? DaysCsv = null, string? ToggleId = null, string? DeleteId = null);
 public sealed record DeliveryChatReq(Guid? CourierId, string? CourierName, string? SenderRole, string? OrderNumber, string Message);
 public sealed record ExternalFleetReq(string? Provider, string? OrderNumber, decimal EstimatedFee = 9.90m);
-public sealed record ConfirmDeliveryReq(Guid OrderId, string? ConfirmationCode = null, string? Notes = null);
+public sealed record ConfirmDeliveryReq(Guid OrderId, string? ConfirmationCode = null, string? Notes = null, bool AdminOverride = false, string? PhotoUrl = null, double? Latitude = null, double? Longitude = null);
 
-internal static class DeliveryHubStore
+internal static class DeliveryHubPersistenceHelper
 {
-    private static string KeyFor(Guid tenantId) => $"delivery:hub:{tenantId:N}";
+    private static string LegacyKeyFor(Guid tenantId) => $"delivery:hub:{tenantId:N}";
 
-    public static async Task<DeliveryHubStateDto> LoadAsync(IGlobalSettingRepository repo, Guid tenantId, CancellationToken ct)
+    public static DeliveryHubSettingsDto ToSettingsDto(DeliveryHubSettings s) =>
+        new(s.AutoDispatchEnabled, s.SlaTargetMinutes, false, "Motoboys Próprios", s.AutoSyncMarketplaces, s.RequireDeliveryPin, s.RequireDeliveryPhoto, s.WhatsappNotifyOnDispatch);
+
+    public static DeliveryShiftDto ToShiftDto(DeliveryShift s) =>
+        new(s.Id.ToString("D"), s.CourierId, s.CourierName, s.ShiftWindow, s.DailyRate.Amount, s.DaysCsv, s.Active);
+
+    public static DeliveryChatMessageDto ToChatDto(DeliveryChatMessage m) =>
+        new(m.Id.ToString("D"), m.CourierId, m.CourierName, m.SenderRole, m.OrderNumber, m.Message, m.SentAtUtc);
+
+    public static DeliveryConfirmationDto ToConfirmationDto(DeliveryConfirmation c) =>
+        new(c.OrderId, c.OrderNumber, c.ConfirmationCode, c.Notes, c.ConfirmedAtUtc);
+
+    public static async Task<DeliveryHubStateDto> LoadAsync(
+        IDeliveryHubRepository hubRepo,
+        IGlobalSettingRepository legacyRepo,
+        Guid tenantId,
+        DateTimeOffset utcNow,
+        CancellationToken ct)
     {
-        var rec = await repo.FindByKeyAsync(KeyFor(tenantId), ct);
-        if (!string.IsNullOrWhiteSpace(rec?.Value))
+        var settings = await hubRepo.FindSettingsAsync(ct);
+        if (settings is null && tenantId != Guid.Empty)
         {
-            try
+            settings = DeliveryHubSettings.CreateDefault(tenantId);
+
+            // Migração única e segura de dados legados armazenados em master.global_settings
+            var legacyRec = await legacyRepo.FindByKeyAsync(LegacyKeyFor(tenantId), ct);
+            DeliveryHubStateDto? legacy = null;
+            if (!string.IsNullOrWhiteSpace(legacyRec?.Value))
             {
-                var parsed = JsonSerializer.Deserialize<DeliveryHubStateDto>(rec.Value);
-                if (parsed is not null) return parsed;
+                try { legacy = JsonSerializer.Deserialize<DeliveryHubStateDto>(legacyRec.Value); }
+                catch { /* ignora JSON legado corrompido */ }
             }
-            catch
+
+            if (legacy?.Settings is not null)
             {
-                // Fallback padrão abaixo
+                settings.Update(
+                    legacy.Settings.AutoDispatchEnabled,
+                    legacy.Settings.SlaTargetMinutes,
+                    legacy.Settings.AutoSyncMarketplaces,
+                    true,
+                    false,
+                    true);
             }
+            await hubRepo.AddSettingsAsync(settings, ct);
+
+            if (legacy?.Shifts is { Count: > 0 })
+            {
+                foreach (var sh in legacy.Shifts)
+                {
+                    var money = Money.Create(Math.Max(0m, sh.DailyRate));
+                    if (money.IsSuccess)
+                    {
+                        var shRes = DeliveryShift.Create(tenantId, sh.CourierId, sh.CourierName, sh.ShiftWindow, money.Value, sh.DaysCsv, sh.Active);
+                        if (shRes.IsSuccess)
+                            await hubRepo.AddShiftAsync(shRes.Value, ct);
+                    }
+                }
+            }
+            else
+            {
+                var defaultShift = DeliveryShift.Create(tenantId, null, "Escala Noite Padrão", "18:00 - 23:30", Money.Create(90m).Value, "Sex, Sáb, Dom", true);
+                if (defaultShift.IsSuccess)
+                    await hubRepo.AddShiftAsync(defaultShift.Value, ct);
+            }
+
+            if (legacy?.ChatMessages is { Count: > 0 })
+            {
+                foreach (var msg in legacy.ChatMessages)
+                {
+                    var mRes = DeliveryChatMessage.Create(tenantId, msg.CourierId, null, msg.CourierName, msg.SenderRole, msg.OrderNumber, msg.Message, msg.SentAtUtc);
+                    if (mRes.IsSuccess)
+                        await hubRepo.AddChatMessageAsync(mRes.Value, ct);
+                }
+            }
+
+            if (legacy?.Confirmations is { Count: > 0 })
+            {
+                foreach (var conf in legacy.Confirmations)
+                {
+                    var cRes = DeliveryConfirmation.Create(tenantId, conf.OrderId, null, null, conf.OrderNumber, conf.ConfirmationCode, false, null, null, null, conf.Notes, conf.ConfirmedAtUtc);
+                    if (cRes.IsSuccess)
+                        await hubRepo.AddConfirmationAsync(cRes.Value, ct);
+                }
+            }
+
+            await hubRepo.SaveChangesAsync(ct);
         }
+
+        var shifts = await hubRepo.ListShiftsAsync(ct);
+        var chats = await hubRepo.ListRecentChatMessagesAsync(60, ct);
+        var confs = await hubRepo.ListRecentConfirmationsAsync(50, ct);
+
         return new DeliveryHubStateDto(
-            new DeliveryHubSettingsDto(false, 35, false, "iFood Entrega Sob Demanda", true),
-            [new DeliveryShiftDto("turno-noite-01", null, "Escala Noite Padrão", "18:00 - 23:30", 90m, "Sex, Sáb, Dom", true)],
+            settings is not null ? ToSettingsDto(settings) : ToSettingsDto(DeliveryHubSettings.CreateDefault(tenantId)),
+            shifts.Select(ToShiftDto).ToList(),
+            chats.Select(ToChatDto).ToList(),
             [],
-            [],
-            []);
-    }
-
-    public static async Task SaveAsync(IGlobalSettingRepository repo, Guid tenantId, DeliveryHubStateDto state, DateTimeOffset utcNow, CancellationToken ct)
-    {
-        var key = KeyFor(tenantId);
-        var json = JsonSerializer.Serialize(state);
-        var existing = await repo.FindByKeyAsync(key, ct);
-        if (existing is null)
-        {
-            var created = new GlobalPlatformSetting(Guid.NewGuid(), key, json, "Central Logistica Delivery", false);
-            created.SetCreatedAudit(utcNow);
-            await repo.AddAsync(created, ct);
-        }
-        else
-        {
-            existing.UpdateValue(json);
-            existing.SetUpdatedAudit(utcNow);
-        }
-        await repo.SaveChangesAsync(ct);
+            confs.Select(ToConfirmationDto).ToList());
     }
 }

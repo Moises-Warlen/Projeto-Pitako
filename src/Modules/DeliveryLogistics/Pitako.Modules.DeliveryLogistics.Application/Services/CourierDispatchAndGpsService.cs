@@ -30,6 +30,7 @@ public sealed class CourierDispatchAndGpsService
     private readonly ICourierGpsRealtimeNotifier _gpsNotifier;
     private readonly ITenantContext _tenantContext;
     private readonly IClock _clock;
+    private readonly IDeliveryHubRepository? _hubRepo;
 
     public CourierDispatchAndGpsService(
         IDeliveryCourierRepository courierRepo,
@@ -37,7 +38,8 @@ public sealed class CourierDispatchAndGpsService
         ICourierGpsPingRepository gpsRepo,
         ICourierGpsRealtimeNotifier gpsNotifier,
         ITenantContext tenantContext,
-        IClock clock)
+        IClock clock,
+        IDeliveryHubRepository? hubRepo = null)
     {
         _courierRepo = courierRepo;
         _runRepo = runRepo;
@@ -45,6 +47,7 @@ public sealed class CourierDispatchAndGpsService
         _gpsNotifier = gpsNotifier;
         _tenantContext = tenantContext;
         _clock = clock;
+        _hubRepo = hubRepo;
     }
 
     public async Task<Result<DeliveryCourier>> RegisterCourierAsync(
@@ -57,7 +60,11 @@ public sealed class CourierDispatchAndGpsService
         decimal freightCommissionPercentage = 0m,
         Guid? linkedUserId = null,
         string? licensePlate = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? documentNumber = null,
+        string? photoUrl = null,
+        decimal dailyRateAmount = 0m,
+        decimal perKmRateAmount = 0m)
     {
         var guard = ValidateTenantActor(actor, PermissionAction.Create);
         if (guard.IsFailure)
@@ -66,6 +73,14 @@ public sealed class CourierDispatchAndGpsService
         var fixedRes = Money.Create(fixedCommissionAmount);
         if (fixedRes.IsFailure)
             return Result.Failure<DeliveryCourier>(fixedRes.Error);
+
+        var dailyRes = Money.Create(Math.Max(0m, dailyRateAmount));
+        if (dailyRes.IsFailure)
+            return Result.Failure<DeliveryCourier>(dailyRes.Error);
+
+        var perKmRes = Money.Create(Math.Max(0m, perKmRateAmount));
+        if (perKmRes.IsFailure)
+            return Result.Failure<DeliveryCourier>(perKmRes.Error);
 
         var courierRes = DeliveryCourier.Create(
             guard.Value,
@@ -76,7 +91,11 @@ public sealed class CourierDispatchAndGpsService
             fixedRes.Value,
             freightCommissionPercentage,
             linkedUserId,
-            licensePlate);
+            licensePlate,
+            documentNumber,
+            photoUrl,
+            dailyRes.Value,
+            perKmRes.Value);
 
         if (courierRes.IsFailure)
             return courierRes;
@@ -84,6 +103,122 @@ public sealed class CourierDispatchAndGpsService
         await _courierRepo.AddAsync(courierRes.Value, cancellationToken);
         await _courierRepo.SaveChangesAsync(cancellationToken);
         return courierRes;
+    }
+
+    public async Task<Result<DeliveryCourier>> UpdateCourierAsync(
+        User actor,
+        Guid courierId,
+        string fullName,
+        string phone,
+        CourierVehicleType vehicleType,
+        CourierCommissionMode commissionMode,
+        decimal fixedCommissionAmount,
+        decimal freightCommissionPercentage,
+        Guid? linkedUserId,
+        string? licensePlate,
+        string? documentNumber,
+        string? photoUrl,
+        decimal dailyRateAmount,
+        decimal perKmRateAmount,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = ValidateTenantActor(actor, PermissionAction.Edit);
+        if (guard.IsFailure)
+            return Result.Failure<DeliveryCourier>(guard.Error);
+
+        if (actor.EstablishmentRole == EstablishmentRole.Courier)
+            return Result.Failure<DeliveryCourier>(Error.Forbidden("Delivery.Forbidden", "Entregador não pode editar cadastro de frota."));
+
+        var courier = await _courierRepo.FindByIdAsync(courierId, cancellationToken);
+        if (courier is null)
+            return Result.Failure<DeliveryCourier>(Error.NotFound("Courier.NotFound", "Entregador não encontrado."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, courier);
+
+        var fixedRes = Money.Create(fixedCommissionAmount);
+        if (fixedRes.IsFailure) return Result.Failure<DeliveryCourier>(fixedRes.Error);
+        var dailyRes = Money.Create(Math.Max(0m, dailyRateAmount));
+        if (dailyRes.IsFailure) return Result.Failure<DeliveryCourier>(dailyRes.Error);
+        var perKmRes = Money.Create(Math.Max(0m, perKmRateAmount));
+        if (perKmRes.IsFailure) return Result.Failure<DeliveryCourier>(perKmRes.Error);
+
+        var res = courier.UpdateProfile(
+            fullName,
+            phone,
+            vehicleType,
+            licensePlate,
+            commissionMode,
+            fixedRes.Value,
+            freightCommissionPercentage,
+            linkedUserId,
+            documentNumber,
+            photoUrl,
+            dailyRes.Value,
+            perKmRes.Value);
+
+        if (res.IsFailure)
+            return Result.Failure<DeliveryCourier>(res.Error);
+
+        await _courierRepo.SaveChangesAsync(cancellationToken);
+        return Result.Success(courier);
+    }
+
+    public async Task<Result<DeliveryCourier>> SetCourierOperationalStateAsync(
+        User actor,
+        Guid courierId,
+        string action,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = ValidateTenantActor(actor, PermissionAction.Edit);
+        if (guard.IsFailure)
+            return Result.Failure<DeliveryCourier>(guard.Error);
+
+        var courier = await _courierRepo.FindByIdAsync(courierId, cancellationToken);
+        if (courier is null)
+            return Result.Failure<DeliveryCourier>(Error.NotFound("Courier.NotFound", "Entregador não encontrado."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, courier);
+
+        var normalized = (action ?? string.Empty).Trim().ToLowerInvariant();
+        if (actor.EstablishmentRole == EstablishmentRole.Courier)
+        {
+            var ownershipErr = EnsureCourierSelfAccessIfCourierRole(actor, courier);
+            if (ownershipErr is not null)
+                return Result.Failure<DeliveryCourier>(ownershipErr);
+            if (normalized is not ("available" or "offline"))
+                return Result.Failure<DeliveryCourier>(Error.Forbidden("Delivery.Forbidden", "Entregador só pode alternar disponibilidade própria."));
+        }
+
+        if (normalized is "suspend" or "deactivate")
+        {
+            var activeRun = await _runRepo.FindActiveRunByCourierIdAsync(courier.Id, cancellationToken);
+            if (activeRun is not null)
+                return Result.Failure<DeliveryCourier>(Error.Conflict("Courier.HasActiveRun", "Não é possível suspender ou inativar motoboy com corrida ativa. Baixe ou transfira as paradas antes."));
+        }
+
+        switch (normalized)
+        {
+            case "available":
+                courier.MarkAvailable();
+                break;
+            case "offline":
+                courier.MarkOffline();
+                break;
+            case "suspend":
+                courier.Suspend();
+                break;
+            case "deactivate":
+                courier.Deactivate();
+                break;
+            case "reactivate":
+                courier.Reactivate();
+                break;
+            default:
+                return Result.Failure<DeliveryCourier>(Error.Validation("Courier.InvalidStateAction", "Ação de status inválida."));
+        }
+
+        await _courierRepo.SaveChangesAsync(cancellationToken);
+        return Result.Success(courier);
     }
 
     public async Task<Result<DeliveryDispatchRun>> CreateAndOptimizeDispatchRunAsync(
@@ -109,15 +244,31 @@ public sealed class CourierDispatchAndGpsService
 
         TenantGuard.EnsureOwnership(_tenantContext, courier);
 
-        var seq = await _runRepo.CountAllAsync(cancellationToken) + 1;
-        var runCode = $"ROTA-{seq:D4}";
+        var stopList = stops.ToList();
+        var activeOrderIds = await _runRepo.ListActiveOrderIdsAsync(cancellationToken);
+        var dup = stopList.FirstOrDefault(s => activeOrderIds.Contains(s.OrderId));
+        if (dup is not null)
+        {
+            return Result.Failure<DeliveryDispatchRun>(Error.Conflict(
+                "Dispatch.OrderAlreadyAssigned",
+                $"O pedido {dup.OrderNumber} já está em outra rota ativa."));
+        }
+
+        if (stopList.Select(s => s.OrderId).Distinct().Count() != stopList.Count)
+        {
+            return Result.Failure<DeliveryDispatchRun>(Error.Validation(
+                "Dispatch.DuplicateOrderInPayload",
+                "Um pedido não pode aparecer duplicado no mesmo romaneio."));
+        }
+
+        var runCode = await GenerateNextRunCodeAsync(cancellationToken);
 
         var runRes = DeliveryDispatchRun.CreateOptimized(
             guard.Value,
             courier,
             runCode,
             originRes.Value,
-            stops,
+            stopList,
             _clock.UtcNow,
             notes);
 
@@ -127,6 +278,20 @@ public sealed class CourierDispatchAndGpsService
         await _runRepo.AddAsync(runRes.Value, cancellationToken);
         await _runRepo.SaveChangesAsync(cancellationToken);
         return runRes;
+    }
+
+    private async Task<string> GenerateNextRunCodeAsync(CancellationToken cancellationToken)
+    {
+        var seq = await _runRepo.CountAllAsync(cancellationToken) + 1;
+        var runCode = $"ROTA-{seq:D4}";
+        for (var i = 0; i < 30; i++)
+        {
+            if (!await _runRepo.ExistsRunCodeAsync(runCode, cancellationToken))
+                return runCode;
+            seq++;
+            runCode = $"ROTA-{seq:D4}";
+        }
+        return $"ROTA-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}";
     }
 
     public async Task<Result> StartRunAsync(User actor, Guid dispatchRunId, CancellationToken cancellationToken = default)
@@ -273,12 +438,186 @@ public sealed class CourierDispatchAndGpsService
         return Result.Success(new CourierRunsReport(
             courier.Id,
             courier.FullName,
-            runs.Count,
+            runs.Count(r => r.Status != DispatchRunStatus.Cancelled),
             deliveredCount,
             failedCount,
-            totalKm,
+            runs.Where(r => r.Status != DispatchRunStatus.Cancelled).Sum(r => r.TotalEstimatedDistanceKm),
             totalFreights,
             totalCommission));
+    }
+
+    public async Task<Result<DeliveryDispatchRun>> CancelRunAsync(
+        User actor,
+        Guid dispatchRunId,
+        string reason,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = ValidateTenantActor(actor, PermissionAction.Cancel);
+        if (guard.IsFailure)
+            return Result.Failure<DeliveryDispatchRun>(guard.Error);
+
+        var run = await _runRepo.FindByIdAsync(dispatchRunId, cancellationToken);
+        if (run is null)
+            return Result.Failure<DeliveryDispatchRun>(Error.NotFound("Dispatch.NotFound", "Corrida não encontrada."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, run);
+
+        var courier = await _courierRepo.FindByIdAsync(run.CourierId, cancellationToken);
+        if (courier is null)
+            return Result.Failure<DeliveryDispatchRun>(Error.NotFound("Courier.NotFound", "Entregador vinculado não encontrado."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, courier);
+
+        var res = run.CancelRoute(courier, actor.Id, reason, _clock.UtcNow);
+        if (res.IsFailure)
+            return Result.Failure<DeliveryDispatchRun>(res.Error);
+
+        await _runRepo.SaveChangesAsync(cancellationToken);
+        return Result.Success(run);
+    }
+
+    public async Task<Result<(DeliveryDispatchRun OriginRun, DeliveryDispatchRun TargetRun, DeliveryRunStop MovedStop)>> TransferStopAsync(
+        User actor,
+        Guid sourceRunId,
+        Guid stopId,
+        Guid targetCourierId,
+        double storeOriginLatitude,
+        double storeOriginLongitude,
+        string? reason,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = ValidateTenantActor(actor, PermissionAction.Edit);
+        if (guard.IsFailure)
+            return Result.Failure<(DeliveryDispatchRun, DeliveryDispatchRun, DeliveryRunStop)>(guard.Error);
+
+        if (actor.EstablishmentRole == EstablishmentRole.Courier)
+            return Result.Failure<(DeliveryDispatchRun, DeliveryDispatchRun, DeliveryRunStop)>(Error.Forbidden("Delivery.Forbidden", "Entregador não pode transferir pedidos entre motoboys."));
+
+        var originRes = GeoCoordinate.Create(storeOriginLatitude, storeOriginLongitude);
+        if (originRes.IsFailure)
+            return Result.Failure<(DeliveryDispatchRun, DeliveryDispatchRun, DeliveryRunStop)>(originRes.Error);
+
+        var sourceRun = await _runRepo.FindByIdAsync(sourceRunId, cancellationToken);
+        if (sourceRun is null)
+            return Result.Failure<(DeliveryDispatchRun, DeliveryDispatchRun, DeliveryRunStop)>(Error.NotFound("Dispatch.NotFound", "Corrida de origem não encontrada."));
+        TenantGuard.EnsureOwnership(_tenantContext, sourceRun);
+
+        if (sourceRun.CourierId == targetCourierId)
+            return Result.Failure<(DeliveryDispatchRun, DeliveryDispatchRun, DeliveryRunStop)>(Error.Validation("Dispatch.SameCourierTransfer", "Selecione um motoboy diferente do atual."));
+
+        var sourceCourier = await _courierRepo.FindByIdAsync(sourceRun.CourierId, cancellationToken);
+        var targetCourier = await _courierRepo.FindByIdAsync(targetCourierId, cancellationToken);
+        if (sourceCourier is null || targetCourier is null)
+            return Result.Failure<(DeliveryDispatchRun, DeliveryDispatchRun, DeliveryRunStop)>(Error.NotFound("Courier.NotFound", "Entregador de origem ou destino não encontrado."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, sourceCourier);
+        TenantGuard.EnsureOwnership(_tenantContext, targetCourier);
+
+        if (!targetCourier.IsActive || targetCourier.Availability is CourierAvailabilityStatus.Offline or CourierAvailabilityStatus.Suspended)
+            return Result.Failure<(DeliveryDispatchRun, DeliveryDispatchRun, DeliveryRunStop)>(Error.Conflict("Courier.Unavailable", $"Motoboy de destino '{targetCourier.FullName}' não está ativo/disponível."));
+
+        var utcNow = _clock.UtcNow;
+        var removeRes = sourceRun.RemovePendingStopForTransfer(stopId, originRes.Value, sourceCourier, utcNow, reason);
+        if (removeRes.IsFailure)
+            return Result.Failure<(DeliveryDispatchRun, DeliveryDispatchRun, DeliveryRunStop)>(removeRes.Error);
+
+        var removedStop = removeRes.Value;
+        var input = new DispatchStopInput(
+            removedStop.OrderId,
+            removedStop.OrderNumberSnapshot,
+            removedStop.CustomerNameSnapshot,
+            removedStop.DestinationAddress,
+            removedStop.DestinationLatitude,
+            removedStop.DestinationLongitude,
+            removedStop.DeliveryFeeSnapshot);
+
+        var existingTargetRun = await _runRepo.FindActiveRunByCourierIdAsync(targetCourier.Id, cancellationToken);
+        DeliveryDispatchRun targetRun;
+        DeliveryRunStop addedStop;
+
+        if (existingTargetRun is not null)
+        {
+            var addRes = existingTargetRun.AddStopAndReoptimize(input, targetCourier, originRes.Value);
+            if (addRes.IsFailure)
+                return Result.Failure<(DeliveryDispatchRun, DeliveryDispatchRun, DeliveryRunStop)>(addRes.Error);
+            targetRun = existingTargetRun;
+            addedStop = addRes.Value;
+        }
+        else
+        {
+            var runCode = await GenerateNextRunCodeAsync(cancellationToken);
+            var createRes = DeliveryDispatchRun.CreateOptimized(
+                guard.Value,
+                targetCourier,
+                runCode,
+                originRes.Value,
+                [input],
+                utcNow,
+                $"Transferência da {sourceRun.RunCode}");
+            if (createRes.IsFailure)
+                return Result.Failure<(DeliveryDispatchRun, DeliveryDispatchRun, DeliveryRunStop)>(createRes.Error);
+
+            targetRun = createRes.Value;
+            if (sourceRun.Status == DispatchRunStatus.InTransit)
+                targetRun.StartRoute(utcNow);
+            await _runRepo.AddAsync(targetRun, cancellationToken);
+            addedStop = targetRun.Stops.First();
+        }
+
+        if (_hubRepo is not null)
+        {
+            await _hubRepo.AddTransferLogAsync(new DeliveryTransferLog(
+                Guid.NewGuid(),
+                guard.Value,
+                removedStop.OrderId,
+                removedStop.OrderNumberSnapshot,
+                sourceRun.Id,
+                targetRun.Id,
+                sourceCourier.Id,
+                targetCourier.Id,
+                sourceCourier.FullName,
+                targetCourier.FullName,
+                actor.Id,
+                string.IsNullOrWhiteSpace(reason) ? "Transferência operacional" : reason.Trim(),
+                utcNow), cancellationToken);
+        }
+
+        await _runRepo.SaveChangesAsync(cancellationToken);
+        return Result.Success((sourceRun, targetRun, addedStop));
+    }
+
+    public async Task<Result<DeliveryDispatchRun>> ReorderRunStopsAsync(
+        User actor,
+        Guid runId,
+        IReadOnlyList<Guid> orderedStopIds,
+        double storeOriginLatitude,
+        double storeOriginLongitude,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = ValidateTenantActor(actor, PermissionAction.Edit);
+        if (guard.IsFailure)
+            return Result.Failure<DeliveryDispatchRun>(guard.Error);
+
+        var originRes = GeoCoordinate.Create(storeOriginLatitude, storeOriginLongitude);
+        if (originRes.IsFailure)
+            return Result.Failure<DeliveryDispatchRun>(originRes.Error);
+
+        var run = await _runRepo.FindByIdAsync(runId, cancellationToken);
+        if (run is null)
+            return Result.Failure<DeliveryDispatchRun>(Error.NotFound("Dispatch.NotFound", "Corrida não encontrada."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, run);
+
+        var courier = await _courierRepo.FindByIdAsync(run.CourierId, cancellationToken);
+        if (courier is null)
+            return Result.Failure<DeliveryDispatchRun>(Error.NotFound("Courier.NotFound", "Entregador não encontrado."));
+
+        var res = run.ReorderPendingStops(orderedStopIds, originRes.Value, courier);
+        if (res.IsFailure)
+            return Result.Failure<DeliveryDispatchRun>(res.Error);
+
+        await _runRepo.SaveChangesAsync(cancellationToken);
+        return Result.Success(run);
     }
 
     private static Error? EnsureCourierSelfAccessIfCourierRole(User actor, DeliveryCourier courier)

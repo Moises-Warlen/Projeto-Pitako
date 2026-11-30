@@ -378,6 +378,8 @@ public static class PitakoUniversalMenuEndpoints
             ITenantRepository tenantRepo,
             ITenantContextSetter setter,
             IOrderRepository orderRepo,
+            IDeliveryDispatchRunRepository runRepo,
+            IDeliveryCourierRepository courierRepo,
             IGlobalSettingRepository settingRepo,
             CancellationToken ct) =>
         {
@@ -390,13 +392,36 @@ public static class PitakoUniversalMenuEndpoints
             if (order is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Order.NotFound", "Pedido não encontrado."));
 
-            // LGPD: valida dígitos de telefone quando informado ou oculta endereço completo sem confirmação.
+            // LGPD: exige ao menos 4 últimos dígitos do telefone cadastrado para liberar dados sensíveis do pedido.
             var storedDigits = new string((order.CustomerPhone ?? string.Empty).Where(char.IsDigit).ToArray());
             var inputDigits = new string((phone ?? string.Empty).Where(char.IsDigit).ToArray());
-            var phoneVerified = string.IsNullOrWhiteSpace(storedDigits) || (!string.IsNullOrWhiteSpace(inputDigits) && storedDigits.EndsWith(inputDigits, StringComparison.Ordinal));
-            var pixKeyOverride = order.PaymentMethod != null && order.PaymentMethod.Contains("PIX", StringComparison.OrdinalIgnoreCase)
+            var phoneVerified = !string.IsNullOrWhiteSpace(storedDigits) &&
+                (storedDigits.Length >= 4
+                    ? inputDigits.Length >= 4 && storedDigits.EndsWith(inputDigits, StringComparison.Ordinal)
+                    : inputDigits.Length > 0 && string.Equals(storedDigits, inputDigits, StringComparison.Ordinal));
+            var pixKeyOverride = phoneVerified && order.PaymentMethod != null && order.PaymentMethod.Contains("PIX", StringComparison.OrdinalIgnoreCase)
                 ? await PitakoPixPayloadGenerator.ResolveConfiguredPixKeyAsync(settingRepo, tenant.Id, ct)
                 : null;
+
+            string? courierFirstName = null;
+            double? courierLatitude = null;
+            double? courierLongitude = null;
+            DateTimeOffset? courierLastLocationAtUtc = null;
+            if (phoneVerified && order.Status == OrderStatus.Dispatched)
+            {
+                var activeRun = await runRepo.FindActiveRunByOrderIdAsync(order.Id, ct);
+                if (activeRun is not null)
+                {
+                    var courier = await courierRepo.FindByIdAsync(activeRun.CourierId, ct);
+                    if (courier is not null)
+                    {
+                        courierFirstName = courier.FullName.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+                        courierLatitude = courier.LastKnownLatitude;
+                        courierLongitude = courier.LastKnownLongitude;
+                        courierLastLocationAtUtc = courier.LastLocationAtUtc;
+                    }
+                }
+            }
 
             return Results.Ok(new
             {
@@ -405,42 +430,54 @@ public static class PitakoUniversalMenuEndpoints
                 status = order.Status.ToString(),
                 statusCode = (int)order.Status,
                 fulfillmentMode = order.FulfillmentMode.ToString(),
-                customerName = order.CustomerName,
+                phoneVerificationRequired = !phoneVerified,
+                customerName = phoneVerified ? order.CustomerName : null,
                 deliveryAddressSummary = phoneVerified ? order.DeliveryAddressSummary : null,
-                order.PaymentMethod,
+                deliveryPinCode = phoneVerified && order.FulfillmentMode == FulfillmentMode.Delivery ? order.DeliveryPinCode : null,
+                courierFirstName,
+                courierLatitude,
+                courierLongitude,
+                courierLastLocationAtUtc,
+                destinationLatitude = phoneVerified ? order.DestinationLatitude : null,
+                destinationLongitude = phoneVerified ? order.DestinationLongitude : null,
+                paymentMethod = phoneVerified ? order.PaymentMethod : null,
                 order.IsPaymentConfirmed,
-                pixBrCode = order.PaymentMethod != null && order.PaymentMethod.Contains("PIX", StringComparison.OrdinalIgnoreCase)
+                pixBrCode = phoneVerified && order.PaymentMethod != null && order.PaymentMethod.Contains("PIX", StringComparison.OrdinalIgnoreCase)
                     ? PitakoPixPayloadGenerator.BuildBrCode(tenant, order.OrderNumber, order.TotalAmount.Amount, pixKeyOverride)
                     : null,
-                order.AppliedCouponCode,
-                itemsSubtotal = order.ItemsSubtotal.Amount,
-                itemsDiscount = order.ItemsDiscount.Amount,
-                netDeliveryFee = order.NetDeliveryFee.Amount,
-                totalAmount = order.TotalAmount.Amount,
+                appliedCouponCode = phoneVerified ? order.AppliedCouponCode : null,
+                itemsSubtotal = phoneVerified ? order.ItemsSubtotal.Amount : 0m,
+                itemsDiscount = phoneVerified ? order.ItemsDiscount.Amount : 0m,
+                netDeliveryFee = phoneVerified ? order.NetDeliveryFee.Amount : 0m,
+                totalAmount = phoneVerified ? order.TotalAmount.Amount : 0m,
                 order.PlacedAtUtc,
                 order.CompletedAtUtc,
                 order.CancelledAtUtc,
-                order.CancellationReason,
-                items = order.Items.Select(i => new
-                {
-                    i.Id,
-                    i.ItemTitle,
-                    i.CustomizationSummaryText,
-                    i.Quantity,
-                    unitPrice = i.UnitPrice.Amount,
-                    lineSubtotal = i.LineSubtotal.Amount,
-                    i.CustomerNotes
-                }),
-                statusHistory = order.StatusHistory.OrderBy(h => h.ChangedAtUtc).Select(h => new
-                {
-                    fromStatus = h.FromStatus?.ToString(),
-                    toStatus = h.ToStatus.ToString(),
-                    toStatusCode = (int)h.ToStatus,
-                    h.Reason,
-                    h.ChangedAtUtc
-                })
+                cancellationReason = phoneVerified ? order.CancellationReason : null,
+                items = phoneVerified
+                    ? order.Items.Select(i => new
+                    {
+                        i.Id,
+                        i.ItemTitle,
+                        i.CustomizationSummaryText,
+                        i.Quantity,
+                        unitPrice = i.UnitPrice.Amount,
+                        lineSubtotal = i.LineSubtotal.Amount,
+                        i.CustomerNotes
+                    })
+                    : [],
+                statusHistory = phoneVerified
+                    ? order.StatusHistory.OrderBy(h => h.ChangedAtUtc).Select(h => new
+                    {
+                        fromStatus = h.FromStatus?.ToString(),
+                        toStatus = h.ToStatus.ToString(),
+                        toStatusCode = (int)h.ToStatus,
+                        h.Reason,
+                        h.ChangedAtUtc
+                    })
+                    : []
             });
-        });
+        }).RequireRateLimiting("public-order-tracking");
     }
 
     private static void MapCatalogFullCrudEndpoints(RouteGroupBuilder v1)
@@ -1304,42 +1341,56 @@ public static class PitakoUniversalMenuEndpoints
 
         delivery.MapPost("/policy", async (UpsertDeliveryPolicyReq req, ApiSecurityGuard guard, DeliveryPolicyAndFreightService svc, HttpContext http, CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Create, ct);
             if (err is not null) return err;
             return ToHttp(await svc.CreatePolicyAsync(user!, req.OriginLatitude, req.OriginLongitude, req.MaxRadiusKm, req.CalculationMode, req.BaseFeeAmount, req.IncludedKm, req.FeePerKmAmount, req.BaseEstimatedMinutes, req.MinimumOrderAmount, req.FreeShippingThresholdAmount, req.StoreUnitId, req.IsDeliveryEnabled, req.AllowPickup, ct), StatusCodes.Status201Created);
         });
 
         delivery.MapPut("/policy/{id:guid}", async (Guid id, UpsertDeliveryPolicyReq req, ApiSecurityGuard guard, DeliveryPolicyAndFreightService svc, HttpContext http, CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Edit, ct);
             if (err is not null) return err;
             return ToHttp(await svc.UpdatePolicyAsync(user!, id, req.OriginLatitude, req.OriginLongitude, req.MaxRadiusKm, req.CalculationMode, req.BaseFeeAmount, req.IncludedKm, req.FeePerKmAmount, req.BaseEstimatedMinutes, req.MinimumOrderAmount, req.FreeShippingThresholdAmount, req.IsDeliveryEnabled, req.AllowPickup, ct));
         });
 
+        delivery.MapPost("/policy/{id:guid}/tiers", async (Guid id, AddDeliveryTierReq req, ApiSecurityGuard guard, DeliveryPolicyAndFreightService svc, HttpContext http, CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Edit, ct);
+            if (err is not null) return err;
+            return ToHttp(await svc.AddDistanceTierAsync(user!, id, req.MinKm, req.MaxKm, req.FeeAmount, req.EstimatedMinutes, ct));
+        });
+
+        delivery.MapDelete("/policy/{id:guid}/tiers/{tierId:guid}", async (Guid id, Guid tierId, ApiSecurityGuard guard, DeliveryPolicyAndFreightService svc, HttpContext http, CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Edit, ct);
+            if (err is not null) return err;
+            return ToHttp(await svc.RemoveDistanceTierAsync(user!, id, tierId, ct));
+        });
+
         delivery.MapPost("/policy/{id:guid}/pause", async (Guid id, PauseDeliveryReq req, ApiSecurityGuard guard, DeliveryPolicyAndFreightService svc, HttpContext http, CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Edit, ct);
             if (err is not null) return err;
             return ToHttp(await svc.PauseDeliveryAsync(user!, id, req.Reason, ct));
         });
 
         delivery.MapPost("/policy/{id:guid}/resume", async (Guid id, ApiSecurityGuard guard, DeliveryPolicyAndFreightService svc, HttpContext http, CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Edit, ct);
             if (err is not null) return err;
             return ToHttp(await svc.ResumeDeliveryAsync(user!, id, ct));
         });
 
         delivery.MapPost("/policy/{id:guid}/zones", async (Guid id, AddDeliveryZoneReq req, ApiSecurityGuard guard, DeliveryPolicyAndFreightService svc, HttpContext http, CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Edit, ct);
             if (err is not null) return err;
             return ToHttp(await svc.AddZoneRuleAsync(user!, id, req.ZoneName, req.ZipCodePrefix, req.FeeAmount, req.EstimatedMinutes, req.IsBlocked, ct));
         });
 
         delivery.MapDelete("/policy/{id:guid}/zones/{zoneId:guid}", async (Guid id, Guid zoneId, ApiSecurityGuard guard, DeliveryPolicyAndFreightService svc, HttpContext http, CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Edit, ct);
             if (err is not null) return err;
             return ToHttp(await svc.RemoveZoneRuleAsync(user!, id, zoneId, ct));
         });
@@ -1425,4 +1476,5 @@ public sealed record SimulatePriceReq(decimal TaxPercent, decimal ChannelFeePerc
 public sealed record UpsertCouponReq(string Code, CouponDiscountType DiscountType, decimal DiscountValue, DateTimeOffset ValidFromUtc, DateTimeOffset ValidUntilUtc, decimal MinimumOrderAmount = 0m, decimal? MaxDiscountAmount = null, int? MaxTotalUses = null, int? MaxUsesPerCustomer = null, bool CanCombineWithPromotions = false, string? Description = null, bool IsActive = true, bool FirstOrderOnly = false);
 public sealed record UpsertDeliveryPolicyReq(double OriginLatitude, double OriginLongitude, decimal MaxRadiusKm, FreightCalculationMode CalculationMode, decimal BaseFeeAmount, decimal IncludedKm = 0m, decimal FeePerKmAmount = 0m, int BaseEstimatedMinutes = 35, decimal MinimumOrderAmount = 0m, decimal? FreeShippingThresholdAmount = null, Guid? StoreUnitId = null, bool IsDeliveryEnabled = true, bool AllowPickup = true);
 public sealed record PauseDeliveryReq(string Reason);
+public sealed record AddDeliveryTierReq(decimal MinKm, decimal MaxKm, decimal FeeAmount, int EstimatedMinutes);
 public sealed record AddDeliveryZoneReq(string ZoneName, string? ZipCodePrefix, decimal FeeAmount, int EstimatedMinutes, bool IsBlocked = false);

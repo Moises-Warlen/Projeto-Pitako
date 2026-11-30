@@ -2249,7 +2249,9 @@ public static class PitakoV1Endpoints
             ICouponRepository couponRepo,
             IOrderRepository orderRepo,
             OrderManagementService orderSvc,
+            IGlobalSettingRepository settingRepo,
             IWhatsAppSecretProtector protector,
+            IConfiguration configuration,
             AuthenticationService authSvc,
             IClock clock,
             HttpContext http,
@@ -2393,6 +2395,27 @@ public static class PitakoV1Endpoints
                 await cartSvc.ClearCartAsync(sessionKey, ct);
 
             var order = checkoutRes.Value;
+            if (req.FulfillmentMode == FulfillmentMode.Delivery &&
+                (!order.DestinationLatitude.HasValue || !order.DestinationLongitude.HasValue) &&
+                !string.IsNullOrWhiteSpace(req.DeliveryAddress))
+            {
+                try
+                {
+                    var queryAddress = string.Join(" ", new[] { req.DeliveryAddress, req.Neighborhood, req.ZipCode }.Where(x => !string.IsNullOrWhiteSpace(x)));
+                    var geo = await DeliveryGeocodingHelper.TryGeocodeAddressAsync(
+                        queryAddress,
+                        settingRepo,
+                        protector,
+                        configuration,
+                        ct);
+                    if (geo.HasValue)
+                    {
+                        order.SetDestinationCoordinates(geo.Value.Latitude, geo.Value.Longitude);
+                        await orderRepo.SaveChangesAsync(ct);
+                    }
+                }
+                catch { /* geocodificação best-effort não bloqueia checkout */ }
+            }
             if (!wantsTestOrder && !string.IsNullOrWhiteSpace(req.CardLast4) && IsOnlineCardMethod(req.PaymentMethod))
             {
                 await orderSvc.ConfirmPaymentAsync(
@@ -2739,6 +2762,8 @@ public static class PitakoV1Endpoints
             TransitionOrderReq req,
             ApiSecurityGuard guard,
             OrderManagementService svc,
+            IDeliveryDispatchRunRepository runRepo,
+            CourierDispatchAndGpsService dispatchSvc,
             ITenantRepository tenantRepo,
             IWhatsAppChannelConfigRepository channelRepo,
             IWhatsAppConversationRepository convRepo,
@@ -2757,6 +2782,26 @@ public static class PitakoV1Endpoints
             var res = await svc.TransitionKanbanStatusAsync(user!, id, req.NextStatus, req.Reason ?? "Atualização operacional", ct);
             if (res.IsSuccess)
             {
+                // Sincroniza parada pendente no romaneio quando Kanban conclui ou cancela o pedido
+                if (req.NextStatus is OrderStatus.Completed or OrderStatus.Cancelled && user?.TenantId is Guid syncTenantId)
+                {
+                    var activeRun = await runRepo.FindActiveRunByOrderIdAsync(id, ct);
+                    var pendingStop = activeRun?.Stops.FirstOrDefault(s => s.OrderId == id && s.Status == DeliveryStopStatus.Pending);
+                    if (activeRun is not null && pendingStop is not null)
+                    {
+                        var syncActor = user.HasPermission(SystemModules.Delivery, PermissionAction.Edit)
+                            ? user
+                            : User.CreateEstablishmentUser(syncTenantId, user.FullName, $"kanban-sync-{user.Id:N}@pitako.local", "KanbanSync!2026", EstablishmentRole.Manager).Value;
+                        await dispatchSvc.ResolveStopAsync(
+                            syncActor,
+                            activeRun.Id,
+                            pendingStop.Id,
+                            delivered: req.NextStatus == OrderStatus.Completed,
+                            notesOrFailureReason: req.Reason ?? (req.NextStatus == OrderStatus.Completed ? "Concluído via Kanban" : "Cancelado via Kanban"),
+                            ct);
+                    }
+                }
+
                 var statusLabel = res.Value.Status switch
                 {
                     OrderStatus.Accepted => "Pedido Aceito pela loja",

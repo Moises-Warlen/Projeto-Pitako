@@ -1,25 +1,35 @@
 "use client";
 
 import {
+  AlertTriangle,
+  ArrowUpDown,
   CheckCircle2,
   Clock,
   Copy,
+  Edit2,
   ExternalLink,
+  History,
   Link2,
   MapPin,
   MessageSquare,
   Navigation,
+  Plus,
   Printer,
+  Radio,
+  Repeat,
   Send,
   ShieldCheck,
   TrendingUp,
   Truck,
+  UserCheck,
+  UserX,
   Users,
   Zap
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiFetch } from "@/lib/api";
+import { usePitakoRealtime } from "@/lib/usePitakoRealtime";
 
 export interface PedidoOrderItem {
   id: string;
@@ -38,6 +48,9 @@ export interface PedidoOrderItem {
   customerName: string;
   customerPhone: string;
   deliveryAddressSummary: string;
+  destinationLatitude?: number | null;
+  destinationLongitude?: number | null;
+  deliveryPinCode?: string | null;
   paymentMethod: string;
   isPaymentConfirmed: boolean;
   netDeliveryFee: number;
@@ -50,12 +63,66 @@ export interface CourierDto {
   fullName: string;
   phone: string;
   vehicleType: string;
+  vehicleTypeCode?: number;
   status: string;
+  isActive?: boolean;
   licensePlate?: string | null;
+  documentNumber?: string | null;
+  photoUrl?: string | null;
+  commissionMode?: string;
+  commissionModeCode?: number;
+  fixedCommissionAmount?: number;
+  freightCommissionPercentage?: number;
+  dailyRateAmount?: number;
+  perKmRateAmount?: number;
+  linkedUserId?: string | null;
+  hasLiveGps?: boolean;
+  lastKnownLatitude?: number | null;
+  lastKnownLongitude?: number | null;
+  lastLocationAtUtc?: string | null;
+}
+
+export interface CourierUserOption {
+  id: string;
+  fullName: string;
+  email: string;
+}
+
+export interface TransferLogDto {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  sourceRunId: string;
+  targetRunId: string;
+  fromCourierName: string;
+  toCourierName: string;
+  reason: string;
+  transferredAtUtc: string;
+}
+
+export interface DeliveryOccurrenceDto {
+  id: string;
+  dispatchRunId: string;
+  dispatchStopId: string;
+  orderId: string;
+  orderNumber: string;
+  courierId: string;
+  courierName: string;
+  reasonCode: string;
+  reasonLabel: string;
+  details: string;
+  photoUrl?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  resolutionStatus: string;
+  resolutionNotes?: string | null;
+  reportedAtUtc: string;
+  resolvedAtUtc?: string | null;
 }
 
 interface GeneratedRoute {
   courierName: string;
+  courierPhone?: string;
   color: string;
   stops: Array<{
     sequence: number;
@@ -75,6 +142,8 @@ export interface DispatchRunDto {
   status?: string;
   startedAtUtc?: string | null;
   completedAtUtc?: string | null;
+  cancelledAtUtc?: string | null;
+  cancellationReason?: string | null;
   totalEstimatedDistanceKm: number;
   courierCommissionAmount: number;
   assignedAtUtc: string;
@@ -88,7 +157,10 @@ export interface DispatchRunDto {
     destinationLatitude: number;
     destinationLongitude: number;
     distanceFromPreviousKm: number;
+    commissionAmount?: number;
     status: string;
+    failureReason?: string | null;
+    completedAtUtc?: string | null;
   }>;
 }
 
@@ -101,6 +173,9 @@ interface HubOpsPayload {
     externalHubActive: boolean;
     externalHubPartner: string;
     autoSyncMarketplaces: boolean;
+    requireDeliveryPin?: boolean;
+    requireDeliveryPhoto?: boolean;
+    whatsappNotifyOnDispatch?: boolean;
   };
   shifts: Array<{
     id: string;
@@ -120,14 +195,6 @@ interface HubOpsPayload {
     message: string;
     sentAtUtc: string;
   }>;
-  externalRequests: Array<{
-    protocolCode: string;
-    provider: string;
-    orderNumber: string;
-    estimatedFee: number;
-    status: string;
-    requestedAtUtc: string;
-  }>;
   confirmations: Array<{
     orderId: string;
     orderNumber: string;
@@ -140,10 +207,11 @@ interface HubOpsPayload {
     courierName: string;
     status: string;
     vehicleType: string;
-    latitude: number;
-    longitude: number;
-    batteryPct: number;
-    lastPingUtc: string;
+    hasLiveGps?: boolean;
+    latitude?: number | null;
+    longitude?: number | null;
+    batteryPct?: number | null;
+    lastPingUtc?: string | null;
   }>;
   policy?: {
     mode: string;
@@ -168,6 +236,10 @@ interface DeliveryRoutesModalProps {
   orders: PedidoOrderItem[];
   couriers: CourierDto[];
   recentRuns?: DispatchRunDto[];
+  activeOrderIds?: string[];
+  courierUsers?: CourierUserOption[];
+  transferLogs?: TransferLogDto[];
+  occurrences?: DeliveryOccurrenceDto[];
   storeSlug?: string;
   storeName: string;
   storeAddress: string;
@@ -181,29 +253,35 @@ const ROUTE_COLORS = ["#7c3aed", "#059669", "#ea580c", "#0284c7", "#db2777"];
 
 type HubTabKey = "routes" | "orders_sla" | "courier_hub" | "analytics";
 
-function pseudoCoordsFromText(seedText: string, originLat: number, originLng: number, index: number): [number, number] {
-  let hash = 0;
-  for (let i = 0; i < seedText.length; i++) {
-    hash = (hash * 31 + seedText.charCodeAt(i)) | 0;
-  }
-  const angle = ((Math.abs(hash) % 360) * Math.PI) / 180;
-  const distKm = 0.6 + ((Math.abs(hash >> 4) + index * 7) % 35) * 0.12;
-  const dLat = (distKm / 111.0) * Math.sin(angle);
-  const dLng = (distKm / (111.0 * Math.cos((originLat * Math.PI) / 180))) * Math.cos(angle);
-  return [Number((originLat + dLat).toFixed(6)), Number((originLng + dLng).toFixed(6))];
-}
-
-function latLngToTile(lat: number, lng: number, zoom: number): { x: number; y: number } {
+function latLngToTileFloat(lat: number, lng: number, zoom: number): { tx: number; ty: number } {
+  const safeLat = Math.max(-85.05, Math.min(85.05, lat));
   const n = Math.pow(2, zoom);
-  const x = Math.floor(((lng + 180) / 360) * n);
-  const latRad = (lat * Math.PI) / 180;
-  const y = Math.floor(((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n);
-  return { x, y };
+  const tx = ((lng + 180) / 360) * n;
+  const latRad = (safeLat * Math.PI) / 180;
+  const ty = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
+  return { tx, ty };
 }
 
 function formatElapsedMinutes(isoDate: string): number {
   const diffMs = Math.max(0, Date.now() - new Date(isoDate).getTime());
   return Math.floor(diffMs / 60000);
+}
+
+function buildCourierWhatsAppShareUrl(courierPhone: string | undefined, storeName: string, run: DispatchRunDto) {
+  const digits = (courierPhone || "").replace(/\D/g, "");
+  const formattedStops = run.stops
+    .map((s) => `${s.stopSequence}. Pedido ${s.orderNumber} - ${s.customerName}\n   📍 ${s.destinationAddress}`)
+    .join("\n");
+  const text = encodeURIComponent(
+    `🛵 *Romaneio ${run.runCode} — ${storeName}*\n` +
+      `Distância est.: ${run.totalEstimatedDistanceKm.toFixed(1)} km\n\n` +
+      `*Paradas:*\n${formattedStops}`
+  );
+  if (digits.length >= 10) {
+    const waDigits = digits.startsWith("55") ? digits : `55${digits}`;
+    return `https://wa.me/${waDigits}?text=${text}`;
+  }
+  return `https://wa.me/?text=${text}`;
 }
 
 export function DeliveryRoutesModal({
@@ -212,6 +290,10 @@ export function DeliveryRoutesModal({
   orders,
   couriers,
   recentRuns = [],
+  activeOrderIds = [],
+  courierUsers = [],
+  transferLogs = [],
+  occurrences = [],
   storeSlug = "acai-demo",
   storeName,
   storeAddress,
@@ -223,13 +305,49 @@ export function DeliveryRoutesModal({
   const [activeHubTab, setActiveHubTab] = useState<HubTabKey>("routes");
   const [filterMode, setFilterMode] = useState<"ACTIVE" | "READY" | "DISPATCHED">("ACTIVE");
   const [motoboyCount, setMotoboyCount] = useState(1);
+  const [selectedCourierIds, setSelectedCourierIds] = useState<string[]>([]);
   const [zoom, setZoom] = useState(14);
   const [excludedOrderIds, setExcludedOrderIds] = useState<string[]>([]);
   const [generating, setGenerating] = useState(false);
+  const [geocodingPending, setGeocodingPending] = useState(false);
   const [settlingId, setSettlingId] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [generatedRoutes, setGeneratedRoutes] = useState<GeneratedRoute[]>([]);
   const [hubOps, setHubOps] = useState<HubOpsPayload | null>(null);
+  const [geocodedCoords, setGeocodedCoords] = useState<Record<string, { lat: number; lng: number }>>({});
+  const [liveGpsMap, setLiveGpsMap] = useState<Record<string, { lat: number; lng: number; updatedAt: string }>>({});
+
+  // Courier CRUD modal/form state
+  const [courierFormOpen, setCourierFormOpen] = useState(false);
+  const [courierQuickMode, setCourierQuickMode] = useState(true);
+  const [editingCourierId, setEditingCourierId] = useState<string | null>(null);
+  const [cName, setCName] = useState("");
+  const [cPhone, setCPhone] = useState("");
+  const [cPlate, setCPlate] = useState("");
+  const [cVehicleType, setCVehicleType] = useState("1");
+  const [cCommMode, setCCommMode] = useState("1");
+  const [cFixedAmt, setCFixedAmt] = useState("6.50");
+  const [cPctAmt, setCPctAmt] = useState("0");
+  const [cPerKmAmt, setCPerKmAmt] = useState("0");
+  const [cDailyAmt, setCDailyAmt] = useState("0");
+  const [cDocNum, setCDocNum] = useState("");
+  const [cPhotoUrl, setCPhotoUrl] = useState("");
+  const [cLinkedUserId, setCLinkedUserId] = useState("");
+  const [historyCourierId, setHistoryCourierId] = useState<string | null>(null);
+  const [courierHistoryData, setCourierHistoryData] = useState<{
+    courierName: string;
+    totalRuns: number;
+    deliveredCount: number;
+    totalCommission: number;
+    runs: Array<{ id: string; runCode: string; status: string; totalEstimatedDistanceKm: number; commission: number; assignedAtUtc: string }>;
+  } | null>(null);
+
+  // Stop Transfer & Run Cancel modals
+  const [transferTarget, setTransferTarget] = useState<{ runId: string; stopId: string; orderNumber: string; currentCourierId: string } | null>(null);
+  const [transferCourierId, setTransferCourierId] = useState("");
+  const [transferReason, setTransferReason] = useState("Redistribuição operacional");
+  const [cancelRunPrompt, setCancelRunPrompt] = useState<{ runId: string; runCode: string } | null>(null);
+  const [cancelReason, setCancelReason] = useState("Cancelamento operacional na central");
 
   // Shifts form
   const [shiftCourier, setShiftCourier] = useState("");
@@ -245,10 +363,6 @@ export function DeliveryRoutesModal({
   // Pin confirmations
   const [confirmCodes, setConfirmCodes] = useState<Record<string, string>>({});
 
-  // External Hub
-  const [extProvider, setExtProvider] = useState("iFood Entrega Sob Demanda");
-  const [extOrderNumber, setExtOrderNumber] = useState("");
-
   const loadHubOps = useCallback(async () => {
     if (!token || !open) return;
     const res = await apiFetch<HubOpsPayload>("/api/v1/delivery/hub-ops", {}, token);
@@ -263,15 +377,51 @@ export function DeliveryRoutesModal({
     if (open) void loadHubOps();
   }, [open, loadHubOps]);
 
+  const rtState = usePitakoRealtime(open ? token : null, {
+    onCourierGpsUpdated: (payload) => {
+      if (!payload || typeof payload !== "object") return;
+      const p = payload as { courierId?: string; latitude?: number; longitude?: number; recordedAtUtc?: string };
+      if (p.courierId && typeof p.latitude === "number" && typeof p.longitude === "number") {
+        setLiveGpsMap((prev) => ({
+          ...prev,
+          [p.courierId!]: { lat: p.latitude!, lng: p.longitude!, updatedAt: p.recordedAtUtc || new Date().toISOString() }
+        }));
+      }
+    }
+  });
+
+  const activeOrderSet = useMemo(() => {
+    const set = new Set<string>(activeOrderIds);
+    for (const run of recentRuns) {
+      if (run.status === "Cancelled" || run.status === "Completed") continue;
+      for (const st of run.stops) {
+        if (st.status === "Pending") set.add(st.orderId);
+      }
+    }
+    return set;
+  }, [activeOrderIds, recentRuns]);
+
+  const activeEligibleCouriers = useMemo(
+    () => couriers.filter((c) => c.isActive !== false && c.status !== "Suspended" && c.status !== "Offline"),
+    [couriers]
+  );
+
+  // Apenas pedidos ativos no mapa (concluídos/cancelados ficam só no histórico)
   const deliveryOrders = useMemo(() => {
     return orders.filter((o) => {
       const isDelivery = o.fulfillmentModeCode === 1 || o.fulfillmentMode.toLowerCase() === "delivery";
       if (!isDelivery) return false;
+      if (o.statusCode >= 6) return false;
       if (filterMode === "READY") return o.statusCode === 4;
       if (filterMode === "DISPATCHED") return o.statusCode === 5;
       return o.statusCode >= 1 && o.statusCode <= 5;
     });
   }, [orders, filterMode]);
+
+  const dispatchableOrders = useMemo(
+    () => deliveryOrders.filter((o) => !activeOrderSet.has(o.id)),
+    [deliveryOrders, activeOrderSet]
+  );
 
   const allDeliveryHistory = useMemo(
     () => orders.filter((o) => o.fulfillmentModeCode === 1 || o.fulfillmentMode.toLowerCase() === "delivery"),
@@ -279,24 +429,40 @@ export function DeliveryRoutesModal({
   );
 
   const selectedOrders = useMemo(
-    () => deliveryOrders.filter((o) => !excludedOrderIds.includes(o.id)),
-    [deliveryOrders, excludedOrderIds]
+    () => dispatchableOrders.filter((o) => !excludedOrderIds.includes(o.id)),
+    [dispatchableOrders, excludedOrderIds]
   );
 
-  const stopsWithCoords = useMemo(
-    () =>
-      deliveryOrders.map((o, idx) => {
-        const [lat, lng] = pseudoCoordsFromText(o.deliveryAddressSummary || o.orderNumber, originLat, originLng, idx);
-        return { order: o, lat, lng };
-      }),
-    [deliveryOrders, originLat, originLng]
+  const resolveOrderCoords = useCallback(
+    (o: PedidoOrderItem): { lat: number; lng: number } | null => {
+      if (typeof o.destinationLatitude === "number" && typeof o.destinationLongitude === "number") {
+        return { lat: o.destinationLatitude, lng: o.destinationLongitude };
+      }
+      if (geocodedCoords[o.id]) return geocodedCoords[o.id];
+      return null;
+    },
+    [geocodedCoords]
+  );
+
+  const stopsWithRealCoords = useMemo(() => {
+    return deliveryOrders
+      .map((o) => {
+        const coords = resolveOrderCoords(o);
+        return coords ? { order: o, lat: coords.lat, lng: coords.lng } : null;
+      })
+      .filter((x): x is { order: PedidoOrderItem; lat: number; lng: number } => x !== null);
+  }, [deliveryOrders, resolveOrderCoords]);
+
+  const unmappedCount = useMemo(
+    () => dispatchableOrders.filter((o) => !resolveOrderCoords(o)).length,
+    [dispatchableOrders, resolveOrderCoords]
   );
 
   const slaTarget = hubOps?.settings.slaTargetMinutes ?? 35;
-  const allChecked = deliveryOrders.length > 0 && selectedOrders.length === deliveryOrders.length;
+  const allChecked = dispatchableOrders.length > 0 && selectedOrders.length === dispatchableOrders.length;
 
   function toggleAll() {
-    if (allChecked) setExcludedOrderIds(deliveryOrders.map((o) => o.id));
+    if (allChecked) setExcludedOrderIds(dispatchableOrders.map((o) => o.id));
     else setExcludedOrderIds([]);
   }
 
@@ -304,41 +470,190 @@ export function DeliveryRoutesModal({
     setExcludedOrderIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   }
 
+  async function geocodeSingleOrder(order: PedidoOrderItem): Promise<{ lat: number; lng: number } | null> {
+    if (resolveOrderCoords(order)) return resolveOrderCoords(order);
+    const address = (order.deliveryAddressSummary || "").trim();
+    if (!address) return null;
+    const res = await apiFetch<{ latitude: number; longitude: number }>(
+      "/api/v1/delivery/geocode",
+      { method: "POST", body: JSON.stringify({ address }) },
+      token
+    );
+    if (res.ok && res.data) {
+      const pair = { lat: res.data.latitude, lng: res.data.longitude };
+      setGeocodedCoords((prev) => ({ ...prev, [order.id]: pair }));
+      return pair;
+    }
+    return null;
+  }
+
+  async function handleGeocodePendingOrders() {
+    const targets = dispatchableOrders.filter((o) => !resolveOrderCoords(o));
+    if (targets.length === 0) return;
+    setGeocodingPending(true);
+    let localized = 0;
+    for (const ord of targets.slice(0, 8)) {
+      const geo = await geocodeSingleOrder(ord);
+      if (geo) localized++;
+    }
+    setGeocodingPending(false);
+    setStatusMsg(
+      localized > 0
+        ? `${localized} endereço(s) geocodificado(s) com coordenadas reais no mapa!`
+        : "Não foi possível obter coordenadas externas no momento; pedidos sem GPS seguem selecionáveis para despacho."
+    );
+  }
+
+  function openNewCourierForm() {
+    setEditingCourierId(null);
+    setCourierQuickMode(true);
+    setCName("");
+    setCPhone("");
+    setCPlate("");
+    setCVehicleType("1");
+    setCCommMode("1");
+    setCFixedAmt("6.50");
+    setCPctAmt("0");
+    setCPerKmAmt("0");
+    setCDailyAmt("0");
+    setCDocNum("");
+    setCPhotoUrl("");
+    setCLinkedUserId("");
+    setCourierFormOpen(true);
+  }
+
+  function openEditCourierForm(c: CourierDto) {
+    setEditingCourierId(c.id);
+    setCourierQuickMode(false);
+    setCName(c.fullName);
+    setCPhone(c.phone);
+    setCPlate(c.licensePlate || "");
+    setCVehicleType(String(c.vehicleTypeCode ?? 1));
+    setCCommMode(String(c.commissionModeCode ?? 1));
+    setCFixedAmt(String(c.fixedCommissionAmount ?? 6.5));
+    setCPctAmt(String(c.freightCommissionPercentage ?? 0));
+    setCPerKmAmt(String(c.perKmRateAmount ?? 0));
+    setCDailyAmt(String(c.dailyRateAmount ?? 0));
+    setCDocNum(c.documentNumber || "");
+    setCPhotoUrl(c.photoUrl || "");
+    setCLinkedUserId(c.linkedUserId || "");
+    setCourierFormOpen(true);
+  }
+
+  async function handleSaveCourier(e: React.FormEvent) {
+    e.preventDefault();
+    const body = {
+      fullName: cName.trim(),
+      phone: cPhone.trim(),
+      vehicleType: Number(cVehicleType),
+      commissionMode: Number(cCommMode),
+      fixedCommissionAmount: Number(cFixedAmt) || 0,
+      freightCommissionPercentage: Number(cPctAmt) || 0,
+      perKmRateAmount: Number(cPerKmAmt) || 0,
+      dailyRateAmount: Number(cDailyAmt) || 0,
+      licensePlate: cPlate.trim() || null,
+      documentNumber: courierQuickMode ? null : cDocNum.trim() || null,
+      photoUrl: courierQuickMode ? null : cPhotoUrl.trim() || null,
+      linkedUserId: cLinkedUserId || null
+    };
+    const res = editingCourierId
+      ? await apiFetch(`/api/v1/delivery/couriers/${editingCourierId}`, { method: "PUT", body: JSON.stringify(body) }, token)
+      : await apiFetch("/api/v1/delivery/couriers", { method: "POST", body: JSON.stringify(body) }, token);
+
+    if (res.ok) {
+      setCourierFormOpen(false);
+      setStatusMsg(editingCourierId ? `Cadastro de ${cName} atualizado!` : `Motoboy ${cName} cadastrado na frota própria!`);
+      await onRoutesGenerated();
+      await loadHubOps();
+    } else {
+      setStatusMsg(res.errorMessage || "Erro ao salvar cadastro do motoboy.");
+    }
+  }
+
+  async function handleCourierAction(courierId: string, action: "Activate" | "Deactivate" | "Suspend" | "Available" | "Offline") {
+    const res = await apiFetch(
+      `/api/v1/delivery/couriers/${courierId}/status`,
+      { method: "POST", body: JSON.stringify({ action }) },
+      token
+    );
+    if (res.ok) {
+      setStatusMsg(`Status do motoboy atualizado (${action}).`);
+      await onRoutesGenerated();
+      await loadHubOps();
+    } else {
+      setStatusMsg(res.errorMessage || "Erro ao atualizar status do motoboy.");
+    }
+  }
+
+  async function handleLoadCourierHistory(courierId: string) {
+    if (historyCourierId === courierId) {
+      setHistoryCourierId(null);
+      return;
+    }
+    const res = await apiFetch<{
+      courierName: string;
+      totalRuns: number;
+      deliveredCount: number;
+      totalCommission: number;
+      runs: Array<{ id: string; runCode: string; status: string; totalEstimatedDistanceKm: number; commission: number; assignedAtUtc: string }>;
+    }>(`/api/v1/delivery/couriers/${courierId}/history`, {}, token);
+    if (res.ok && res.data) {
+      setHistoryCourierId(courierId);
+      setCourierHistoryData(res.data);
+    }
+  }
+
   async function handleStartRun(runId: string) {
     setSettlingId(runId);
     const res = await apiFetch(`/api/v1/delivery/dispatch-runs/${runId}/start`, { method: "POST" }, token);
     setSettlingId(null);
     if (res.ok) {
-      setStatusMsg("Saída do motoboy iniciada! Pedidos vinculados atualizados para Em Entrega.");
+      setStatusMsg("Saída iniciada! Pedidos em entrega e cliente notificado conforme configuração.");
       await onRoutesGenerated();
     } else {
       setStatusMsg(res.errorMessage || "Não foi possível iniciar a rota.");
     }
   }
 
-  async function handleResolveStop(runId: string, stopId: string) {
+  async function handleResolveStop(runId: string, stopId: string, adminOverride = false) {
     setSettlingId(stopId);
+    const pin = (confirmCodes[stopId] || "").trim();
     const res = await apiFetch(
       `/api/v1/delivery/dispatch-runs/${runId}/stops/${stopId}/resolve`,
-      { method: "POST", body: JSON.stringify({ delivered: true, notes: "Entrega confirmada" }) },
+      {
+        method: "POST",
+        body: JSON.stringify({
+          delivered: true,
+          pinCode: pin || null,
+          adminOverride,
+          notes: adminOverride ? "Baixa administrativa na central" : "Entrega confirmada"
+        })
+      },
       token
     );
     setSettlingId(null);
     if (res.ok) {
-      setStatusMsg("Parada baixada e pedido concluído com sucesso!");
+      setStatusMsg("Parada baixada e pedido concluído!");
       await onRoutesGenerated();
       await loadHubOps();
     } else {
-      setStatusMsg(res.errorMessage || "Não foi possível baixar a parada.");
+      setStatusMsg(res.errorMessage || "Não foi possível baixar a parada. Informe o PIN do cliente ou use Baixa Admin.");
     }
   }
 
   async function handleCompleteAllRun(runId: string) {
     setSettlingId(runId);
-    const res = await apiFetch(`/api/v1/delivery/dispatch-runs/${runId}/complete-all`, { method: "POST" }, token);
+    const res = await apiFetch(
+      `/api/v1/delivery/dispatch-runs/${runId}/complete-all`,
+      {
+        method: "POST",
+        body: JSON.stringify({ adminOverride: true, notes: "Baixa coletiva na Central Logística" })
+      },
+      token
+    );
     setSettlingId(null);
     if (res.ok) {
-      setStatusMsg("Baixa completa da rota realizada! Entregas concluídas e comissão liberada.");
+      setStatusMsg("Baixa completa da rota realizada! Motoboy liberado.");
       await onRoutesGenerated();
       await loadHubOps();
     } else {
@@ -346,9 +661,97 @@ export function DeliveryRoutesModal({
     }
   }
 
+  async function handleConfirmCancelRun() {
+    if (!cancelRunPrompt) return;
+    setSettlingId(cancelRunPrompt.runId);
+    const res = await apiFetch(
+      `/api/v1/delivery/dispatch-runs/${cancelRunPrompt.runId}/cancel`,
+      { method: "POST", body: JSON.stringify({ reason: cancelReason.trim() || "Cancelamento operacional" }) },
+      token
+    );
+    setSettlingId(null);
+    setCancelRunPrompt(null);
+    if (res.ok) {
+      setStatusMsg("Romaneio cancelado e pedidos retornados para fila de Prontos!");
+      await onRoutesGenerated();
+      await loadHubOps();
+    } else {
+      setStatusMsg(res.errorMessage || "Erro ao cancelar romaneio.");
+    }
+  }
+
+  async function handleConfirmTransferStop() {
+    if (!transferTarget || !transferCourierId) return;
+    setSettlingId(transferTarget.stopId);
+    const res = await apiFetch(
+      `/api/v1/delivery/dispatch-runs/${transferTarget.runId}/stops/${transferTarget.stopId}/transfer`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          targetCourierId: transferCourierId,
+          originLatitude: originLat,
+          originLongitude: originLng,
+          reason: transferReason.trim() || "Transferência operacional"
+        })
+      },
+      token
+    );
+    setSettlingId(null);
+    setTransferTarget(null);
+    if (res.ok) {
+      setStatusMsg(`Pedido ${transferTarget.orderNumber} transferido com recálculo de rota e comissão!`);
+      await onRoutesGenerated();
+      await loadHubOps();
+    } else {
+      setStatusMsg(res.errorMessage || "Erro ao transferir parada.");
+    }
+  }
+
+  async function handleMoveStopOrder(run: DispatchRunDto, stopId: string, direction: -1 | 1) {
+    const pending = run.stops.filter((s) => s.status === "Pending").sort((a, b) => a.stopSequence - b.stopSequence);
+    const idx = pending.findIndex((s) => s.id === stopId);
+    const swapIdx = idx + direction;
+    if (idx < 0 || swapIdx < 0 || swapIdx >= pending.length) return;
+    const reordered = [...pending];
+    [reordered[idx], reordered[swapIdx]] = [reordered[swapIdx], reordered[idx]];
+    const res = await apiFetch(
+      `/api/v1/delivery/dispatch-runs/${run.id}/reorder`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          orderedStopIds: reordered.map((s) => s.id),
+          originLatitude: originLat,
+          originLongitude: originLng
+        })
+      },
+      token
+    );
+    if (res.ok) {
+      setStatusMsg(`Sequência do romaneio ${run.runCode} recalculada!`);
+      await onRoutesGenerated();
+    } else {
+      setStatusMsg(res.errorMessage || "Erro ao reordenar paradas.");
+    }
+  }
+
+  async function handleResolveOccurrence(occId: string, resolutionStatus: number) {
+    const res = await apiFetch(
+      `/api/v1/delivery/occurrences/${occId}/resolve`,
+      { method: "POST", body: JSON.stringify({ resolutionStatus, notes: "Tratado pela central" }) },
+      token
+    );
+    if (res.ok) {
+      setStatusMsg(resolutionStatus === 2 ? "Pedido reenviado para fila de despacho!" : "Ocorrência resolvida e pedido tratado.");
+      await onRoutesGenerated();
+      await loadHubOps();
+    } else {
+      setStatusMsg(res.errorMessage || "Erro ao tratar ocorrência.");
+    }
+  }
+
   async function handleAutoDispatch() {
     setGenerating(true);
-    const res = await apiFetch<{ runCode: string; courierName: string; dispatchedOrders: number; totalEstimatedDistanceKm: number }>(
+    const res = await apiFetch<{ runCode: string; routesCreated?: number; courierName: string; dispatchedOrders: number; totalEstimatedDistanceKm: number }>(
       "/api/v1/delivery/hub-ops/auto-dispatch",
       { method: "POST" },
       token
@@ -356,12 +759,12 @@ export function DeliveryRoutesModal({
     setGenerating(false);
     if (res.ok && res.data) {
       setStatusMsg(
-        `Despacho Automático concluído (${res.data.runCode}): ${res.data.dispatchedOrders} pedido(s) atribuídos a ${res.data.courierName} (${res.data.totalEstimatedDistanceKm.toFixed(1)} km).`
+        `Despacho Automático (${res.data.routesCreated || 1} rota(s)): ${res.data.dispatchedOrders} pedido(s) atribuídos a ${res.data.courierName} (${res.data.totalEstimatedDistanceKm.toFixed(1)} km).`
       );
       await onRoutesGenerated();
       await loadHubOps();
     } else {
-      setStatusMsg(res.errorMessage || "Nenhum pedido elegível para despacho automático.");
+      setStatusMsg(res.errorMessage || "Nenhum motoboy disponível ou pedido elegível para despacho automático.");
     }
   }
 
@@ -375,28 +778,31 @@ export function DeliveryRoutesModal({
     );
     if (res.ok && res.data) {
       setHubOps({ ...hubOps, settings: res.data });
-      setStatusMsg("Configurações do Hub Logístico salvas.");
+      setStatusMsg("Configurações logísticas atualizadas.");
     }
   }
 
   async function handleAddShift(e: React.FormEvent) {
     e.preventDefault();
+    if (!shiftCourier.trim()) return;
+    const matched = couriers.find((c) => c.fullName.toLowerCase() === shiftCourier.trim().toLowerCase());
     const res = await apiFetch<HubOpsPayload["shifts"]>(
       "/api/v1/delivery/hub-ops/shifts",
       {
         method: "POST",
         body: JSON.stringify({
-          courierName: shiftCourier || couriers[0]?.fullName || "Motoboy Turno",
-          shiftWindow,
-          dailyRate: Math.max(0, Number(shiftDailyRate) || 90),
-          daysCsv: shiftDays
+          courierId: matched?.id ?? null,
+          courierName: shiftCourier.trim(),
+          shiftWindow: shiftWindow.trim(),
+          dailyRate: Number(shiftDailyRate) || 0,
+          daysCsv: shiftDays.trim() || "Todos os dias"
         })
       },
       token
     );
     if (res.ok && res.data && hubOps) {
       setHubOps({ ...hubOps, shifts: res.data });
-      setStatusMsg("Escala & diária registrada!");
+      setStatusMsg("Escala / diária cadastrada no banco!");
     }
   }
 
@@ -414,14 +820,17 @@ export function DeliveryRoutesModal({
   async function handleSendChat(e: React.FormEvent) {
     e.preventDefault();
     if (!chatText.trim()) return;
+    const targetName = chatCourierName || couriers[0]?.fullName || "Motoboy";
+    const matched = couriers.find((c) => c.fullName === targetName);
     const res = await apiFetch<HubOpsPayload["chatMessages"][number]>(
       "/api/v1/delivery/hub-ops/chat",
       {
         method: "POST",
         body: JSON.stringify({
-          courierName: chatCourierName || couriers[0]?.fullName || "Motoboy",
+          courierId: matched?.id ?? null,
+          courierName: targetName,
           senderRole: "Loja / Despacho",
-          orderNumber: chatOrderRef || null,
+          orderNumber: chatOrderRef.trim() || null,
           message: chatText.trim()
         })
       },
@@ -433,27 +842,7 @@ export function DeliveryRoutesModal({
     }
   }
 
-  async function handleRequestExternalFleet() {
-    const targetOrd = extOrderNumber.trim() || deliveryOrders[0]?.orderNumber || "FILA-GERAL";
-    const res = await apiFetch<HubOpsPayload["externalRequests"][number]>(
-      "/api/v1/delivery/hub-ops/request-external-fleet",
-      {
-        method: "POST",
-        body: JSON.stringify({
-          provider: extProvider,
-          orderNumber: targetOrd,
-          estimatedFee: 9.9
-        })
-      },
-      token
-    );
-    if (res.ok && res.data && hubOps) {
-      setHubOps({ ...hubOps, externalRequests: [...hubOps.externalRequests, res.data] });
-      setStatusMsg(`Hub Logístico acionado (${res.data.protocolCode}): ${res.data.provider} para ${res.data.orderNumber}.`);
-    }
-  }
-
-  async function handleConfirmOrderDelivery(order: PedidoOrderItem) {
+  async function handleConfirmOrderDelivery(order: PedidoOrderItem, adminOverride = false) {
     setSettlingId(order.id);
     const pin = (confirmCodes[order.id] || "").trim();
     const res = await apiFetch(
@@ -462,8 +851,9 @@ export function DeliveryRoutesModal({
         method: "POST",
         body: JSON.stringify({
           orderId: order.id,
-          confirmationCode: pin || "CONFIRMACAO-HUB",
-          notes: pin ? `Entrega confirmada com código ${pin}` : "Entrega confirmada no painel logístico"
+          confirmationCode: pin || null,
+          adminOverride,
+          notes: adminOverride ? "Baixa administrativa na Central" : pin ? `Confirmado com PIN ${pin}` : "Confirmado na Central"
         })
       },
       token
@@ -474,13 +864,22 @@ export function DeliveryRoutesModal({
       await onRoutesGenerated();
       await loadHubOps();
     } else {
-      setStatusMsg(res.errorMessage || "Erro ao confirmar entrega.");
+      setStatusMsg(res.errorMessage || "PIN inválido ou obrigatório. Informe o PIN do cliente ou use Baixa Admin.");
     }
   }
 
   async function handleGenerateRoutes() {
     if (selectedOrders.length === 0) {
-      setStatusMsg("Selecione ao menos 1 pedido de entrega para gerar rotas.");
+      setStatusMsg("Selecione ao menos 1 pedido livre (não vinculado a rota ativa) para despachar.");
+      return;
+    }
+
+    const pool = selectedCourierIds.length > 0
+      ? activeEligibleCouriers.filter((c) => selectedCourierIds.includes(c.id))
+      : activeEligibleCouriers;
+
+    if (pool.length === 0) {
+      setStatusMsg("Nenhum motoboy próprio ativo e disponível! Cadastre ou ative um motoboy em '+ Motoboy'.");
       return;
     }
 
@@ -488,56 +887,38 @@ export function DeliveryRoutesModal({
     setStatusMsg(null);
 
     try {
-      const availableCouriers = [...couriers];
-      while (availableCouriers.length < motoboyCount) {
-        const idx = availableCouriers.length + 1;
-        const created = await apiFetch<CourierDto>(
-          "/api/v1/delivery/couriers",
-          {
-            method: "POST",
-            body: JSON.stringify({
-              fullName: `Motoboy ${String(idx).padStart(2, "0")}`,
-              phone: `169999900${String(idx).padStart(2, "0")}`,
-              vehicleType: 1,
-              commissionMode: 1,
-              fixedCommissionAmount: 6.5
-            })
-          },
-          token
-        );
-        if (created.ok && created.data) availableCouriers.push(created.data);
-        else break;
-      }
-
-      if (availableCouriers.length === 0) {
-        setStatusMsg("Nenhum entregador disponível para vincular o romaneio.");
-        setGenerating(false);
-        return;
-      }
-
-      const buckets: (typeof selectedOrders)[] = Array.from(
-        { length: Math.min(motoboyCount, availableCouriers.length) },
-        () => []
-      );
+      const targetCouriers = pool.slice(0, Math.min(motoboyCount, pool.length));
+      const buckets: (typeof selectedOrders)[] = Array.from({ length: targetCouriers.length }, () => []);
       selectedOrders.forEach((order, idx) => buckets[idx % buckets.length].push(order));
 
       const results: GeneratedRoute[] = [];
       for (let b = 0; b < buckets.length; b++) {
         const group = buckets[b];
         if (group.length === 0) continue;
-        const courier = availableCouriers[b];
-        const stopsPayload = group.map((o, idx) => {
-          const [lat, lng] = pseudoCoordsFromText(o.deliveryAddressSummary || o.orderNumber, originLat, originLng, idx + b * 3);
-          return {
+        const courier = targetCouriers[b];
+
+        const stopsPayload: Array<{
+          orderId: string;
+          orderNumber: string;
+          customerName: string;
+          destinationAddress: string;
+          destinationLatitude: number;
+          destinationLongitude: number;
+          deliveryFee: number;
+        }> = [];
+        for (const o of group) {
+          let coords = resolveOrderCoords(o);
+          if (!coords) coords = await geocodeSingleOrder(o);
+          stopsPayload.push({
             orderId: o.id,
             orderNumber: o.orderNumber,
             customerName: o.customerName,
             destinationAddress: o.deliveryAddressSummary || "Endereço informado no pedido",
-            destinationLatitude: lat,
-            destinationLongitude: lng,
+            destinationLatitude: coords?.lat ?? originLat,
+            destinationLongitude: coords?.lng ?? originLng,
             deliveryFee: o.netDeliveryFee || 6
-          };
-        });
+          });
+        }
 
         const res = await apiFetch<{
           totalPlannedDistanceKm?: number;
@@ -575,16 +956,22 @@ export function DeliveryRoutesModal({
           }));
           results.push({
             courierName: courier.fullName,
+            courierPhone: courier.phone,
             color: ROUTE_COLORS[b % ROUTE_COLORS.length],
             stops: plannedStops,
-            estimatedKm: Number(res.data.totalPlannedDistanceKm ?? plannedStops.length * 2.1)
+            estimatedKm: Number(res.data.totalPlannedDistanceKm ?? 0)
           });
+        } else {
+          setStatusMsg(res.errorMessage || "Erro ao otimizar rota.");
         }
       }
 
-      setGeneratedRoutes(results);
-      setStatusMsg(`Rotas otimizadas geradas para ${results.length} motoboy(s) e despachadas no sistema.`);
-      await onRoutesGenerated();
+      if (results.length > 0) {
+        setGeneratedRoutes(results);
+        setStatusMsg(`Romaneio gerado para ${results.length} motoboy(s)! Clique em 'Iniciar Saída' quando o entregador sair.`);
+        await onRoutesGenerated();
+        await loadHubOps();
+      }
     } catch {
       setStatusMsg("Não foi possível gerar o romaneio otimizado.");
     } finally {
@@ -593,9 +980,11 @@ export function DeliveryRoutesModal({
   }
 
   function buildClientTrackingUrl(order: PedidoOrderItem): string {
-    const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
-    const last4 = (order.customerPhone || "").replace(/\D/g, "").slice(-4);
-    return `${origin}/loja/${hubOps?.storeSlug || storeSlug}?pedido=${encodeURIComponent(order.orderNumber)}${last4 ? `&tel=${last4}` : ""}`;
+    const slug = hubOps?.storeSlug || storeSlug || "acai-demo";
+    const base = typeof window !== "undefined" ? window.location.origin : "";
+    const digits = (order.customerPhone || "").replace(/\D/g, "");
+    const suffix = digits.length >= 4 ? `&tel=${encodeURIComponent(digits.slice(-4))}` : "";
+    return `${base}/loja/${slug}?pedido=${encodeURIComponent(order.orderNumber)}${suffix}`;
   }
 
   async function copyTrackingLink(order: PedidoOrderItem) {
@@ -604,7 +993,7 @@ export function DeliveryRoutesModal({
       if (typeof navigator !== "undefined" && navigator.clipboard) {
         await navigator.clipboard.writeText(url);
       }
-      setStatusMsg(`Link de rastreamento copiado para ${order.orderNumber}! Envie ao cliente pelo WhatsApp.`);
+      setStatusMsg(`Link de rastreamento copiado para ${order.orderNumber}!`);
     } catch {
       setStatusMsg(`Link gerado: ${url}`);
     }
@@ -612,42 +1001,65 @@ export function DeliveryRoutesModal({
 
   if (!open) return null;
 
-  const centerTile = latLngToTile(originLat, originLng, zoom);
-  const spanDeg = 0.08 * Math.pow(2, 14 - zoom);
+  // Projeção Web Mercator exata alinhada com os tiles 3x3 do OpenStreetMap
+  const originTileFloat = latLngToTileFloat(originLat, originLng, zoom);
+  const centerTile = { x: Math.floor(originTileFloat.tx), y: Math.floor(originTileFloat.ty) };
 
   function projectToPercent(lat: number, lng: number): { left: number; top: number } {
-    const left = Math.min(92, Math.max(8, 50 + ((lng - originLng) / spanDeg) * 42));
-    const top = Math.min(90, Math.max(10, 50 - ((lat - originLat) / spanDeg) * 42));
+    const pt = latLngToTileFloat(lat, lng, zoom);
+    const left = Math.min(96, Math.max(4, ((pt.tx - (centerTile.x - 1)) / 3) * 100));
+    const top = Math.min(96, Math.max(4, ((pt.ty - (centerTile.y - 1)) / 3) * 100));
     return { left, top };
   }
 
+  const gpsList = (hubOps?.gpsPositions || []).map((g) => {
+    const live = liveGpsMap[g.courierId];
+    return live
+      ? { ...g, hasLiveGps: true, latitude: live.lat, longitude: live.lng, lastPingUtc: live.updatedAt }
+      : g;
+  });
+
   const overdueOrders = deliveryOrders.filter((o) => formatElapsedMinutes(o.placedAtUtc) > slaTarget);
-  const totalCommissionDue = recentRuns.reduce((sum, r) => sum + r.courierCommissionAmount, 0);
+  const validRuns = recentRuns.filter((r) => r.status !== "Cancelled");
+  const totalCommissionDue = validRuns.reduce((sum, r) => sum + r.courierCommissionAmount, 0);
   const totalShiftRates = (hubOps?.shifts || []).filter((s) => s.active).reduce((sum, s) => sum + s.dailyRate, 0);
   const completedDeliveryCount = allDeliveryHistory.filter((o) => o.statusCode === 6).length;
+  const openOccurrences = occurrences.filter((o) => o.resolutionStatus === "Pending");
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-2 backdrop-blur-sm sm:p-4">
-      <div className="flex max-h-[94vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-rose-500/30 bg-[#140e24] text-white shadow-2xl">
+      <div className="flex max-h-[95vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-rose-500/30 bg-[#140e24] text-white shadow-2xl">
         {/* Top bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-5 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-4 py-3 sm:px-5">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-extrabold text-white">Central Logística, Rotas & Delivery</h2>
-              <span className="rounded-full bg-rose-600/25 px-2.5 py-0.5 text-[10px] font-extrabold text-rose-300">
-                12 Módulos Ativos
+              <h2 className="text-base font-extrabold text-white">Central Logística, Rotas & GPS Real</h2>
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-300">
+                <Radio className="h-3 w-3" /> {rtState === "connected" ? "GPS Ao Vivo Conectado" : "Frota Própria"}
               </span>
+              {openOccurrences.length > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-rose-600/30 px-2.5 py-0.5 text-[10px] font-extrabold text-rose-200">
+                  <AlertTriangle className="h-3 w-3" /> {openOccurrences.length} ocorrência(s)
+                </span>
+              )}
               {overdueOrders.length > 0 && (
                 <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-300">
-                  <Clock className="h-3 w-3" /> {overdueOrders.length} acima do SLA ({slaTarget}m)
+                  <Clock className="h-3 w-3" /> {overdueOrders.length} SLA ({slaTarget}m)
                 </span>
               )}
             </div>
             <p className="text-xs text-slate-300">
-              Roteirizador GPS, Despacho Automático, Hub Logístico, App Motoboy + Chat, Rastreio Cliente, Escalas/Diárias, Taxas e Confirmações.
+              Distribuição anti-duplicidade, transferência com recálculo, PIN de entrega, ocorrências e painel exclusivo /entregador.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={openNewCourierForm}
+              className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-extrabold text-emerald-200 hover:bg-emerald-500/25"
+            >
+              <Plus className="h-3.5 w-3.5" /> Motoboy
+            </button>
             <button
               type="button"
               disabled={generating}
@@ -666,12 +1078,12 @@ export function DeliveryRoutesModal({
         </div>
 
         {/* Navigation sub-tabs */}
-        <div className="flex flex-wrap items-center gap-1.5 border-b border-white/10 bg-[#1b1330] px-5 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-white/10 bg-[#1b1330] px-4 py-2.5 text-xs sm:px-5">
           {[
             { id: "routes" as const, label: "Roteirizador & GPS Ao Vivo", icon: Navigation },
-            { id: "orders_sla" as const, label: "SLA, Rastreio Cliente & Confirmações", icon: ShieldCheck },
-            { id: "courier_hub" as const, label: "App Motoboy + Chat, Escalas & Hub", icon: Truck },
-            { id: "analytics" as const, label: "Taxas, Financeiro, Integrações & BI", icon: TrendingUp }
+            { id: "orders_sla" as const, label: `SLA, PIN & Ocorrências (${openOccurrences.length})`, icon: ShieldCheck },
+            { id: "courier_hub" as const, label: `Frota Própria (${couriers.length}), Escalas & Chat`, icon: Truck },
+            { id: "analytics" as const, label: "Taxas, Auditoria & BI", icon: TrendingUp }
           ].map((t) => {
             const Icon = t.icon;
             return (
@@ -693,129 +1105,228 @@ export function DeliveryRoutesModal({
         </div>
 
         {statusMsg && (
-          <div className="border-b border-emerald-400/20 bg-emerald-950/70 px-5 py-2 text-xs font-semibold text-emerald-200">
-            {statusMsg}
+          <div className="flex items-center justify-between border-b border-emerald-400/20 bg-emerald-950/70 px-5 py-2 text-xs font-semibold text-emerald-200">
+            <span>{statusMsg}</span>
+            <button type="button" onClick={() => setStatusMsg(null)} className="text-emerald-300 underline">Ok</button>
+          </div>
+        )}
+
+        {/* Modal / Inline Form Cadastro Rápido ou Completo de Motoboy */}
+        {courierFormOpen && (
+          <form onSubmit={handleSaveCourier} className="border-b border-emerald-400/30 bg-[#1d1533] px-5 py-4 text-xs space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-3">
+                <h3 className="text-sm font-extrabold text-white">
+                  {editingCourierId ? "Editar Motoboy Próprio" : "Cadastrar Motoboy Próprio"}
+                </h3>
+                {!editingCourierId && (
+                  <button
+                    type="button"
+                    onClick={() => setCourierQuickMode((q) => !q)}
+                    className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-bold text-amber-300 hover:bg-white/20"
+                  >
+                    {courierQuickMode ? "Abrir Cadastro Completo" : "Usar Cadastro Rápido"}
+                  </button>
+                )}
+              </div>
+              <button type="button" onClick={() => setCourierFormOpen(false)} className="text-slate-300 hover:text-white">Cancelar</button>
+            </div>
+            <div className="grid gap-2.5 sm:grid-cols-4">
+              <input value={cName} onChange={(e) => setCName(e.target.value)} required placeholder="Nome completo *" className="rounded-lg border border-white/20 bg-[#140e24] px-3 py-1.5 text-white" />
+              <input value={cPhone} onChange={(e) => setCPhone(e.target.value)} required placeholder="WhatsApp com DDD *" className="rounded-lg border border-white/20 bg-[#140e24] px-3 py-1.5 font-mono text-white" />
+              <input value={cPlate} onChange={(e) => setCPlate(e.target.value.toUpperCase())} placeholder="Placa (ex: ABC-1D23)" className="rounded-lg border border-white/20 bg-[#140e24] px-3 py-1.5 font-mono text-white" />
+              <select value={cLinkedUserId} onChange={(e) => setCLinkedUserId(e.target.value)} className="rounded-lg border border-white/20 bg-[#140e24] px-3 py-1.5 text-white">
+                <option value="">Vincular conta login (/entregador)...</option>
+                {courierUsers.map((u) => (
+                  <option key={u.id} value={u.id}>{u.fullName} ({u.email})</option>
+                ))}
+              </select>
+
+              {!courierQuickMode && (
+                <>
+                  <select value={cVehicleType} onChange={(e) => setCVehicleType(e.target.value)} className="rounded-lg border border-white/20 bg-[#140e24] px-3 py-1.5 text-white">
+                    <option value="1">Moto</option>
+                    <option value="2">Bicicleta / E-bike</option>
+                    <option value="3">Carro Utilitário</option>
+                  </select>
+                  <select value={cCommMode} onChange={(e) => setCCommMode(e.target.value)} className="rounded-lg border border-white/20 bg-[#140e24] px-3 py-1.5 text-white">
+                    <option value="1">Comissão Fixa / Entrega</option>
+                    <option value="2">% do Frete</option>
+                    <option value="3">Mista (Fixa + %)</option>
+                    <option value="4">Por KM Rodado</option>
+                  </select>
+                  <input type="number" step="0.5" value={cFixedAmt} onChange={(e) => setCFixedAmt(e.target.value)} placeholder="Valor Fixo R$" className="rounded-lg border border-white/20 bg-[#140e24] px-3 py-1.5 font-mono text-white" />
+                  <input type="number" step="1" value={cPctAmt} onChange={(e) => setCPctAmt(e.target.value)} placeholder="% Frete" className="rounded-lg border border-white/20 bg-[#140e24] px-3 py-1.5 font-mono text-white" />
+                  <input type="number" step="0.5" value={cPerKmAmt} onChange={(e) => setCPerKmAmt(e.target.value)} placeholder="R$ por KM" className="rounded-lg border border-white/20 bg-[#140e24] px-3 py-1.5 font-mono text-white" />
+                  <input type="number" step="1" value={cDailyAmt} onChange={(e) => setCDailyAmt(e.target.value)} placeholder="Diária Base R$" className="rounded-lg border border-white/20 bg-[#140e24] px-3 py-1.5 font-mono text-white" />
+                  <input value={cDocNum} onChange={(e) => setCDocNum(e.target.value)} placeholder="CPF ou CNH (opc.)" className="rounded-lg border border-white/20 bg-[#140e24] px-3 py-1.5 font-mono text-white" />
+                  <input value={cPhotoUrl} onChange={(e) => setCPhotoUrl(e.target.value)} placeholder="URL Foto (opc.)" className="rounded-lg border border-white/20 bg-[#140e24] px-3 py-1.5 text-white" />
+                </>
+              )}
+            </div>
+            <button type="submit" className="rounded-lg bg-emerald-600 px-4 py-1.5 font-extrabold text-white hover:bg-emerald-500">
+              {editingCourierId ? "Salvar Alterações" : "Cadastrar Motoboy"}
+            </button>
+          </form>
+        )}
+
+        {/* Prompt Cancelamento de Rota */}
+        {cancelRunPrompt && (
+          <div className="flex flex-wrap items-center gap-2 border-b border-rose-500/40 bg-rose-950/60 px-5 py-3 text-xs">
+            <span className="font-bold text-rose-200">Cancelar rota {cancelRunPrompt.runCode}:</span>
+            <input value={cancelReason} onChange={(e) => setCancelReason(e.target.value)} placeholder="Motivo do cancelamento *" className="flex-1 rounded-lg border border-white/20 bg-[#140e24] px-3 py-1.5 text-white" />
+            <button type="button" onClick={() => void handleConfirmCancelRun()} className="rounded-lg bg-rose-600 px-3 py-1.5 font-bold text-white hover:bg-rose-500">Confirmar Cancelamento</button>
+            <button type="button" onClick={() => setCancelRunPrompt(null)} className="text-slate-300 underline">Voltar</button>
+          </div>
+        )}
+
+        {/* Prompt Transferência de Parada entre Motoboys */}
+        {transferTarget && (
+          <div className="flex flex-wrap items-center gap-2 border-b border-amber-500/40 bg-amber-950/50 px-5 py-3 text-xs">
+            <span className="font-bold text-amber-200">Transferir {transferTarget.orderNumber} para:</span>
+            <select value={transferCourierId} onChange={(e) => setTransferCourierId(e.target.value)} className="rounded-lg border border-white/20 bg-[#140e24] px-3 py-1.5 text-white">
+              <option value="">Escolha o novo motoboy...</option>
+              {activeEligibleCouriers
+                .filter((c) => c.id !== transferTarget.currentCourierId)
+                .map((c) => (
+                  <option key={c.id} value={c.id}>{c.fullName} ({c.status})</option>
+                ))}
+            </select>
+            <input value={transferReason} onChange={(e) => setTransferReason(e.target.value)} placeholder="Motivo da transferência" className="min-w-[160px] flex-1 rounded-lg border border-white/20 bg-[#140e24] px-3 py-1.5 text-white" />
+            <button type="button" disabled={!transferCourierId} onClick={() => void handleConfirmTransferStop()} className="rounded-lg bg-amber-500 px-3 py-1.5 font-extrabold text-slate-950 hover:bg-amber-400 disabled:opacity-50">Confirmar Transferência</button>
+            <button type="button" onClick={() => setTransferTarget(null)} className="text-slate-300 underline">Voltar</button>
           </div>
         )}
 
         {/* TAB 1: ROTEIRIZADOR & GPS */}
         {activeHubTab === "routes" && (
           <div className="grid flex-1 overflow-y-auto lg:grid-cols-12">
-            {/* Map Canvas */}
-            <div className="relative min-h-[380px] overflow-hidden bg-slate-200 lg:col-span-7">
-              <div className="absolute inset-0 grid grid-cols-3 grid-rows-3 opacity-90">
-                {[-1, 0, 1].flatMap((dy) =>
-                  [-1, 0, 1].map((dx) => (
-                    <img
-                      key={`${zoom}-${dx}-${dy}`}
-                      src={`https://tile.openstreetmap.org/${zoom}/${centerTile.x + dx}/${centerTile.y + dy}.png`}
-                      alt=""
-                      className="h-full w-full object-cover"
-                      onError={(e) => {
-                        (e.currentTarget as HTMLImageElement).style.opacity = "0";
-                      }}
-                    />
-                  ))
-                )}
-              </div>
-              <div
-                className="pointer-events-none absolute inset-0"
-                style={{
-                  backgroundImage:
-                    "linear-gradient(to right, rgba(15,23,42,0.08) 1px, transparent 1px), linear-gradient(to bottom, rgba(15,23,42,0.08) 1px, transparent 1px)",
-                  backgroundSize: "40px 40px"
-                }}
-              />
-
-              {/* Zoom + Filter overlay */}
-              <div className="absolute left-3 top-3 z-20 flex flex-col gap-2">
-                <div className="flex flex-col overflow-hidden rounded-lg border border-slate-300 bg-white text-slate-900 shadow w-fit">
-                  <button type="button" onClick={() => setZoom((z) => Math.min(16, z + 1))} className="border-b border-slate-200 px-2.5 py-1 text-sm font-bold hover:bg-slate-100">+</button>
-                  <button type="button" onClick={() => setZoom((z) => Math.max(12, z - 1))} className="px-2.5 py-1 text-sm font-bold hover:bg-slate-100">-</button>
+            {/* Map Canvas com aspect 1:1 para projeção exata dos pins OSM */}
+            <div className="relative flex min-h-[380px] items-center justify-center overflow-hidden bg-slate-200 lg:col-span-7">
+              <div className="relative aspect-square w-full max-w-[680px] overflow-hidden bg-slate-200">
+                <div className="absolute inset-0 grid grid-cols-3 grid-rows-3 opacity-95">
+                  {[-1, 0, 1].flatMap((dy) =>
+                    [-1, 0, 1].map((dx) => (
+                      <img
+                        key={`${zoom}-${dx}-${dy}`}
+                        src={`https://tile.openstreetmap.org/${zoom}/${centerTile.x + dx}/${centerTile.y + dy}.png`}
+                        alt=""
+                        className="h-full w-full object-fill"
+                        onError={(e) => {
+                          (e.currentTarget as HTMLImageElement).style.opacity = "0";
+                        }}
+                      />
+                    ))
+                  )}
                 </div>
-                <select
-                  value={filterMode}
-                  onChange={(e) => setFilterMode(e.target.value as typeof filterMode)}
-                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-800 shadow"
-                >
-                  <option value="ACTIVE">Todos Ativos ({deliveryOrders.length})</option>
-                  <option value="READY">Prontos p/ Despacho</option>
-                  <option value="DISPATCHED">Em Entrega</option>
-                </select>
-              </div>
 
-              <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="pointer-events-none absolute inset-0 z-10 h-full w-full">
-                {generatedRoutes.map((route, rIdx) => {
-                  const originPos = projectToPercent(originLat, originLng);
-                  const pts = [
-                    `${originPos.left},${originPos.top}`,
-                    ...route.stops.map((s) => {
-                      const p = projectToPercent(s.lat, s.lng);
-                      return `${p.left},${p.top}`;
-                    })
-                  ].join(" ");
+                {/* Zoom + Filter overlay */}
+                <div className="absolute left-3 top-3 z-20 flex flex-col gap-2">
+                  <div className="flex w-fit flex-col overflow-hidden rounded-lg border border-slate-300 bg-white text-slate-900 shadow">
+                    <button type="button" onClick={() => setZoom((z) => Math.min(16, z + 1))} className="border-b border-slate-200 px-2.5 py-1 text-sm font-bold hover:bg-slate-100">+</button>
+                    <button type="button" onClick={() => setZoom((z) => Math.max(12, z - 1))} className="px-2.5 py-1 text-sm font-bold hover:bg-slate-100">-</button>
+                  </div>
+                  <select
+                    value={filterMode}
+                    onChange={(e) => setFilterMode(e.target.value as typeof filterMode)}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-800 shadow"
+                  >
+                    <option value="ACTIVE">Ativos ({deliveryOrders.length})</option>
+                    <option value="READY">Prontos</option>
+                    <option value="DISPATCHED">Em Entrega</option>
+                  </select>
+                  {unmappedCount > 0 && (
+                    <button
+                      type="button"
+                      disabled={geocodingPending}
+                      onClick={() => void handleGeocodePendingOrders()}
+                      className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-slate-950 shadow hover:bg-amber-400 disabled:opacity-50"
+                    >
+                      <MapPin className="h-3 w-3" /> {geocodingPending ? "Buscando GPS..." : `Geocodificar (${unmappedCount})`}
+                    </button>
+                  )}
+                </div>
+
+                <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="pointer-events-none absolute inset-0 z-10 h-full w-full">
+                  {generatedRoutes.map((route, rIdx) => {
+                    const originPos = projectToPercent(originLat, originLng);
+                    const pts = [
+                      `${originPos.left},${originPos.top}`,
+                      ...route.stops.map((s) => {
+                        const p = projectToPercent(s.lat, s.lng);
+                        return `${p.left},${p.top}`;
+                      })
+                    ].join(" ");
+                    return (
+                      <polyline key={rIdx} points={pts} fill="none" stroke={route.color} strokeWidth="0.9" strokeDasharray="2 1" />
+                    );
+                  })}
+                </svg>
+
+                {/* Store Origin */}
+                {(() => {
+                  const p = projectToPercent(originLat, originLng);
                   return (
-                    <polyline key={rIdx} points={pts} fill="none" stroke={route.color} strokeWidth="0.9" strokeDasharray="2 1" />
+                    <div style={{ left: `${p.left}%`, top: `${p.top}%` }} className="absolute z-20 -translate-x-1/2 -translate-y-1/2" title={`${storeName} (Ponto de Partida)`}>
+                      <div className="flex h-10 w-10 items-center justify-center rounded-full border-2 border-white bg-violet-700 text-[10px] font-extrabold text-white shadow-lg">LOJA</div>
+                    </div>
+                  );
+                })()}
+
+                {/* Live Courier GPS Markers */}
+                {gpsList
+                  .filter((g) => g.hasLiveGps && g.latitude != null && g.longitude != null)
+                  .map((g) => {
+                    const p = projectToPercent(g.latitude!, g.longitude!);
+                    return (
+                      <div
+                        key={g.courierId}
+                        style={{ left: `${p.left}%`, top: `${p.top}%` }}
+                        className="absolute z-30 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white shadow-md"
+                        title={`${g.courierName} · GPS ao vivo${g.lastPingUtc ? ` (${new Date(g.lastPingUtc).toLocaleTimeString("pt-BR")})` : ""}`}
+                      >
+                        🏍 {g.courierName.split(" ")[0]}
+                      </div>
+                    );
+                  })}
+
+                {/* Real Coordinate Order Stop Pins (somente pedidos ativos) */}
+                {stopsWithRealCoords.map(({ order, lat, lng }, idx) => {
+                  const p = projectToPercent(lat, lng);
+                  const isAssigned = activeOrderSet.has(order.id);
+                  const isSelected = !isAssigned && !excludedOrderIds.includes(order.id);
+                  return (
+                    <button
+                      key={order.id}
+                      type="button"
+                      onClick={() => { if (!isAssigned) toggleOne(order.id); }}
+                      style={{ left: `${p.left}%`, top: `${p.top}%` }}
+                      className={`absolute z-20 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white px-2 py-1 text-[10px] font-bold shadow-md transition ${
+                        isAssigned
+                          ? "bg-violet-600 text-white"
+                          : isSelected
+                            ? "bg-amber-500 text-slate-950"
+                            : "bg-slate-600 text-white opacity-60"
+                      }`}
+                      title={`${order.orderNumber} · ${order.customerName} (${lat}, ${lng})`}
+                    >
+                      #{idx + 1} · {order.orderNumber.slice(-4)}
+                    </button>
                   );
                 })}
-              </svg>
+              </div>
 
-              {/* Store Origin */}
-              {(() => {
-                const p = projectToPercent(originLat, originLng);
-                return (
-                  <div style={{ left: `${p.left}%`, top: `${p.top}%` }} className="absolute z-20 -translate-x-1/2 -translate-y-1/2" title={`${storeName} (Ponto de Partida)`}>
-                    <div className="flex h-10 w-10 items-center justify-center rounded-full border-2 border-white bg-violet-700 text-[10px] font-extrabold text-white shadow-lg">LOJA</div>
-                  </div>
-                );
-              })()}
-
-              {/* Live Courier GPS Markers */}
-              {(hubOps?.gpsPositions || []).map((g) => {
-                const p = projectToPercent(g.latitude, g.longitude);
-                return (
-                  <div
-                    key={g.courierId}
-                    style={{ left: `${p.left}%`, top: `${p.top}%` }}
-                    className="absolute z-20 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white shadow-md"
-                    title={`${g.courierName} · GPS ativo (${g.batteryPct}% bateria)`}
-                  >
-                    🏍 {g.courierName.split(" ")[0]}
-                  </div>
-                );
-              })}
-
-              {/* Order Stop Pins */}
-              {stopsWithCoords.map(({ order, lat, lng }, idx) => {
-                const p = projectToPercent(lat, lng);
-                const isSelected = !excludedOrderIds.includes(order.id);
-                return (
-                  <button
-                    key={order.id}
-                    type="button"
-                    onClick={() => toggleOne(order.id)}
-                    style={{ left: `${p.left}%`, top: `${p.top}%` }}
-                    className={`absolute z-20 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white px-2 py-1 text-[10px] font-bold shadow-md transition ${
-                      isSelected ? "bg-amber-500 text-slate-950" : "bg-slate-600 text-white opacity-60"
-                    }`}
-                    title={`${order.orderNumber} · ${order.customerName}`}
-                  >
-                    #{idx + 1} · {order.orderNumber.slice(-4)}
-                  </button>
-                );
-              })}
-
-              <div className="absolute bottom-2 right-2 z-20 rounded bg-white/90 px-2 py-0.5 text-[10px] font-bold text-slate-800 shadow">
-                Rastreamento GPS Ao Vivo · {couriers.length} entregador(es) · Zoom {zoom}x
+              <div className="absolute bottom-2 right-2 z-20 rounded bg-white/95 px-2.5 py-1 text-[10px] font-bold text-slate-800 shadow">
+                {stopsWithRealCoords.length} pin(s) reais · {gpsList.filter((g) => g.hasLiveGps).length} moto(s) GPS · Zoom {zoom}x
               </div>
             </div>
 
             {/* Right Routing Sidebar */}
-            <div className="flex flex-col gap-3 border-l border-white/10 p-5 lg:col-span-5">
+            <div className="flex flex-col gap-3 border-t border-white/10 p-4 sm:p-5 lg:col-span-5 lg:border-l lg:border-t-0">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-amber-300">Roteirizador Inteligente</h3>
+                <h3 className="text-sm font-bold text-amber-300">Roteirizador Frota Própria</h3>
                 <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] text-slate-200">
-                  {selectedOrders.length} de {deliveryOrders.length} selecionadas
+                  {selectedOrders.length} livres / {deliveryOrders.length} ativos
                 </span>
               </div>
 
@@ -825,11 +1336,11 @@ export function DeliveryRoutesModal({
                 <div className="text-xs text-slate-300">{storeAddress}</div>
               </div>
 
-              <div className="rounded-xl border border-white/10 bg-white/5 p-3">
+              <div className="rounded-xl border border-white/10 bg-white/5 p-3 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <div>
-                    <div className="text-xs font-bold text-white">Frota na Rota</div>
-                    <div className="text-[11px] text-slate-300">Dividir paradas entre quantos motoboys?</div>
+                    <div className="text-xs font-bold text-white">Motoboys Disponíveis ({activeEligibleCouriers.length})</div>
+                    <div className="text-[11px] text-slate-300">Quantos entregadores ou seleção manual</div>
                   </div>
                   <label className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
                     <input
@@ -840,15 +1351,42 @@ export function DeliveryRoutesModal({
                     Auto-despacho
                   </label>
                 </div>
-                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+
+                {activeEligibleCouriers.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {activeEligibleCouriers.map((c) => {
+                      const picked = selectedCourierIds.includes(c.id);
+                      return (
+                        <button
+                          key={c.id}
+                          type="button"
+                          onClick={() =>
+                            setSelectedCourierIds((prev) =>
+                              prev.includes(c.id) ? prev.filter((x) => x !== c.id) : [...prev, c.id]
+                            )
+                          }
+                          className={`rounded-full border px-2 py-0.5 text-[10px] font-bold transition ${
+                            picked
+                              ? "border-emerald-400 bg-emerald-500/25 text-emerald-200"
+                              : "border-white/15 bg-white/5 text-slate-300 hover:bg-white/10"
+                          }`}
+                        >
+                          {picked ? "✓ " : ""}{c.fullName.split(" ")[0]} ({c.status === "Available" ? "Livre" : c.status})
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
                   <div className="flex items-center overflow-hidden rounded-lg border border-white/15 bg-[#1b1330]">
                     <button type="button" onClick={() => setMotoboyCount((c) => Math.max(1, c - 1))} className="px-3 py-1.5 text-sm font-bold hover:bg-white/10">-</button>
-                    <span className="w-8 text-center font-mono text-sm font-bold">{motoboyCount}</span>
+                    <span className="w-8 text-center font-mono text-sm font-bold">{selectedCourierIds.length > 0 ? selectedCourierIds.length : motoboyCount}</span>
                     <button type="button" onClick={() => setMotoboyCount((c) => Math.min(8, c + 1))} className="px-3 py-1.5 text-sm font-bold hover:bg-white/10">+</button>
                   </div>
                   <button
                     type="button"
-                    disabled={generating}
+                    disabled={generating || selectedOrders.length === 0}
                     onClick={() => void handleGenerateRoutes()}
                     className="flex-1 rounded-lg bg-violet-600 px-4 py-2 text-xs font-bold text-white hover:bg-violet-500 disabled:opacity-50"
                   >
@@ -858,33 +1396,48 @@ export function DeliveryRoutesModal({
               </div>
 
               <div className="flex items-center justify-between pt-1 text-xs">
-                <span className="font-semibold text-slate-200">Selecione as paradas:</span>
+                <span className="font-semibold text-slate-200">Pedidos disponíveis p/ rota:</span>
                 <label className="flex cursor-pointer items-center gap-1.5 text-slate-200">
                   <input type="checkbox" checked={allChecked} onChange={toggleAll} className="h-3.5 w-3.5 rounded accent-violet-500" />
-                  Todos
+                  Todos livres
                 </label>
               </div>
 
               {deliveryOrders.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-white/15 p-4 text-center text-xs text-slate-400">
-                  Nenhum pedido de delivery ativo para o filtro selecionado.
+                  Nenhum pedido de delivery ativo no momento.
                 </div>
               ) : (
                 <div className="max-h-40 space-y-1.5 overflow-y-auto pr-1">
                   {deliveryOrders.map((order) => {
-                    const checked = !excludedOrderIds.includes(order.id);
+                    const inRun = activeOrderSet.has(order.id);
+                    const checked = !inRun && !excludedOrderIds.includes(order.id);
                     const elapsed = formatElapsedMinutes(order.placedAtUtc);
                     const late = elapsed > slaTarget;
+                    const hasRealGps = Boolean(resolveOrderCoords(order));
                     return (
-                      <label key={order.id} className="flex cursor-pointer items-start justify-between gap-2 rounded-lg border border-white/10 bg-white/5 px-3 py-2 text-xs hover:bg-white/10">
+                      <label
+                        key={order.id}
+                        className={`flex items-start justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                          inRun
+                            ? "cursor-not-allowed border-violet-500/30 bg-violet-950/30 opacity-70"
+                            : "cursor-pointer border-white/10 bg-white/5 hover:bg-white/10"
+                        }`}
+                      >
                         <div className="flex items-start gap-2">
-                          <input type="checkbox" checked={checked} onChange={() => toggleOne(order.id)} className="mt-0.5 h-3.5 w-3.5 rounded accent-violet-500" />
+                          <input
+                            type="checkbox"
+                            disabled={inRun}
+                            checked={checked}
+                            onChange={() => toggleOne(order.id)}
+                            className="mt-0.5 h-3.5 w-3.5 rounded accent-violet-500"
+                          />
                           <div>
-                            <div className="flex items-center gap-1.5 font-bold text-white">
+                            <div className="flex flex-wrap items-center gap-1.5 font-bold text-white">
                               <span>{order.orderNumber} · {order.customerName}</span>
-                              <span className={`rounded px-1.5 py-0.5 text-[9px] font-extrabold ${late ? "bg-rose-600 text-white" : "bg-emerald-500/20 text-emerald-300"}`}>
-                                {elapsed}m
-                              </span>
+                              <span className={`rounded px-1.5 py-0.5 text-[9px] font-extrabold ${late ? "bg-rose-600 text-white" : "bg-emerald-500/20 text-emerald-300"}`}>{elapsed}m</span>
+                              {inRun && <span className="rounded bg-violet-600/40 px-1.5 py-0.5 text-[9px] font-bold text-violet-200">Em rota ativa</span>}
+                              {!hasRealGps && <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-300">Sem GPS</span>}
                             </div>
                             <div className="text-[11px] text-slate-300">{order.deliveryAddressSummary || "Endereço de entrega"}</div>
                           </div>
@@ -898,20 +1451,18 @@ export function DeliveryRoutesModal({
 
               {generatedRoutes.length > 0 && (
                 <div className="space-y-2 border-t border-white/10 pt-3">
-                  <div className="text-xs font-bold text-white">Romaneios Gerados</div>
+                  <div className="text-xs font-bold text-white">Últimas Rotas Otimizadas</div>
                   {generatedRoutes.map((route, idx) => {
                     const waypoints = route.stops.map((s) => encodeURIComponent(s.address)).join("/");
                     const mapsUrl = `https://www.google.com/maps/dir/${encodeURIComponent(storeAddress)}/${waypoints}`;
                     return (
-                      <div key={idx} className="rounded-xl border border-white/15 bg-[#1d1533] p-3 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold" style={{ color: route.color }}>
-                            {route.courierName} · {route.stops.length} parada(s) · ~{route.estimatedKm.toFixed(1)} km
-                          </span>
-                          <a href={mapsUrl} target="_blank" rel="noreferrer" className="rounded bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-white/20">
-                            Abrir GPS Maps
-                          </a>
-                        </div>
+                      <div key={idx} className="rounded-xl border border-white/15 bg-[#1d1533] p-2.5 text-xs flex items-center justify-between gap-2">
+                        <span className="font-bold" style={{ color: route.color }}>
+                          {route.courierName} · {route.stops.length} parada(s) · ~{route.estimatedKm.toFixed(1)} km
+                        </span>
+                        <a href={mapsUrl} target="_blank" rel="noreferrer" className="rounded bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-white hover:bg-white/20">
+                          Google Maps
+                        </a>
                       </div>
                     );
                   })}
@@ -920,39 +1471,79 @@ export function DeliveryRoutesModal({
 
               {recentRuns.length > 0 && (
                 <div className="space-y-2 border-t border-white/10 pt-3">
-                  <div className="text-xs font-bold text-white">Romaneios & Baixa dos Entregadores ({recentRuns.length})</div>
-                  <div className="max-h-48 space-y-2 overflow-y-auto pr-1">
+                  <div className="text-xs font-bold text-white">Romaneios, Reordenação & Transferências ({recentRuns.length})</div>
+                  <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
                     {recentRuns.map((run) => {
-                      const courierName = couriers.find((c) => c.id === run.courierId)?.fullName || "Motoboy";
-                      const isDone = run.status === "Completed" || run.stops.every((s) => s.status !== "Pending");
+                      const courierObj = couriers.find((c) => c.id === run.courierId);
+                      const courierName = courierObj?.fullName || "Motoboy";
+                      const isCancelled = run.status === "Cancelled";
+                      const isDone = isCancelled || run.status === "Completed" || run.stops.every((s) => s.status !== "Pending");
+                      const pendingStops = run.stops.filter((s) => s.status === "Pending");
                       return (
                         <div key={run.id} className="rounded-xl border border-white/15 bg-[#1b1330] p-2.5 text-xs">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
                             <div>
                               <span className="font-extrabold text-amber-300">{run.runCode}</span>
                               <span className="ml-2 font-bold text-white">{courierName}</span>
                               <span className="ml-2 text-[11px] text-slate-300">· {run.totalEstimatedDistanceKm.toFixed(1)} km · R$ {run.courierCommissionAmount.toFixed(2)}</span>
                             </div>
-                            <div className="flex flex-wrap items-center gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1">
                               {!isDone && run.status !== "InTransit" && (
-                                <button type="button" disabled={settlingId === run.id} onClick={() => void handleStartRun(run.id)} className="rounded-lg bg-violet-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-violet-500">Iniciar Saída</button>
+                                <button type="button" disabled={settlingId === run.id} onClick={() => void handleStartRun(run.id)} className="rounded bg-violet-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-violet-500">Iniciar Saída</button>
                               )}
                               {!isDone && (
-                                <button type="button" disabled={settlingId === run.id} onClick={() => void handleCompleteAllRun(run.id)} className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[10px] font-extrabold text-white hover:bg-emerald-500">Baixa Total ✓</button>
+                                <>
+                                  <button type="button" disabled={settlingId === run.id} onClick={() => void handleCompleteAllRun(run.id)} className="rounded bg-emerald-600 px-2 py-1 text-[10px] font-extrabold text-white hover:bg-emerald-500">Baixa Total ✓</button>
+                                  <a href={buildCourierWhatsAppShareUrl(courierObj?.phone, storeName, run)} target="_blank" rel="noreferrer" className="rounded bg-emerald-700/40 px-2 py-1 text-[10px] font-bold text-emerald-200 hover:bg-emerald-700/60" title="Enviar rota no WhatsApp do motoboy">WA</a>
+                                  <button type="button" onClick={() => setCancelRunPrompt({ runId: run.id, runCode: run.runCode })} className="rounded bg-rose-700/40 px-2 py-1 text-[10px] font-bold text-rose-200 hover:bg-rose-700">Cancelar</button>
+                                </>
                               )}
-                              {isDone && <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">Concluída ✓</span>}
+                              {isCancelled && <span className="rounded-full bg-rose-500/20 px-2 py-0.5 text-[10px] font-bold text-rose-300">Cancelada</span>}
+                              {!isCancelled && isDone && <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">Concluída ✓</span>}
                             </div>
                           </div>
                           <ul className="mt-2 space-y-1">
                             {run.stops.map((st) => (
-                              <li key={st.id} className="flex items-center justify-between gap-2 rounded bg-white/5 px-2 py-1 text-[11px]">
-                                <span className={st.status === "Delivered" ? "text-emerald-300 line-through" : "text-slate-200"}>
+                              <li key={st.id} className="flex flex-wrap items-center justify-between gap-1.5 rounded bg-white/5 px-2 py-1 text-[11px]">
+                                <span className={st.status === "Delivered" ? "text-emerald-300 line-through" : st.status === "Failed" || st.status === "Cancelled" ? "text-rose-300" : "text-slate-200"}>
                                   {st.stopSequence}. {st.orderNumber} · {st.customerName}
                                 </span>
-                                {st.status === "Delivered" ? (
-                                  <span className="font-bold text-emerald-400">Entregue ✓</span>
+                                {st.status === "Pending" ? (
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    {pendingStops.length > 1 && (
+                                      <>
+                                        <button type="button" onClick={() => void handleMoveStopOrder(run, st.id, -1)} className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] hover:bg-white/20" title="Subir parada"><ArrowUpDown className="inline h-3 w-3" />▲</button>
+                                        <button type="button" onClick={() => void handleMoveStopOrder(run, st.id, 1)} className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] hover:bg-white/20" title="Descer parada">▼</button>
+                                      </>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setTransferTarget({ runId: run.id, stopId: st.id, orderNumber: st.orderNumber, currentCourierId: run.courierId });
+                                        setTransferCourierId("");
+                                      }}
+                                      className="rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 hover:bg-amber-500/40"
+                                      title="Transferir para outro motoboy"
+                                    >
+                                      <Repeat className="inline h-3 w-3" /> Transferir
+                                    </button>
+                                    {hubOps?.settings.requireDeliveryPin && (
+                                      <input
+                                        value={confirmCodes[st.id] || ""}
+                                        onChange={(e) => setConfirmCodes({ ...confirmCodes, [st.id]: e.target.value })}
+                                        placeholder="PIN"
+                                        className="w-14 rounded border border-white/20 bg-[#140e24] px-1.5 py-0.5 font-mono text-[10px] text-white"
+                                      />
+                                    )}
+                                    <button type="button" disabled={settlingId === st.id} onClick={() => void handleResolveStop(run.id, st.id, false)} className="rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-500">Baixar</button>
+                                    {hubOps?.settings.requireDeliveryPin && (
+                                      <button type="button" disabled={settlingId === st.id} onClick={() => void handleResolveStop(run.id, st.id, true)} className="rounded bg-slate-700 px-1.5 py-0.5 text-[9px] font-bold text-slate-200 hover:bg-slate-600" title="Confirmar sem PIN com registro administrativo">Admin</button>
+                                    )}
+                                  </div>
                                 ) : (
-                                  <button type="button" disabled={settlingId === st.id} onClick={() => void handleResolveStop(run.id, st.id)} className="rounded bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-500">Baixar</button>
+                                  <span className={`font-bold ${st.status === "Delivered" ? "text-emerald-400" : "text-rose-300"}`}>
+                                    {st.status === "Delivered" ? "Entregue ✓" : st.status}
+                                  </span>
                                 )}
                               </li>
                             ))}
@@ -967,12 +1558,12 @@ export function DeliveryRoutesModal({
           </div>
         )}
 
-        {/* TAB 2: SLA, RASTREAMENTO PARA CLIENTE & CONFIRMAÇÕES */}
+        {/* TAB 2: SLA, PIN, RASTREAMENTO CLIENTE & OCORRÊNCIAS */}
         {activeHubTab === "orders_sla" && (
           <div className="flex-1 space-y-5 overflow-y-auto p-5 text-xs">
             <div className="grid gap-3 sm:grid-cols-4">
               <div className="rounded-xl border border-white/10 bg-white/5 p-3.5">
-                <p className="text-[10px] font-bold uppercase text-slate-400">Meta Cronômetro SLA</p>
+                <p className="text-[10px] font-bold uppercase text-slate-400">Meta SLA</p>
                 <div className="mt-1 flex items-center gap-2">
                   <input
                     type="number"
@@ -985,25 +1576,62 @@ export function DeliveryRoutesModal({
                   <span className="text-slate-300">minutos</span>
                 </div>
               </div>
-              <div className="rounded-xl border border-white/10 bg-white/5 p-3.5">
-                <p className="text-[10px] font-bold uppercase text-slate-400">Pedidos em Atraso SLA</p>
-                <p className="mt-1 text-xl font-extrabold text-rose-400">{overdueOrders.length}</p>
+              <div className="rounded-xl border border-white/10 bg-white/5 p-3.5 space-y-1.5">
+                <p className="text-[10px] font-bold uppercase text-slate-400">Regras de Confirmação</p>
+                <label className="flex items-center gap-2 font-bold text-emerald-300">
+                  <input type="checkbox" checked={hubOps?.settings.requireDeliveryPin ?? true} onChange={(e) => void handleSaveHubSettings({ requireDeliveryPin: e.target.checked })} />
+                  Exigir PIN do Cliente
+                </label>
+                <label className="flex items-center gap-2 font-bold text-sky-300">
+                  <input type="checkbox" checked={Boolean(hubOps?.settings.requireDeliveryPhoto)} onChange={(e) => void handleSaveHubSettings({ requireDeliveryPhoto: e.target.checked })} />
+                  Foto Opcional/Exigida
+                </label>
+              </div>
+              <div className="rounded-xl border border-white/10 bg-white/5 p-3.5 space-y-1.5">
+                <p className="text-[10px] font-bold uppercase text-slate-400">Notificações & Atrasos</p>
+                <label className="flex items-center gap-2 font-bold text-amber-300">
+                  <input type="checkbox" checked={hubOps?.settings.whatsappNotifyOnDispatch ?? true} onChange={(e) => void handleSaveHubSettings({ whatsappNotifyOnDispatch: e.target.checked })} />
+                  WhatsApp ao Sair (com PIN)
+                </label>
+                <p className="text-[11px] font-bold text-rose-400">{overdueOrders.length} em atraso · {openOccurrences.length} ocorrências</p>
               </div>
               <div className="rounded-xl border border-white/10 bg-white/5 p-3.5">
-                <p className="text-[10px] font-bold uppercase text-slate-400">Entregas Confirmadas</p>
+                <p className="text-[10px] font-bold uppercase text-slate-400">Confirmadas / Concluídas</p>
                 <p className="mt-1 text-xl font-extrabold text-emerald-400">{hubOps?.confirmations.length ?? completedDeliveryCount}</p>
-              </div>
-              <div className="rounded-xl border border-white/10 bg-white/5 p-3.5">
-                <p className="text-[10px] font-bold uppercase text-slate-400">Links Rastreio Cliente</p>
-                <p className="mt-1 text-[11px] font-semibold text-violet-300">Link direto `/loja/{hubOps?.storeSlug || storeSlug}?pedido=...` ativo</p>
               </div>
             </div>
 
+            {occurrences.length > 0 && (
+              <div className="space-y-2 rounded-xl border border-rose-500/30 bg-rose-950/20 p-4">
+                <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-rose-200">
+                  <AlertTriangle className="h-4 w-4 text-rose-400" /> Ocorrências de Entrega ({occurrences.length})
+                </h3>
+                <div className="grid gap-2 md:grid-cols-2">
+                  {occurrences.map((occ) => (
+                    <div key={occ.id} className="rounded-xl border border-white/15 bg-[#1b1330] p-3 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <p className="font-extrabold text-white">{occ.orderNumber} · {occ.courierName}</p>
+                        <p className="text-amber-300 font-bold">{occ.reasonLabel}</p>
+                        <p className="text-[11px] text-slate-300">{occ.details}</p>
+                        <p className="text-[10px] text-slate-400">{new Date(occ.reportedAtUtc).toLocaleString("pt-BR")} · Status: {occ.resolutionStatus}</p>
+                      </div>
+                      {occ.resolutionStatus === "Pending" && (
+                        <div className="flex flex-col gap-1">
+                          <button type="button" onClick={() => void handleResolveOccurrence(occ.id, 2)} className="rounded bg-amber-500 px-2.5 py-1 text-[10px] font-extrabold text-slate-950 hover:bg-amber-400">Reenviar p/ Fila</button>
+                          <button type="button" onClick={() => void handleResolveOccurrence(occ.id, 3)} className="rounded bg-rose-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-rose-500">Devolver / Cancelar</button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="space-y-2.5">
-              <h3 className="text-sm font-extrabold text-white">Cronômetro de Prazo, Link do Cliente & Confirmação de Entrega</h3>
+              <h3 className="text-sm font-extrabold text-white">Cronômetro SLA, PIN, Rastreio Cliente & Baixa Direta</h3>
               {deliveryOrders.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-white/15 p-6 text-center text-slate-400">
-                  Nenhum pedido de delivery ativo no momento. Crie um pedido pelo cardápio `/loja/{hubOps?.storeSlug || storeSlug}` ou simule em `/integracoes`.
+                  Nenhum pedido de delivery ativo no momento.
                 </div>
               ) : (
                 <div className="grid gap-3 md:grid-cols-2">
@@ -1015,11 +1643,13 @@ export function DeliveryRoutesModal({
                       <div key={ord.id} className={`rounded-xl border p-4 ${isLate ? "border-rose-500/60 bg-rose-950/30" : "border-white/15 bg-white/5"}`}>
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div>
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <span className="font-extrabold text-white">{ord.orderNumber}</span>
-                              <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-slate-200">{ord.channel}</span>
+                              {ord.deliveryPinCode && (
+                                <span className="rounded bg-indigo-500/30 px-2 py-0.5 font-mono text-[10px] font-extrabold text-indigo-200">PIN: {ord.deliveryPinCode}</span>
+                              )}
                               <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-extrabold ${isLate ? "bg-rose-600 text-white" : "bg-emerald-500/20 text-emerald-300"}`}>
-                                <Clock className="h-3 w-3" /> {elapsed} min {isLate ? "· ATRASADO" : "· NO PRAZO"}
+                                <Clock className="h-3 w-3" /> {elapsed} min
                               </span>
                             </div>
                             <p className="mt-1 font-semibold text-slate-200">{ord.customerName} · {ord.customerPhone}</p>
@@ -1029,34 +1659,33 @@ export function DeliveryRoutesModal({
                         </div>
 
                         <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-white/10 pt-3">
-                          <button
-                            type="button"
-                            onClick={() => void copyTrackingLink(ord)}
-                            className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-violet-500"
-                          >
-                            <Copy className="h-3.5 w-3.5" /> Copiar Link Cliente
+                          <button type="button" onClick={() => void copyTrackingLink(ord)} className="inline-flex items-center gap-1 rounded-lg bg-violet-600 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-violet-500">
+                            <Copy className="h-3.5 w-3.5" /> Link Cliente
                           </button>
-                          <a
-                            href={trackUrl}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 rounded-lg border border-white/20 bg-white/5 px-2.5 py-1.5 text-[11px] font-bold text-slate-200 hover:bg-white/10"
-                          >
-                            <ExternalLink className="h-3.5 w-3.5" /> Abrir Rastreio
+                          <a href={trackUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-lg border border-white/20 bg-white/5 px-2.5 py-1.5 text-[11px] font-bold text-slate-200 hover:bg-white/10">
+                            <ExternalLink className="h-3.5 w-3.5" /> Abrir
                           </a>
                           <input
                             value={confirmCodes[ord.id] || ""}
                             onChange={(e) => setConfirmCodes({ ...confirmCodes, [ord.id]: e.target.value })}
-                            placeholder="PIN / Cód. Confirmação (opc.)"
-                            className="w-36 rounded-lg border border-white/20 bg-[#1b1330] px-2 py-1 text-[11px] text-white"
+                            placeholder="PIN do cliente"
+                            className="w-28 rounded-lg border border-white/20 bg-[#1b1330] px-2 py-1 font-mono text-[11px] text-white"
                           />
                           <button
                             type="button"
                             disabled={settlingId === ord.id}
-                            onClick={() => void handleConfirmOrderDelivery(ord)}
+                            onClick={() => void handleConfirmOrderDelivery(ord, false)}
                             className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-extrabold text-white hover:bg-emerald-500"
                           >
-                            <CheckCircle2 className="h-3.5 w-3.5" /> Confirmar Entrega
+                            <CheckCircle2 className="h-3.5 w-3.5" /> Confirmar
+                          </button>
+                          <button
+                            type="button"
+                            disabled={settlingId === ord.id}
+                            onClick={() => void handleConfirmOrderDelivery(ord, true)}
+                            className="rounded-lg border border-white/15 bg-white/5 px-2 py-1.5 text-[10px] font-bold text-slate-300 hover:bg-white/10"
+                          >
+                            Baixa Admin
                           </button>
                         </div>
                       </div>
@@ -1068,42 +1697,112 @@ export function DeliveryRoutesModal({
           </div>
         )}
 
-        {/* TAB 3: APP MOTOBOY + CHAT, ESCALAS/DIÁRIAS & HUB LOGÍSTICO EXTERNO */}
+        {/* TAB 3: FROTA PRÓPRIA (CRUD), ESCALAS & CHAT MOTOBOY */}
         {activeHubTab === "courier_hub" && (
           <div className="grid flex-1 gap-5 overflow-y-auto p-5 text-xs lg:grid-cols-12">
-            {/* App do Motoboy + Chat */}
-            <div className="space-y-4 rounded-xl border border-white/10 bg-white/5 p-4 lg:col-span-5">
-              <div className="flex items-center justify-between">
+            {/* Gestão Completa da Frota Própria */}
+            <div className="space-y-3 rounded-xl border border-white/10 bg-white/5 p-4 lg:col-span-7">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-white">
-                  <MessageSquare className="h-4 w-4 text-rose-400" /> App do Motoboy + Chat Direto
+                  <Users className="h-4 w-4 text-emerald-400" /> Gestão de Motoboys Próprios ({couriers.length})
                 </h3>
-                <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
-                  {(hubOps?.gpsPositions || []).length} online
-                </span>
+                <button type="button" onClick={openNewCourierForm} className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 font-extrabold text-white hover:bg-emerald-500">
+                  <Plus className="h-3.5 w-3.5" /> Novo Motoboy
+                </button>
               </div>
 
-              <div className="space-y-1.5">
-                {(hubOps?.gpsPositions || []).map((g) => (
-                  <div key={g.courierId} className="flex items-center justify-between rounded-lg border border-white/10 bg-[#1b1330] px-3 py-2">
-                    <div>
-                      <p className="font-bold text-white">{g.courierName}</p>
-                      <p className="text-[10px] text-slate-300">
-                        GPS {g.latitude}, {g.longitude} · Bateria {g.batteryPct}%
-                      </p>
+              <div className="space-y-2">
+                {couriers.map((c) => {
+                  const gps = gpsList.find((g) => g.courierId === c.id);
+                  const activeFlag = c.isActive !== false;
+                  return (
+                    <div key={c.id} className="rounded-xl border border-white/10 bg-[#1b1330] p-3 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-extrabold text-white">{c.fullName}</span>
+                            {c.licensePlate && <span className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-200">{c.licensePlate}</span>}
+                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              !activeFlag ? "bg-slate-600 text-slate-200" : c.status === "Suspended" ? "bg-rose-500/20 text-rose-300" : "bg-emerald-500/20 text-emerald-300"
+                            }`}>
+                              {!activeFlag ? "Inativo" : c.status}
+                            </span>
+                            {c.linkedUserId && <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-bold text-sky-300">App /entregador</span>}
+                          </div>
+                          <p className="text-[11px] text-slate-300">
+                            {c.phone} · {c.vehicleType} · {c.commissionMode || "Fixa"} (R$ {(c.fixedCommissionAmount ?? 0).toFixed(2)}{c.freightCommissionPercentage ? ` + ${c.freightCommissionPercentage}%` : ""}{c.perKmRateAmount ? ` · R$ ${c.perKmRateAmount.toFixed(2)}/km` : ""})
+                          </p>
+                          <p className="text-[10px] text-slate-400">
+                            {gps?.hasLiveGps && gps.latitude != null ? `GPS: ${gps.latitude}, ${gps.longitude}` : "Sem sinal GPS recente"}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1">
+                          <button type="button" onClick={() => openEditCourierForm(c)} className="rounded bg-white/10 px-2 py-1 text-[10px] font-bold text-white hover:bg-white/20" title="Editar motoboy"><Edit2 className="inline h-3 w-3" /> Editar</button>
+                          <button type="button" onClick={() => void handleLoadCourierHistory(c.id)} className="rounded bg-indigo-500/25 px-2 py-1 text-[10px] font-bold text-indigo-200 hover:bg-indigo-500/40"><History className="inline h-3 w-3" /> Histórico</button>
+                          {activeFlag ? (
+                            <button type="button" onClick={() => void handleCourierAction(c.id, "Deactivate")} className="rounded bg-rose-600/30 px-2 py-1 text-[10px] font-bold text-rose-200 hover:bg-rose-600/50"><UserX className="inline h-3 w-3" /> Desativar</button>
+                          ) : (
+                            <button type="button" onClick={() => void handleCourierAction(c.id, "Activate")} className="rounded bg-emerald-600/30 px-2 py-1 text-[10px] font-bold text-emerald-200 hover:bg-emerald-600/50"><UserCheck className="inline h-3 w-3" /> Reativar</button>
+                          )}
+                        </div>
+                      </div>
+
+                      {historyCourierId === c.id && courierHistoryData && (
+                        <div className="rounded-lg border border-indigo-400/25 bg-[#120b21] p-2.5 text-[11px]">
+                          <p className="font-bold text-indigo-200">
+                            Histórico {courierHistoryData.courierName}: {courierHistoryData.totalRuns} corridas · {courierHistoryData.deliveredCount} entregas · Comissões R$ {courierHistoryData.totalCommission.toFixed(2)}
+                          </p>
+                        </div>
+                      )}
                     </div>
-                    <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">{g.status}</span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
 
-              <div className="max-h-48 space-y-2 overflow-y-auto rounded-xl border border-white/10 bg-[#120b21] p-3">
+              {/* Escalas / Diárias */}
+              <div className="border-t border-white/10 pt-3 space-y-2.5">
+                <h4 className="font-extrabold text-amber-300">Escalas & Diárias da Frota</h4>
+                <form onSubmit={handleAddShift} className="grid gap-2 sm:grid-cols-4">
+                  <input value={shiftCourier} onChange={(e) => setShiftCourier(e.target.value)} placeholder="Motoboy / Turno" className="rounded-lg border border-white/20 bg-[#1b1330] px-2.5 py-1.5 text-white" />
+                  <input value={shiftWindow} onChange={(e) => setShiftWindow(e.target.value)} placeholder="18:00 - 23:30" className="rounded-lg border border-white/20 bg-[#1b1330] px-2.5 py-1.5 text-white" />
+                  <input type="number" step="0.01" value={shiftDailyRate} onChange={(e) => setShiftDailyRate(e.target.value)} placeholder="Diária R$" className="rounded-lg border border-white/20 bg-[#1b1330] px-2.5 py-1.5 text-white" />
+                  <div className="flex gap-1.5">
+                    <input value={shiftDays} onChange={(e) => setShiftDays(e.target.value)} placeholder="Dias" className="w-full rounded-lg border border-white/20 bg-[#1b1330] px-2 py-1.5 text-white" />
+                    <button type="submit" className="shrink-0 rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white hover:bg-emerald-500">Salvar</button>
+                  </div>
+                </form>
+                <div className="space-y-1.5">
+                  {(hubOps?.shifts || []).map((sh) => (
+                    <div key={sh.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#1b1330] px-3 py-2">
+                      <div>
+                        <span className="font-bold text-white">{sh.courierName}</span>
+                        <span className="ml-2 text-slate-300">{sh.shiftWindow} · {sh.daysCsv}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-bold text-emerald-300">R$ {sh.dailyRate.toFixed(2)}</span>
+                        <button type="button" onClick={() => void handleToggleOrDeleteShift({ toggleId: sh.id })} className={`rounded px-2 py-0.5 text-[10px] font-bold ${sh.active ? "bg-emerald-500/20 text-emerald-300" : "bg-slate-600 text-slate-200"}`}>{sh.active ? "Ativa" : "Pausada"}</button>
+                        <button type="button" onClick={() => void handleToggleOrDeleteShift({ deleteId: sh.id })} className="rounded bg-rose-700 px-2 py-0.5 text-[10px] font-bold text-white">Excluir</button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Chat Motoboy + Auditoria Transferências */}
+            <div className="space-y-4 rounded-xl border border-white/10 bg-white/5 p-4 lg:col-span-5">
+              <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-white">
+                <MessageSquare className="h-4 w-4 text-rose-400" /> Chat com Motoboys (/entregador)
+              </h3>
+              <div className="max-h-52 space-y-2 overflow-y-auto rounded-xl border border-white/10 bg-[#120b21] p-3">
                 {(hubOps?.chatMessages || []).length === 0 ? (
                   <p className="text-center text-slate-400">Nenhuma mensagem enviada ao motoboy ainda.</p>
                 ) : (
                   (hubOps?.chatMessages || []).map((m) => (
                     <div key={m.id} className="rounded-lg bg-white/10 p-2">
                       <div className="flex items-center justify-between text-[10px] text-slate-300">
-                        <span className="font-bold text-rose-300">{m.senderRole} → {m.courierName}</span>
+                        <span className="font-bold text-rose-300">{m.senderRole} · {m.courierName}</span>
                         {m.orderNumber && <span className="rounded bg-white/10 px-1.5 py-0.5">{m.orderNumber}</span>}
                       </div>
                       <p className="mt-1 text-white">{m.message}</p>
@@ -1114,111 +1813,30 @@ export function DeliveryRoutesModal({
 
               <form onSubmit={handleSendChat} className="space-y-2">
                 <div className="grid grid-cols-2 gap-2">
-                  <select
-                    value={chatCourierName}
-                    onChange={(e) => setChatCourierName(e.target.value)}
-                    className="rounded-lg border border-white/20 bg-[#1b1330] px-2.5 py-1.5 text-white"
-                  >
+                  <select value={chatCourierName} onChange={(e) => setChatCourierName(e.target.value)} className="rounded-lg border border-white/20 bg-[#1b1330] px-2.5 py-1.5 text-white">
                     {couriers.map((c) => <option key={c.id} value={c.fullName}>{c.fullName}</option>)}
-                    {couriers.length === 0 && <option value="Motoboy 01">Motoboy 01</option>}
                   </select>
-                  <input
-                    value={chatOrderRef}
-                    onChange={(e) => setChatOrderRef(e.target.value)}
-                    placeholder="Pedido ref. (opc.)"
-                    className="rounded-lg border border-white/20 bg-[#1b1330] px-2.5 py-1.5 text-white"
-                  />
+                  <input value={chatOrderRef} onChange={(e) => setChatOrderRef(e.target.value)} placeholder="Pedido ref. (opc.)" className="rounded-lg border border-white/20 bg-[#1b1330] px-2.5 py-1.5 text-white" />
                 </div>
                 <div className="flex gap-2">
-                  <input
-                    value={chatText}
-                    onChange={(e) => setChatText(e.target.value)}
-                    placeholder="Ex: Cliente aguardando na portaria com troco"
-                    className="flex-1 rounded-lg border border-white/20 bg-[#1b1330] px-3 py-1.5 text-white"
-                  />
+                  <input value={chatText} onChange={(e) => setChatText(e.target.value)} placeholder="Mensagem direta ao motoboy..." className="flex-1 rounded-lg border border-white/20 bg-[#1b1330] px-3 py-1.5 text-white" />
                   <button type="submit" className="inline-flex items-center gap-1 rounded-lg bg-rose-600 px-3 py-1.5 font-bold text-white hover:bg-rose-500">
                     <Send className="h-3.5 w-3.5" /> Enviar
                   </button>
                 </div>
               </form>
-            </div>
 
-            {/* Escalas e Diárias + Hub Logístico Sob Demanda */}
-            <div className="space-y-5 lg:col-span-7">
-              <section className="rounded-xl border border-white/10 bg-white/5 p-4 space-y-3">
-                <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-white">
-                  <Users className="h-4 w-4 text-amber-400" /> Escalas e Diárias da Equipe
-                </h3>
-                <form onSubmit={handleAddShift} className="grid gap-2 sm:grid-cols-4">
-                  <input value={shiftCourier} onChange={(e) => setShiftCourier(e.target.value)} placeholder="Motoboy / Turno" className="rounded-lg border border-white/20 bg-[#1b1330] px-2.5 py-1.5 text-white" />
-                  <input value={shiftWindow} onChange={(e) => setShiftWindow(e.target.value)} placeholder="18:00 - 23:30" className="rounded-lg border border-white/20 bg-[#1b1330] px-2.5 py-1.5 text-white" />
-                  <input type="number" step="0.01" value={shiftDailyRate} onChange={(e) => setShiftDailyRate(e.target.value)} placeholder="Diária R$" className="rounded-lg border border-white/20 bg-[#1b1330] px-2.5 py-1.5 text-white" />
-                  <div className="flex gap-1.5">
-                    <input value={shiftDays} onChange={(e) => setShiftDays(e.target.value)} placeholder="Dias" className="w-full rounded-lg border border-white/20 bg-[#1b1330] px-2 py-1.5 text-white" />
-                    <button type="submit" className="shrink-0 rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white hover:bg-emerald-500">Salvar</button>
-                  </div>
-                </form>
-
-                <div className="space-y-1.5">
-                  {(hubOps?.shifts || []).map((sh) => (
-                    <div key={sh.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#1b1330] px-3 py-2">
-                      <div>
-                        <span className="font-bold text-white">{sh.courierName}</span>
-                        <span className="ml-2 text-slate-300">{sh.shiftWindow} · {sh.daysCsv}</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-bold text-emerald-300">R$ {sh.dailyRate.toFixed(2)}/dia</span>
-                        <button type="button" onClick={() => void handleToggleOrDeleteShift({ toggleId: sh.id })} className={`rounded px-2 py-0.5 text-[10px] font-bold ${sh.active ? "bg-emerald-500/20 text-emerald-300" : "bg-slate-600 text-slate-200"}`}>
-                          {sh.active ? "Ativa" : "Pausada"}
-                        </button>
-                        <button type="button" onClick={() => void handleToggleOrDeleteShift({ deleteId: sh.id })} className="rounded bg-rose-700 px-2 py-0.5 text-[10px] font-bold text-white">Excluir</button>
-                      </div>
+              {transferLogs.length > 0 && (
+                <div className="border-t border-white/10 pt-3 space-y-1.5">
+                  <h4 className="font-extrabold text-amber-300">Transferências Auditadas</h4>
+                  {transferLogs.slice(0, 6).map((t) => (
+                    <div key={t.id} className="rounded-lg bg-[#1b1330] px-3 py-1.5 text-[11px]">
+                      <span className="font-bold text-white">{t.orderNumber}</span>: {t.fromCourierName} → {t.toCourierName}
+                      <span className="block text-[10px] text-slate-400">{t.reason} · {new Date(t.transferredAtUtc).toLocaleString("pt-BR")}</span>
                     </div>
                   ))}
                 </div>
-              </section>
-
-              <section className="rounded-xl border border-white/10 bg-white/5 p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-white">
-                      <Truck className="h-4 w-4 text-rose-400" /> Hub Logístico (Frota Externa Sob Demanda)
-                    </h3>
-                    <p className="text-[11px] text-slate-300">Acione entregadores parceiros (iFood Entrega Sob Demanda, 99Food, Frota Parceira) quando precisar de reforço.</p>
-                  </div>
-                  <label className="flex items-center gap-1.5 text-xs font-bold text-emerald-300">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(hubOps?.settings.externalHubActive)}
-                      onChange={(e) => void handleSaveHubSettings({ externalHubActive: e.target.checked })}
-                    />
-                    Hub Ativo
-                  </label>
-                </div>
-
-                <div className="flex flex-wrap gap-2">
-                  <select value={extProvider} onChange={(e) => setExtProvider(e.target.value)} className="rounded-lg border border-white/20 bg-[#1b1330] px-3 py-1.5 text-white">
-                    <option value="iFood Entrega Sob Demanda">iFood Entrega Sob Demanda</option>
-                    <option value="99Entrega Parceiro">99Entrega Parceiro</option>
-                    <option value="Lalamove / Frota Local">Lalamove / Frota Local</option>
-                  </select>
-                  <input value={extOrderNumber} onChange={(e) => setExtOrderNumber(e.target.value)} placeholder="Nº Pedido (ou automático)" className="flex-1 rounded-lg border border-white/20 bg-[#1b1330] px-3 py-1.5 text-white" />
-                  <button type="button" onClick={() => void handleRequestExternalFleet()} className="rounded-lg bg-rose-600 px-4 py-1.5 font-extrabold text-white hover:bg-rose-500">
-                    Chamar Entregador Parceiro
-                  </button>
-                </div>
-
-                {(hubOps?.externalRequests || []).length > 0 && (
-                  <div className="space-y-1">
-                    {(hubOps?.externalRequests || []).slice(-5).map((req) => (
-                      <div key={req.protocolCode} className="flex items-center justify-between rounded bg-[#1b1330] px-3 py-1.5 text-[11px]">
-                        <span><strong className="text-amber-300">{req.protocolCode}</strong> · {req.provider} · {req.orderNumber}</span>
-                        <span className="font-bold text-emerald-300">{req.status}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
+              )}
             </div>
           </div>
         )}
@@ -1227,14 +1845,13 @@ export function DeliveryRoutesModal({
         {activeHubTab === "analytics" && (
           <div className="flex-1 space-y-5 overflow-y-auto p-5 text-xs">
             <div className="grid gap-4 md:grid-cols-2">
-              {/* Controle de Taxas */}
               <div className="rounded-xl border border-white/10 bg-white/5 p-4 space-y-2">
                 <div className="flex items-center justify-between">
                   <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-white">
-                    <MapPin className="h-4 w-4 text-rose-400" /> Controle de Taxas por Distância
+                    <MapPin className="h-4 w-4 text-rose-400" /> Política Oficial de Frete
                   </h3>
                   <Link href="/admin?tab=settings" className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/20">
-                    Configurar Frete
+                    Editar no Admin
                   </Link>
                 </div>
                 {hubOps?.policy ? (
@@ -1245,18 +1862,17 @@ export function DeliveryRoutesModal({
                     <div className="rounded-lg bg-[#1b1330] p-2.5">Frete Grátis Acima: <strong>{hubOps.policy.freeOverAmount ? `R$ ${hubOps.policy.freeOverAmount.toFixed(2)}` : "Desativado"}</strong></div>
                   </div>
                 ) : (
-                  <p className="text-slate-300">Política padrão ativa.</p>
+                  <p className="text-slate-300">Configure sua política completa em Painel Loja → Configurações.</p>
                 )}
               </div>
 
-              {/* Integrações */}
               <div className="rounded-xl border border-white/10 bg-white/5 p-4 space-y-2">
                 <div className="flex items-center justify-between">
                   <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-white">
                     <Link2 className="h-4 w-4 text-emerald-400" /> Integrações PDV & Marketplaces
                   </h3>
                   <Link href="/integracoes" className="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-rose-500">
-                    Abrir Central Marketplaces
+                    Abrir Marketplaces
                   </Link>
                 </div>
                 <div className="space-y-1.5">
@@ -1266,9 +1882,7 @@ export function DeliveryRoutesModal({
                         <span className="font-bold text-white">{intg.provider}</span>
                         <span className="ml-2 text-slate-300">{intg.externalStoreName}</span>
                       </div>
-                      <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
-                        {intg.status} {intg.autoAcceptOrders ? "· Auto-Aceite" : ""}
-                      </span>
+                      <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">{intg.status}</span>
                     </div>
                   ))}
                   {(!hubOps?.integrations || hubOps.integrations.length === 0) && (
@@ -1278,19 +1892,18 @@ export function DeliveryRoutesModal({
               </div>
             </div>
 
-            {/* Controle Financeiro + Dashboards e Relatórios */}
             <div className="grid gap-4 md:grid-cols-2">
               <div className="rounded-xl border border-white/10 bg-white/5 p-4 space-y-2">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-extrabold text-white">Controle Financeiro dos Entregadores</h3>
                   <Link href="/admin?tab=reports" className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/20">
-                    <Printer className="h-3.5 w-3.5" /> PDF / Relatório Completo
+                    <Printer className="h-3.5 w-3.5" /> Acertos & CSV / PDF
                   </Link>
                 </div>
                 <div className="grid grid-cols-3 gap-2 text-center">
                   <div className="rounded-lg bg-[#1b1330] p-2.5">
-                    <p className="text-[10px] text-slate-400">Rotas / Corridas</p>
-                    <p className="text-lg font-extrabold text-white">{recentRuns.length}</p>
+                    <p className="text-[10px] text-slate-400">Rotas Válidas</p>
+                    <p className="text-lg font-extrabold text-white">{validRuns.length}</p>
                   </div>
                   <div className="rounded-lg bg-[#1b1330] p-2.5">
                     <p className="text-[10px] text-slate-400">Comissões</p>
@@ -1304,10 +1917,10 @@ export function DeliveryRoutesModal({
               </div>
 
               <div className="rounded-xl border border-white/10 bg-white/5 p-4 space-y-2">
-                <h3 className="text-sm font-extrabold text-white">Dashboards & Desempenho da Frota</h3>
+                <h3 className="text-sm font-extrabold text-white">Desempenho & Frota</h3>
                 <div className="grid grid-cols-3 gap-2 text-center">
                   <div className="rounded-lg bg-[#1b1330] p-2.5">
-                    <p className="text-[10px] text-slate-400">Total Entregas</p>
+                    <p className="text-[10px] text-slate-400">Histórico Total</p>
                     <p className="text-lg font-extrabold text-white">{allDeliveryHistory.length}</p>
                   </div>
                   <div className="rounded-lg bg-[#1b1330] p-2.5">
@@ -1315,7 +1928,7 @@ export function DeliveryRoutesModal({
                     <p className="text-lg font-extrabold text-emerald-300">{completedDeliveryCount}</p>
                   </div>
                   <div className="rounded-lg bg-[#1b1330] p-2.5">
-                    <p className="text-[10px] text-slate-400">Dentro do SLA</p>
+                    <p className="text-[10px] text-slate-400">SLA Ativo</p>
                     <p className="text-lg font-extrabold text-violet-300">
                       {deliveryOrders.length > 0
                         ? `${Math.round(((deliveryOrders.length - overdueOrders.length) / deliveryOrders.length) * 100)}%`

@@ -56,7 +56,8 @@ export const STORE_ROLES: Array<{ code: number; key: string; label: string; defa
   { code: 6, key: "Kitchen", label: "Cozinha (KDS)", defaultModules: ["orders", "printing"] },
   { code: 7, key: "Courier", label: "Entregador / Motoboy", defaultModules: ["delivery", "orders"] },
   { code: 8, key: "Stockist", label: "Estoquista", defaultModules: ["inventory", "catalog", "acai"] },
-  { code: 9, key: "Financial", label: "Financeiro", defaultModules: ["finance", "reports", "pdv", "orders", "coupons"] }
+  { code: 9, key: "Financial", label: "Financeiro", defaultModules: ["finance", "reports", "pdv", "orders", "coupons"] },
+  { code: 10, key: "Dispatcher", label: "Despachante / Logística", defaultModules: ["delivery", "orders", "reports"] }
 ];
 
 export interface ManagedUserDto {

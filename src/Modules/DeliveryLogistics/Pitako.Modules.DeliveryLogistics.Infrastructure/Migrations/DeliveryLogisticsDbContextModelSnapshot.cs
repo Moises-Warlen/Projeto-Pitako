@@ -73,6 +73,144 @@ namespace Pitako.Modules.DeliveryLogistics.Infrastructure.Migrations
                     b.ToTable("courier_gps_pings", "delivery");
                 });
 
+            modelBuilder.Entity("Pitako.Modules.DeliveryLogistics.Domain.DeliveryChatMessage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid?>("CourierId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("courier_id");
+
+                    b.Property<string>("CourierName")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)")
+                        .HasColumnName("courier_name");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<string>("Message")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("message");
+
+                    b.Property<string>("OrderNumber")
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("order_number");
+
+                    b.Property<string>("SenderRole")
+                        .IsRequired()
+                        .HasMaxLength(60)
+                        .HasColumnType("character varying(60)")
+                        .HasColumnName("sender_role");
+
+                    b.Property<Guid?>("SenderUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("sender_user_id");
+
+                    b.Property<DateTimeOffset>("SentAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("sent_at_utc");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at_utc");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TenantId", "SentAtUtc");
+
+                    b.ToTable("delivery_chat_messages", "delivery");
+                });
+
+            modelBuilder.Entity("Pitako.Modules.DeliveryLogistics.Domain.DeliveryConfirmation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<string>("ConfirmationCode")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("confirmation_code");
+
+                    b.Property<DateTimeOffset>("ConfirmedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("confirmed_at_utc");
+
+                    b.Property<Guid?>("CourierId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("courier_id");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<Guid?>("DispatchRunId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("dispatch_run_id");
+
+                    b.Property<double?>("Latitude")
+                        .HasColumnType("double precision")
+                        .HasColumnName("latitude");
+
+                    b.Property<double?>("Longitude")
+                        .HasColumnType("double precision")
+                        .HasColumnName("longitude");
+
+                    b.Property<string>("Notes")
+                        .IsRequired()
+                        .HasMaxLength(400)
+                        .HasColumnType("character varying(400)")
+                        .HasColumnName("notes");
+
+                    b.Property<Guid>("OrderId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("order_id");
+
+                    b.Property<string>("OrderNumber")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("order_number");
+
+                    b.Property<string>("PhotoUrl")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("photo_url");
+
+                    b.Property<bool>("PinVerified")
+                        .HasColumnType("boolean")
+                        .HasColumnName("pin_verified");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at_utc");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TenantId", "ConfirmedAtUtc");
+
+                    b.HasIndex("TenantId", "OrderId");
+
+                    b.ToTable("delivery_confirmations", "delivery");
+                });
+
             modelBuilder.Entity("Pitako.Modules.DeliveryLogistics.Domain.DeliveryCourier", b =>
                 {
                     b.Property<Guid>("Id")
@@ -91,6 +229,11 @@ namespace Pitako.Modules.DeliveryLogistics.Infrastructure.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at_utc");
 
+                    b.Property<string>("DocumentNumber")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("document_number");
+
                     b.Property<decimal>("FreightCommissionPercentage")
                         .HasPrecision(5, 2)
                         .HasColumnType("numeric(5,2)")
@@ -101,6 +244,12 @@ namespace Pitako.Modules.DeliveryLogistics.Infrastructure.Migrations
                         .HasMaxLength(160)
                         .HasColumnType("character varying(160)")
                         .HasColumnName("full_name");
+
+                    b.Property<bool>("IsActive")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(true)
+                        .HasColumnName("is_active");
 
                     b.Property<double?>("LastKnownLatitude")
                         .HasColumnType("double precision")
@@ -129,6 +278,11 @@ namespace Pitako.Modules.DeliveryLogistics.Infrastructure.Migrations
                         .HasColumnType("character varying(40)")
                         .HasColumnName("phone");
 
+                    b.Property<string>("PhotoUrl")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("photo_url");
+
                     b.Property<Guid>("TenantId")
                         .HasColumnType("uuid")
                         .HasColumnName("tenant_id");
@@ -145,7 +299,78 @@ namespace Pitako.Modules.DeliveryLogistics.Infrastructure.Migrations
 
                     b.HasIndex("TenantId", "Availability");
 
+                    b.HasIndex("TenantId", "IsActive");
+
                     b.ToTable("delivery_couriers", "delivery");
+                });
+
+            modelBuilder.Entity("Pitako.Modules.DeliveryLogistics.Domain.DeliveryCourierSettlement", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("CourierId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("courier_id");
+
+                    b.Property<string>("CourierName")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)")
+                        .HasColumnName("courier_name");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<int>("DeliveriesCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("deliveries_count");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(400)
+                        .HasColumnType("character varying(400)")
+                        .HasColumnName("notes");
+
+                    b.Property<DateTimeOffset?>("PaidAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("paid_at_utc");
+
+                    b.Property<Guid?>("PaidByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("paid_by_user_id");
+
+                    b.Property<DateTimeOffset>("PeriodEndUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("period_end_utc");
+
+                    b.Property<DateTimeOffset>("PeriodStartUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("period_start_utc");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer")
+                        .HasColumnName("status");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<decimal>("TotalDistanceKm")
+                        .HasPrecision(10, 2)
+                        .HasColumnType("numeric(10,2)")
+                        .HasColumnName("total_distance_km");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at_utc");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TenantId", "CourierId", "PeriodEndUtc");
+
+                    b.ToTable("delivery_courier_settlements", "delivery");
                 });
 
             modelBuilder.Entity("Pitako.Modules.DeliveryLogistics.Domain.DeliveryDispatchRun", b =>
@@ -157,6 +382,19 @@ namespace Pitako.Modules.DeliveryLogistics.Infrastructure.Migrations
                     b.Property<DateTimeOffset>("AssignedAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("assigned_at_utc");
+
+                    b.Property<string>("CancellationReason")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)")
+                        .HasColumnName("cancellation_reason");
+
+                    b.Property<DateTimeOffset?>("CancelledAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("cancelled_at_utc");
+
+                    b.Property<Guid?>("CancelledByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("cancelled_by_user_id");
 
                     b.Property<DateTimeOffset?>("CompletedAtUtc")
                         .HasColumnType("timestamp with time zone")
@@ -204,6 +442,9 @@ namespace Pitako.Modules.DeliveryLogistics.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("TenantId", "RunCode")
+                        .IsUnique();
+
                     b.HasIndex("TenantId", "CourierId", "AssignedAtUtc");
 
                     b.ToTable("delivery_dispatch_runs", "delivery");
@@ -244,6 +485,208 @@ namespace Pitako.Modules.DeliveryLogistics.Infrastructure.Migrations
                     b.HasIndex("TenantId", "DeliveryPolicyId", "MinKm");
 
                     b.ToTable("delivery_distance_tiers", "delivery");
+                });
+
+            modelBuilder.Entity("Pitako.Modules.DeliveryLogistics.Domain.DeliveryFinancialAdjustment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("CourierId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("courier_id");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<Guid?>("CreatedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("created_by_user_id");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasMaxLength(240)
+                        .HasColumnType("character varying(240)")
+                        .HasColumnName("description");
+
+                    b.Property<int>("Kind")
+                        .HasColumnType("integer")
+                        .HasColumnName("kind");
+
+                    b.Property<DateTimeOffset>("OccurredAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("occurred_at_utc");
+
+                    b.Property<Guid?>("SettlementId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("settlement_id");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at_utc");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TenantId", "CourierId", "OccurredAtUtc");
+
+                    b.ToTable("delivery_financial_adjustments", "delivery");
+                });
+
+            modelBuilder.Entity("Pitako.Modules.DeliveryLogistics.Domain.DeliveryHubSettings", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<bool>("AutoDispatchEnabled")
+                        .HasColumnType("boolean")
+                        .HasColumnName("auto_dispatch_enabled");
+
+                    b.Property<bool>("AutoSyncMarketplaces")
+                        .HasColumnType("boolean")
+                        .HasColumnName("auto_sync_marketplaces");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<bool>("RequireDeliveryPhoto")
+                        .HasColumnType("boolean")
+                        .HasColumnName("require_delivery_photo");
+
+                    b.Property<bool>("RequireDeliveryPin")
+                        .HasColumnType("boolean")
+                        .HasColumnName("require_delivery_pin");
+
+                    b.Property<int>("SlaTargetMinutes")
+                        .HasColumnType("integer")
+                        .HasColumnName("sla_target_minutes");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at_utc");
+
+                    b.Property<bool>("WhatsappNotifyOnDispatch")
+                        .HasColumnType("boolean")
+                        .HasColumnName("whatsapp_notify_on_dispatch");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TenantId")
+                        .IsUnique();
+
+                    b.ToTable("delivery_hub_settings", "delivery");
+                });
+
+            modelBuilder.Entity("Pitako.Modules.DeliveryLogistics.Domain.DeliveryOccurrence", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("CourierId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("courier_id");
+
+                    b.Property<string>("CourierName")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)")
+                        .HasColumnName("courier_name");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<string>("Details")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("details");
+
+                    b.Property<Guid>("DispatchRunId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("dispatch_run_id");
+
+                    b.Property<double?>("Latitude")
+                        .HasColumnType("double precision")
+                        .HasColumnName("latitude");
+
+                    b.Property<double?>("Longitude")
+                        .HasColumnType("double precision")
+                        .HasColumnName("longitude");
+
+                    b.Property<DateTimeOffset>("OccurredAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("occurred_at_utc");
+
+                    b.Property<Guid>("OrderId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("order_id");
+
+                    b.Property<string>("OrderNumber")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("order_number");
+
+                    b.Property<string>("PhotoUrl")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("photo_url");
+
+                    b.Property<int>("ReasonCode")
+                        .HasColumnType("integer")
+                        .HasColumnName("reason_code");
+
+                    b.Property<string>("ReasonLabel")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)")
+                        .HasColumnName("reason_label");
+
+                    b.Property<string>("ResolutionNotes")
+                        .HasMaxLength(400)
+                        .HasColumnType("character varying(400)")
+                        .HasColumnName("resolution_notes");
+
+                    b.Property<int>("ResolutionStatus")
+                        .HasColumnType("integer")
+                        .HasColumnName("resolution_status");
+
+                    b.Property<DateTimeOffset?>("ResolvedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("resolved_at_utc");
+
+                    b.Property<Guid>("StopId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("stop_id");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at_utc");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TenantId", "OccurredAtUtc");
+
+                    b.HasIndex("TenantId", "OrderId");
+
+                    b.ToTable("delivery_occurrences", "delivery");
                 });
 
             modelBuilder.Entity("Pitako.Modules.DeliveryLogistics.Domain.DeliveryPolicy", b =>
@@ -388,9 +831,141 @@ namespace Pitako.Modules.DeliveryLogistics.Infrastructure.Migrations
 
                     b.HasIndex("DeliveryDispatchRunId");
 
+                    b.HasIndex("TenantId", "OrderId")
+                        .IsUnique()
+                        .HasFilter("status = 1");
+
                     b.HasIndex("TenantId", "DeliveryDispatchRunId", "StopSequence");
 
                     b.ToTable("delivery_run_stops", "delivery");
+                });
+
+            modelBuilder.Entity("Pitako.Modules.DeliveryLogistics.Domain.DeliveryShift", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<bool>("Active")
+                        .HasColumnType("boolean")
+                        .HasColumnName("active");
+
+                    b.Property<Guid?>("CourierId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("courier_id");
+
+                    b.Property<string>("CourierName")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)")
+                        .HasColumnName("courier_name");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<string>("DaysCsv")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)")
+                        .HasColumnName("days_csv");
+
+                    b.Property<string>("ShiftWindow")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)")
+                        .HasColumnName("shift_window");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at_utc");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TenantId", "Active");
+
+                    b.ToTable("delivery_shifts", "delivery");
+                });
+
+            modelBuilder.Entity("Pitako.Modules.DeliveryLogistics.Domain.DeliveryTransferLog", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid?>("ActorUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("actor_user_id");
+
+                    b.Property<DateTimeOffset>("CreatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at_utc");
+
+                    b.Property<Guid>("FromCourierId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("from_courier_id");
+
+                    b.Property<string>("FromCourierName")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)")
+                        .HasColumnName("from_courier_name");
+
+                    b.Property<Guid>("FromRunId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("from_run_id");
+
+                    b.Property<Guid>("OrderId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("order_id");
+
+                    b.Property<string>("OrderNumber")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("order_number");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)")
+                        .HasColumnName("reason");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<Guid>("ToCourierId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("to_courier_id");
+
+                    b.Property<string>("ToCourierName")
+                        .IsRequired()
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)")
+                        .HasColumnName("to_courier_name");
+
+                    b.Property<Guid>("ToRunId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("to_run_id");
+
+                    b.Property<DateTimeOffset>("TransferredAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("transferred_at_utc");
+
+                    b.Property<DateTimeOffset?>("UpdatedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at_utc");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TenantId", "TransferredAtUtc");
+
+                    b.ToTable("delivery_transfer_logs", "delivery");
                 });
 
             modelBuilder.Entity("Pitako.Modules.DeliveryLogistics.Domain.DeliveryZoneRule", b =>
@@ -437,6 +1012,30 @@ namespace Pitako.Modules.DeliveryLogistics.Infrastructure.Migrations
 
             modelBuilder.Entity("Pitako.Modules.DeliveryLogistics.Domain.DeliveryCourier", b =>
                 {
+                    b.OwnsOne("Pitako.SharedKernel.ValueObjects.Money", "DailyRate", b1 =>
+                        {
+                            b1.Property<Guid>("DeliveryCourierId")
+                                .HasColumnType("uuid");
+
+                            b1.Property<decimal>("Amount")
+                                .HasPrecision(18, 2)
+                                .HasColumnType("numeric(18,2)")
+                                .HasColumnName("daily_rate_amount");
+
+                            b1.Property<string>("Currency")
+                                .IsRequired()
+                                .HasMaxLength(3)
+                                .HasColumnType("character varying(3)")
+                                .HasColumnName("daily_rate_currency");
+
+                            b1.HasKey("DeliveryCourierId");
+
+                            b1.ToTable("delivery_couriers", "delivery");
+
+                            b1.WithOwner()
+                                .HasForeignKey("DeliveryCourierId");
+                        });
+
                     b.OwnsOne("Pitako.SharedKernel.ValueObjects.Money", "FixedCommission", b1 =>
                         {
                             b1.Property<Guid>("DeliveryCourierId")
@@ -461,7 +1060,202 @@ namespace Pitako.Modules.DeliveryLogistics.Infrastructure.Migrations
                                 .HasForeignKey("DeliveryCourierId");
                         });
 
+                    b.OwnsOne("Pitako.SharedKernel.ValueObjects.Money", "PerKmRate", b1 =>
+                        {
+                            b1.Property<Guid>("DeliveryCourierId")
+                                .HasColumnType("uuid");
+
+                            b1.Property<decimal>("Amount")
+                                .HasPrecision(18, 2)
+                                .HasColumnType("numeric(18,2)")
+                                .HasColumnName("per_km_rate_amount");
+
+                            b1.Property<string>("Currency")
+                                .IsRequired()
+                                .HasMaxLength(3)
+                                .HasColumnType("character varying(3)")
+                                .HasColumnName("per_km_rate_currency");
+
+                            b1.HasKey("DeliveryCourierId");
+
+                            b1.ToTable("delivery_couriers", "delivery");
+
+                            b1.WithOwner()
+                                .HasForeignKey("DeliveryCourierId");
+                        });
+
+                    b.Navigation("DailyRate")
+                        .IsRequired();
+
                     b.Navigation("FixedCommission")
+                        .IsRequired();
+
+                    b.Navigation("PerKmRate")
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Pitako.Modules.DeliveryLogistics.Domain.DeliveryCourierSettlement", b =>
+                {
+                    b.OwnsOne("Pitako.SharedKernel.ValueObjects.Money", "AdvancesTotal", b1 =>
+                        {
+                            b1.Property<Guid>("DeliveryCourierSettlementId")
+                                .HasColumnType("uuid");
+
+                            b1.Property<decimal>("Amount")
+                                .HasPrecision(18, 2)
+                                .HasColumnType("numeric(18,2)")
+                                .HasColumnName("advances_total_amount");
+
+                            b1.Property<string>("Currency")
+                                .IsRequired()
+                                .HasMaxLength(3)
+                                .HasColumnType("character varying(3)")
+                                .HasColumnName("advances_total_currency");
+
+                            b1.HasKey("DeliveryCourierSettlementId");
+
+                            b1.ToTable("delivery_courier_settlements", "delivery");
+
+                            b1.WithOwner()
+                                .HasForeignKey("DeliveryCourierSettlementId");
+                        });
+
+                    b.OwnsOne("Pitako.SharedKernel.ValueObjects.Money", "BonusesTotal", b1 =>
+                        {
+                            b1.Property<Guid>("DeliveryCourierSettlementId")
+                                .HasColumnType("uuid");
+
+                            b1.Property<decimal>("Amount")
+                                .HasPrecision(18, 2)
+                                .HasColumnType("numeric(18,2)")
+                                .HasColumnName("bonuses_total_amount");
+
+                            b1.Property<string>("Currency")
+                                .IsRequired()
+                                .HasMaxLength(3)
+                                .HasColumnType("character varying(3)")
+                                .HasColumnName("bonuses_total_currency");
+
+                            b1.HasKey("DeliveryCourierSettlementId");
+
+                            b1.ToTable("delivery_courier_settlements", "delivery");
+
+                            b1.WithOwner()
+                                .HasForeignKey("DeliveryCourierSettlementId");
+                        });
+
+                    b.OwnsOne("Pitako.SharedKernel.ValueObjects.Money", "CommissionTotal", b1 =>
+                        {
+                            b1.Property<Guid>("DeliveryCourierSettlementId")
+                                .HasColumnType("uuid");
+
+                            b1.Property<decimal>("Amount")
+                                .HasPrecision(18, 2)
+                                .HasColumnType("numeric(18,2)")
+                                .HasColumnName("commission_total_amount");
+
+                            b1.Property<string>("Currency")
+                                .IsRequired()
+                                .HasMaxLength(3)
+                                .HasColumnType("character varying(3)")
+                                .HasColumnName("commission_total_currency");
+
+                            b1.HasKey("DeliveryCourierSettlementId");
+
+                            b1.ToTable("delivery_courier_settlements", "delivery");
+
+                            b1.WithOwner()
+                                .HasForeignKey("DeliveryCourierSettlementId");
+                        });
+
+                    b.OwnsOne("Pitako.SharedKernel.ValueObjects.Money", "DeductionsTotal", b1 =>
+                        {
+                            b1.Property<Guid>("DeliveryCourierSettlementId")
+                                .HasColumnType("uuid");
+
+                            b1.Property<decimal>("Amount")
+                                .HasPrecision(18, 2)
+                                .HasColumnType("numeric(18,2)")
+                                .HasColumnName("deductions_total_amount");
+
+                            b1.Property<string>("Currency")
+                                .IsRequired()
+                                .HasMaxLength(3)
+                                .HasColumnType("character varying(3)")
+                                .HasColumnName("deductions_total_currency");
+
+                            b1.HasKey("DeliveryCourierSettlementId");
+
+                            b1.ToTable("delivery_courier_settlements", "delivery");
+
+                            b1.WithOwner()
+                                .HasForeignKey("DeliveryCourierSettlementId");
+                        });
+
+                    b.OwnsOne("Pitako.SharedKernel.ValueObjects.Money", "NetPayable", b1 =>
+                        {
+                            b1.Property<Guid>("DeliveryCourierSettlementId")
+                                .HasColumnType("uuid");
+
+                            b1.Property<decimal>("Amount")
+                                .HasPrecision(18, 2)
+                                .HasColumnType("numeric(18,2)")
+                                .HasColumnName("net_payable_amount");
+
+                            b1.Property<string>("Currency")
+                                .IsRequired()
+                                .HasMaxLength(3)
+                                .HasColumnType("character varying(3)")
+                                .HasColumnName("net_payable_currency");
+
+                            b1.HasKey("DeliveryCourierSettlementId");
+
+                            b1.ToTable("delivery_courier_settlements", "delivery");
+
+                            b1.WithOwner()
+                                .HasForeignKey("DeliveryCourierSettlementId");
+                        });
+
+                    b.OwnsOne("Pitako.SharedKernel.ValueObjects.Money", "ShiftsTotal", b1 =>
+                        {
+                            b1.Property<Guid>("DeliveryCourierSettlementId")
+                                .HasColumnType("uuid");
+
+                            b1.Property<decimal>("Amount")
+                                .HasPrecision(18, 2)
+                                .HasColumnType("numeric(18,2)")
+                                .HasColumnName("shifts_total_amount");
+
+                            b1.Property<string>("Currency")
+                                .IsRequired()
+                                .HasMaxLength(3)
+                                .HasColumnType("character varying(3)")
+                                .HasColumnName("shifts_total_currency");
+
+                            b1.HasKey("DeliveryCourierSettlementId");
+
+                            b1.ToTable("delivery_courier_settlements", "delivery");
+
+                            b1.WithOwner()
+                                .HasForeignKey("DeliveryCourierSettlementId");
+                        });
+
+                    b.Navigation("AdvancesTotal")
+                        .IsRequired();
+
+                    b.Navigation("BonusesTotal")
+                        .IsRequired();
+
+                    b.Navigation("CommissionTotal")
+                        .IsRequired();
+
+                    b.Navigation("DeductionsTotal")
+                        .IsRequired();
+
+                    b.Navigation("NetPayable")
+                        .IsRequired();
+
+                    b.Navigation("ShiftsTotal")
                         .IsRequired();
                 });
 
@@ -528,6 +1322,36 @@ namespace Pitako.Modules.DeliveryLogistics.Infrastructure.Migrations
                         });
 
                     b.Navigation("Fee")
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Pitako.Modules.DeliveryLogistics.Domain.DeliveryFinancialAdjustment", b =>
+                {
+                    b.OwnsOne("Pitako.SharedKernel.ValueObjects.Money", "Amount", b1 =>
+                        {
+                            b1.Property<Guid>("DeliveryFinancialAdjustmentId")
+                                .HasColumnType("uuid");
+
+                            b1.Property<decimal>("Amount")
+                                .HasPrecision(18, 2)
+                                .HasColumnType("numeric(18,2)")
+                                .HasColumnName("amount");
+
+                            b1.Property<string>("Currency")
+                                .IsRequired()
+                                .HasMaxLength(3)
+                                .HasColumnType("character varying(3)")
+                                .HasColumnName("currency");
+
+                            b1.HasKey("DeliveryFinancialAdjustmentId");
+
+                            b1.ToTable("delivery_financial_adjustments", "delivery");
+
+                            b1.WithOwner()
+                                .HasForeignKey("DeliveryFinancialAdjustmentId");
+                        });
+
+                    b.Navigation("Amount")
                         .IsRequired();
                 });
 
@@ -701,6 +1525,36 @@ namespace Pitako.Modules.DeliveryLogistics.Infrastructure.Migrations
                         .IsRequired();
 
                     b.Navigation("DeliveryFeeSnapshot")
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Pitako.Modules.DeliveryLogistics.Domain.DeliveryShift", b =>
+                {
+                    b.OwnsOne("Pitako.SharedKernel.ValueObjects.Money", "DailyRate", b1 =>
+                        {
+                            b1.Property<Guid>("DeliveryShiftId")
+                                .HasColumnType("uuid");
+
+                            b1.Property<decimal>("Amount")
+                                .HasPrecision(18, 2)
+                                .HasColumnType("numeric(18,2)")
+                                .HasColumnName("daily_rate_amount");
+
+                            b1.Property<string>("Currency")
+                                .IsRequired()
+                                .HasMaxLength(3)
+                                .HasColumnType("character varying(3)")
+                                .HasColumnName("daily_rate_currency");
+
+                            b1.HasKey("DeliveryShiftId");
+
+                            b1.ToTable("delivery_shifts", "delivery");
+
+                            b1.WithOwner()
+                                .HasForeignKey("DeliveryShiftId");
+                        });
+
+                    b.Navigation("DailyRate")
                         .IsRequired();
                 });
 

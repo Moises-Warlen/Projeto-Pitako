@@ -34,7 +34,8 @@ public enum EstablishmentRole
     Kitchen = 6,
     Courier = 7,
     Stockist = 8,
-    Financial = 9
+    Financial = 9,
+    Dispatcher = 10
 }
 
 /// <summary>
@@ -178,6 +179,14 @@ public static class RolePermissionCatalog
             {
                 SystemModules.Finance or SystemModules.Reports => PermissionAction.View | PermissionAction.Create | PermissionAction.Edit | PermissionAction.Approve | PermissionAction.Export | PermissionAction.Print,
                 SystemModules.Pdv or SystemModules.Orders or SystemModules.Coupons => PermissionAction.View | PermissionAction.Export,
+                _ => PermissionAction.None
+            },
+            EstablishmentRole.Dispatcher => normalized switch
+            {
+                SystemModules.Delivery => PermissionAction.View | PermissionAction.Create | PermissionAction.Edit | PermissionAction.Cancel | PermissionAction.Export | PermissionAction.Print,
+                SystemModules.Orders => PermissionAction.View | PermissionAction.Edit | PermissionAction.Print,
+                SystemModules.Reports => PermissionAction.View | PermissionAction.Export | PermissionAction.Print,
+                SystemModules.Catalog or SystemModules.Coupons => PermissionAction.View,
                 _ => PermissionAction.None
             },
             _ => PermissionAction.None

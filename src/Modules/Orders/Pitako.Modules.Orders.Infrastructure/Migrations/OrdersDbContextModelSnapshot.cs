@@ -76,6 +76,37 @@ namespace Pitako.Modules.Orders.Infrastructure.Migrations
                         .HasColumnType("character varying(400)")
                         .HasColumnName("delivery_address_summary");
 
+                    b.Property<string>("DeliveryPinCode")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasColumnName("delivery_pin_code");
+
+                    b.Property<DateTimeOffset?>("DeliveryPinConsumedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("delivery_pin_consumed_at_utc");
+
+                    b.Property<DateTimeOffset?>("DeliveryPinExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("delivery_pin_expires_at_utc");
+
+                    b.Property<int>("DeliveryPinFailedAttempts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("delivery_pin_failed_attempts");
+
+                    b.Property<DateTimeOffset?>("DeliveryPinLockedUntilUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("delivery_pin_locked_until_utc");
+
+                    b.Property<double?>("DestinationLatitude")
+                        .HasColumnType("double precision")
+                        .HasColumnName("destination_latitude");
+
+                    b.Property<double?>("DestinationLongitude")
+                        .HasColumnType("double precision")
+                        .HasColumnName("destination_longitude");
+
                     b.Property<int>("FulfillmentMode")
                         .HasColumnType("integer")
                         .HasColumnName("fulfillment_mode");

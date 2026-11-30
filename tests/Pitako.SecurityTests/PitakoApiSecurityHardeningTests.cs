@@ -13,6 +13,7 @@ using Pitako.Modules.MasterPanel.Domain;
 using Pitako.Modules.Security.Application.Abstractions;
 using Pitako.Modules.Security.Application.Services;
 using Pitako.Modules.Security.Domain;
+using Pitako.Modules.Tenants.Application.Abstractions;
 using Pitako.Modules.Tenants.Application.Services;
 using Pitako.Modules.Tenants.Domain;
 using Pitako.MultiTenancy;
@@ -165,5 +166,144 @@ public sealed class PitakoApiSecurityHardeningTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.BadRequest, panRes.StatusCode);
         var panBody = await panRes.Content.ReadAsStringAsync();
         Assert.Contains("Finance.RawCardDataForbidden", panBody);
+    }
+
+    [Fact]
+    public async Task Phase1_PublicTrackingLgpd_PublicPixProtection_DeliveryHubRbac_AndRealGpsOnly_ShouldEnforceStrictly()
+    {
+        // 1. Cria um pedido real via storefront acai-demo
+        var menuRes = await _client!.GetAsync("/api/v1/public/store/acai-demo/menu");
+        Assert.Equal(HttpStatusCode.OK, menuRes.StatusCode);
+        var menuJson = await menuRes.Content.ReadFromJsonAsync<JsonElement>();
+        var firstProd = menuJson.GetProperty("products")[0];
+        var prodId = firstProd.GetProperty("id").GetGuid();
+        Guid? varId = firstProd.TryGetProperty("variations", out var vars) && vars.GetArrayLength() > 0
+            ? vars[0].GetProperty("id").GetGuid()
+            : null;
+
+        var sk = $"sec-{Guid.NewGuid():N}"[..16];
+        var checkoutRes = await _client.PostAsJsonAsync("/api/v1/public/store/acai-demo/checkout", new
+        {
+            cartSessionKey = sk,
+            idempotencyKey = sk,
+            customerName = "Cliente Sigilo Teste",
+            customerPhone = "16998887766",
+            fulfillmentMode = 1,
+            deliveryAddress = "Rua Sigilosa, 999 - Centro",
+            neighborhood = "Centro",
+            paymentMethod = "Pix",
+            lgpdConsentAccepted = true,
+            items = new[] { new { productId = prodId, variationId = varId, quantity = 1 } }
+        });
+        Assert.Equal(HttpStatusCode.Created, checkoutRes.StatusCode);
+        var orderNumber = (await checkoutRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("orderNumber").GetString()!;
+
+        // 2. Rastreamento público com 1 dígito (?phone=6) NÃO vaza endereço, nome, itens ou PIX
+        var trackOneDigit = await (await _client.GetAsync($"/api/v1/public/store/acai-demo/orders/{Uri.EscapeDataString(orderNumber)}?phone=6")).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(trackOneDigit.GetProperty("phoneVerificationRequired").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, trackOneDigit.GetProperty("deliveryAddressSummary").ValueKind);
+        Assert.Equal(JsonValueKind.Null, trackOneDigit.GetProperty("customerName").ValueKind);
+        Assert.Equal(JsonValueKind.Null, trackOneDigit.GetProperty("pixBrCode").ValueKind);
+        Assert.Equal(0, trackOneDigit.GetProperty("items").GetArrayLength());
+
+        // 3. Rastreamento com os 4 últimos dígitos (?phone=7766) libera dados completos
+        var track4Digits = await (await _client.GetAsync($"/api/v1/public/store/acai-demo/orders/{Uri.EscapeDataString(orderNumber)}?phone=7766")).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.False(track4Digits.GetProperty("phoneVerificationRequired").GetBoolean());
+        Assert.Contains("Rua Sigilosa", track4Digits.GetProperty("deliveryAddressSummary").GetString()!);
+        Assert.Equal("Cliente Sigilo Teste", track4Digits.GetProperty("customerName").GetString());
+
+        // 4. Endpoint público verify-pix e pay-online-card sem autenticação não confirmam pedido real
+        var verifyPixAnon = await _client.PostAsJsonAsync($"/api/v1/public/store/acai-demo/orders/{Uri.EscapeDataString(orderNumber)}/verify-pix", new { });
+        Assert.Equal(HttpStatusCode.OK, verifyPixAnon.StatusCode);
+        Assert.False((await verifyPixAnon.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("isPaymentConfirmed").GetBoolean());
+
+        var payCardAnon = await _client.PostAsJsonAsync($"/api/v1/public/store/acai-demo/orders/{Uri.EscapeDataString(orderNumber)}/pay-online-card", new
+        {
+            paymentType = "Crédito",
+            cardBrand = "VISA",
+            cardLast4 = "1234",
+            installments = 1
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, payCardAnon.StatusCode);
+
+        // 5. Cria usuários Courier e Dispatcher em acai-demo
+        using (var scope = _app!.Services.CreateScope())
+        {
+            var sp = scope.ServiceProvider;
+            sp.GetRequiredService<ITenantContextSetter>().SetMasterScope();
+            var userRepo = sp.GetRequiredService<IUserRepository>();
+            var tenantRepo = sp.GetRequiredService<ITenantRepository>();
+            var userAuth = sp.GetRequiredService<UserAuthorizationService>();
+
+            var acaiTenant = (await tenantRepo.FindBySlugAsync("acai-demo"))!;
+            var master = (await userRepo.FindByEmailAsync(UserScope.Saas, null, "MASTER@PITAKO.COM.BR"))!;
+
+            await userAuth.CreateEstablishmentUserAsync(master, acaiTenant.Id, "Motoboy RBAC", "motoboy.rbac@tropicalexpress.com.br", "Moto@12345", EstablishmentRole.Courier);
+            await userAuth.CreateEstablishmentUserAsync(master, acaiTenant.Id, "Despachante RBAC", "desp.rbac@tropicalexpress.com.br", "Desp@12345", EstablishmentRole.Dispatcher);
+        }
+
+        var loginMoto = await _client.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "acai-demo",
+            email = "motoboy.rbac@tropicalexpress.com.br",
+            password = "Moto@12345"
+        });
+        var motoToken = (await loginMoto.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        var loginDisp = await _client.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "acai-demo",
+            email = "desp.rbac@tropicalexpress.com.br",
+            password = "Desp@12345"
+        });
+        var dispToken = (await loginDisp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        var loginAdmin = await _client.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "acai-demo",
+            email = "admin@tropicalexpress.com.br",
+            password = "Store@12345"
+        });
+        var adminToken = (await loginAdmin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        // 6. Courier é bloqueado (403) de alterar configurações, escalas, cadastrar motoboy ou acionar auto-despacho
+        using (var r1 = new HttpRequestMessage(HttpMethod.Put, "/api/v1/delivery/hub-ops/settings") { Content = JsonContent.Create(new { autoDispatchEnabled = true, slaTargetMinutes = 20 }) })
+        {
+            r1.Headers.Authorization = new AuthenticationHeaderValue("Bearer", motoToken);
+            Assert.Equal(HttpStatusCode.Forbidden, (await _client.SendAsync(r1)).StatusCode);
+        }
+        using (var r2 = new HttpRequestMessage(HttpMethod.Post, "/api/v1/delivery/hub-ops/shifts") { Content = JsonContent.Create(new { courierName = "Invasor", dailyRate = 500 }) })
+        {
+            r2.Headers.Authorization = new AuthenticationHeaderValue("Bearer", motoToken);
+            Assert.Equal(HttpStatusCode.Forbidden, (await _client.SendAsync(r2)).StatusCode);
+        }
+        using (var r3 = new HttpRequestMessage(HttpMethod.Post, "/api/v1/delivery/couriers") { Content = JsonContent.Create(new { fullName = "Fake", phone = "119", vehicleType = 1, commissionMode = 1, fixedCommissionAmount = 10 }) })
+        {
+            r3.Headers.Authorization = new AuthenticationHeaderValue("Bearer", motoToken);
+            Assert.Equal(HttpStatusCode.Forbidden, (await _client.SendAsync(r3)).StatusCode);
+        }
+
+        // 7. Dispatcher consegue cadastrar motoboy e escala, mas NÃO altera configurações administrativas (Administer -> 403)
+        using (var d1 = new HttpRequestMessage(HttpMethod.Post, "/api/v1/delivery/couriers") { Content = JsonContent.Create(new { fullName = "Moto Despachante", phone = "16991112222", vehicleType = 1, commissionMode = 1, fixedCommissionAmount = 7 }) })
+        {
+            d1.Headers.Authorization = new AuthenticationHeaderValue("Bearer", dispToken);
+            Assert.Equal(HttpStatusCode.Created, (await _client.SendAsync(d1)).StatusCode);
+        }
+        using (var d2 = new HttpRequestMessage(HttpMethod.Put, "/api/v1/delivery/hub-ops/settings") { Content = JsonContent.Create(new { autoDispatchEnabled = true, slaTargetMinutes = 25 }) })
+        {
+            d2.Headers.Authorization = new AuthenticationHeaderValue("Bearer", dispToken);
+            Assert.Equal(HttpStatusCode.Forbidden, (await _client.SendAsync(d2)).StatusCode);
+        }
+
+        // 8. Admin lê /hub-ops das novas tabelas RLS e confirma que GPS sem ping real NÃO inventa coordenadas fictícias
+        using var hubReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/delivery/hub-ops");
+        hubReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        var hubRes = await _client.SendAsync(hubReq);
+        Assert.Equal(HttpStatusCode.OK, hubRes.StatusCode);
+        var hubJson = await hubRes.Content.ReadFromJsonAsync<JsonElement>();
+        var firstGps = hubJson.GetProperty("gpsPositions")[0];
+        Assert.False(firstGps.GetProperty("hasLiveGps").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, firstGps.GetProperty("latitude").ValueKind);
+        Assert.Equal(JsonValueKind.Null, firstGps.GetProperty("longitude").ValueKind);
     }
 }

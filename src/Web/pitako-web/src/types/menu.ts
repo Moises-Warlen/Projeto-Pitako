@@ -273,8 +273,14 @@ export interface OrderTrackingResponse {
   status: string;
   statusCode: number;
   fulfillmentMode: string;
-  customerName: string;
+  phoneVerificationRequired?: boolean;
+  customerName?: string | null;
   deliveryAddressSummary?: string | null;
+  deliveryPinCode?: string | null;
+  courierFirstName?: string | null;
+  courierLatitude?: number | null;
+  courierLongitude?: number | null;
+  courierLastLocationAtUtc?: string | null;
   paymentMethod?: string | null;
   isPaymentConfirmed?: boolean;
   pixBrCode?: string | null;

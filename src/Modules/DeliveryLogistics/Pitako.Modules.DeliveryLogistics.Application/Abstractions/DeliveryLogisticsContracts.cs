@@ -14,6 +14,7 @@ public interface IDeliveryPolicyRepository
 public interface IDeliveryCourierRepository
 {
     Task<DeliveryCourier?> FindByIdAsync(Guid courierId, CancellationToken cancellationToken = default);
+    Task<DeliveryCourier?> FindByLinkedUserIdAsync(Guid userId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<DeliveryCourier>> ListAllAsync(CancellationToken cancellationToken = default);
     Task AddAsync(DeliveryCourier courier, CancellationToken cancellationToken = default);
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
@@ -22,9 +23,14 @@ public interface IDeliveryCourierRepository
 public interface IDeliveryDispatchRunRepository
 {
     Task<DeliveryDispatchRun?> FindByIdAsync(Guid runId, CancellationToken cancellationToken = default);
+    Task<DeliveryDispatchRun?> FindActiveRunByCourierIdAsync(Guid courierId, CancellationToken cancellationToken = default);
+    Task<DeliveryDispatchRun?> FindActiveRunByOrderIdAsync(Guid orderId, CancellationToken cancellationToken = default);
+    Task<HashSet<Guid>> ListActiveOrderIdsAsync(CancellationToken cancellationToken = default);
+    Task<bool> ExistsRunCodeAsync(string runCode, CancellationToken cancellationToken = default);
     Task<int> CountAllAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<DeliveryDispatchRun>> ListRecentAsync(int limit = 30, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<DeliveryDispatchRun>> ListByCourierPeriodAsync(Guid courierId, DateTimeOffset fromUtc, DateTimeOffset toUtc, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<DeliveryDispatchRun>> ListByPeriodAsync(DateTimeOffset fromUtc, DateTimeOffset toUtc, CancellationToken cancellationToken = default);
     Task AddAsync(DeliveryDispatchRun run, CancellationToken cancellationToken = default);
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
 }
@@ -62,4 +68,37 @@ public interface IDeliveryFreightQuoteService
         Guid? storeUnitId,
         DeliveryFreightQuoteRequest request,
         CancellationToken cancellationToken = default);
+}
+
+public interface IDeliveryHubRepository
+{
+    Task<DeliveryHubSettings?> FindSettingsAsync(CancellationToken cancellationToken = default);
+    Task AddSettingsAsync(DeliveryHubSettings settings, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<DeliveryShift>> ListShiftsAsync(CancellationToken cancellationToken = default);
+    Task<DeliveryShift?> FindShiftByIdAsync(Guid shiftId, CancellationToken cancellationToken = default);
+    Task AddShiftAsync(DeliveryShift shift, CancellationToken cancellationToken = default);
+    void RemoveShift(DeliveryShift shift);
+
+    Task<IReadOnlyList<DeliveryChatMessage>> ListRecentChatMessagesAsync(int limit = 60, CancellationToken cancellationToken = default);
+    Task AddChatMessageAsync(DeliveryChatMessage message, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<DeliveryConfirmation>> ListRecentConfirmationsAsync(int limit = 50, CancellationToken cancellationToken = default);
+    Task AddConfirmationAsync(DeliveryConfirmation confirmation, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<DeliveryOccurrence>> ListOccurrencesAsync(int limit = 60, CancellationToken cancellationToken = default);
+    Task<DeliveryOccurrence?> FindOccurrenceByIdAsync(Guid occurrenceId, CancellationToken cancellationToken = default);
+    Task AddOccurrenceAsync(DeliveryOccurrence occurrence, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<DeliveryTransferLog>> ListRecentTransferLogsAsync(int limit = 60, CancellationToken cancellationToken = default);
+    Task AddTransferLogAsync(DeliveryTransferLog log, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<DeliveryFinancialAdjustment>> ListAdjustmentsAsync(Guid? courierId, DateTimeOffset? fromUtc, DateTimeOffset? toUtc, CancellationToken cancellationToken = default);
+    Task AddAdjustmentAsync(DeliveryFinancialAdjustment adjustment, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<DeliveryCourierSettlement>> ListSettlementsAsync(Guid? courierId = null, int limit = 60, CancellationToken cancellationToken = default);
+    Task<DeliveryCourierSettlement?> FindSettlementByIdAsync(Guid settlementId, CancellationToken cancellationToken = default);
+    Task AddSettlementAsync(DeliveryCourierSettlement settlement, CancellationToken cancellationToken = default);
+
+    Task SaveChangesAsync(CancellationToken cancellationToken = default);
 }

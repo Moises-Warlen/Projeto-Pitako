@@ -1,8 +1,8 @@
 "use client";
 
-import { BarChart3, Bike, Calendar, Clock, DollarSign, Flame, MessageCircle, Printer, Send, TrendingUp } from "lucide-react";
+import { BarChart3, Bike, Calendar, CheckCircle2, Clock, DollarSign, Download, Flame, MessageCircle, Plus, Printer, Send, TrendingUp } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { apiFetch, resolveMediaUrl } from "@/lib/api";
+import { API_BASE_URL, apiFetch, resolveMediaUrl } from "@/lib/api";
 
 async function loadLogoAsDataUrl(url?: string | null): Promise<string | null> {
   const resolved = resolveMediaUrl(url);
@@ -51,9 +51,32 @@ interface ExecutiveReportDto {
     couriers: Array<{ id: string; fullName: string; phone: string; vehicleType: string; licensePlate?: string | null }>;
     totalDeliveries: number;
     totalDistanceKm: number;
+    totalCommissions?: number;
+    totalShifts?: number;
+    totalBonuses?: number;
+    totalDeductions?: number;
+    totalAdvances?: number;
     totalFreightPayable: number;
     cashCollected: number;
     settlementBalance: number;
+    rows?: Array<{
+      courierId: string;
+      courierName: string;
+      phone: string;
+      vehicleType: string;
+      licensePlate?: string | null;
+      runsCount: number;
+      deliveredStopsCount: number;
+      failedStopsCount: number;
+      totalDistanceKm: number;
+      commissionTotal: number;
+      shiftsTotal: number;
+      bonusesTotal: number;
+      deductionsTotal: number;
+      advancesTotal: number;
+      cashCollected: number;
+      netPayable: number;
+    }>;
     runs: Array<{
       id: string;
       runCode: string;
@@ -103,6 +126,22 @@ export function AdminReportsAndSettlementPanel({
   const [waTargetMode, setWaTargetMode] = useState<"store" | "courier" | "custom">("store");
   const [customWaPhone, setCustomWaPhone] = useState("");
   const [waFeedback, setWaFeedback] = useState<string | null>(null);
+  const [adjCourierId, setAdjCourierId] = useState("");
+  const [adjKind, setAdjKind] = useState("1");
+  const [adjAmount, setAdjAmount] = useState("20.00");
+  const [adjDesc, setAdjDesc] = useState("");
+  const [settlementFeedback, setSettlementFeedback] = useState<string | null>(null);
+  const [closedSettlements, setClosedSettlements] = useState<Array<{
+    id: string;
+    courierName: string;
+    periodStartUtc: string;
+    periodEndUtc: string;
+    deliveredStopsCount: number;
+    totalDistanceKm: number;
+    netPayable: number;
+    status: string;
+    paidAtUtc?: string | null;
+  }>>([]);
 
   const loadReport = useCallback(async () => {
     if (!token) return;
@@ -115,15 +154,34 @@ export function AdminReportsAndSettlementPanel({
     }
     if (courierId) qs.set("courierId", courierId);
     if (runStatus) qs.set("runStatus", runStatus);
-    const res = await apiFetch<ExecutiveReportDto>(`/api/v1/reports/executive?${qs.toString()}`, {}, token);
+    const [res, settRes] = await Promise.all([
+      apiFetch<ExecutiveReportDto>(`/api/v1/reports/executive?${qs.toString()}`, {}, token),
+      apiFetch<Array<{
+        id: string;
+        courierName: string;
+        periodStartUtc: string;
+        periodEndUtc: string;
+        deliveredStopsCount: number;
+        totalDistanceKm: number;
+        netPayable: number;
+        status: string;
+        paidAtUtc?: string | null;
+      }>>("/api/v1/delivery/settlements", {}, token)
+    ]);
     if (res.ok && res.data) {
       setReport(res.data);
+      if (!adjCourierId && res.data.courierSettlement?.couriers?.length > 0) {
+        setAdjCourierId(res.data.courierSettlement.couriers[0].id);
+      }
       if (datePreset !== "custom" && res.data.startDateIso && res.data.endDateIso) {
         setStartDate(res.data.startDateIso);
         setEndDate(res.data.endDateIso);
       }
     }
-  }, [courierId, datePreset, endDate, runStatus, startDate, token]);
+    if (settRes.ok && Array.isArray(settRes.data)) {
+      setClosedSettlements(settRes.data);
+    }
+  }, [adjCourierId, courierId, datePreset, endDate, runStatus, startDate, token]);
 
   useEffect(() => {
     void loadReport();
@@ -565,7 +623,7 @@ export function AdminReportsAndSettlementPanel({
             </div>
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
               <p className="flex items-center gap-1 text-[10px] font-bold uppercase text-slate-500"><Clock className="h-3 w-3" /> Tempo Médio Entrega</p>
-              <p className="mt-1 font-mono text-xl font-extrabold text-slate-900">{Math.max(12, (k?.avgPrepMinutes ?? 24) - 5)} min</p>
+              <p className="mt-1 font-mono text-xl font-extrabold text-slate-900">{k?.avgPrepMinutes ? Math.max(8, k.avgPrepMinutes - 5) : 0} min</p>
               <p className="mt-0.5 text-[11px] text-slate-500">Saída até cliente</p>
             </div>
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -575,7 +633,7 @@ export function AdminReportsAndSettlementPanel({
             </div>
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
               <p className="text-[10px] font-bold uppercase text-slate-500">Tempo Médio Preparo</p>
-              <p className="mt-1 font-mono text-xl font-extrabold text-slate-900">{k?.avgPrepMinutes ?? 15} min</p>
+              <p className="mt-1 font-mono text-xl font-extrabold text-slate-900">{k?.avgPrepMinutes ?? 0} min</p>
               <p className="mt-0.5 text-[11px] text-slate-500">Cozinha e embalagem</p>
             </div>
           </div>
@@ -679,7 +737,34 @@ export function AdminReportsAndSettlementPanel({
                 <p className="text-xs text-slate-500">{storeTradeName} · Acompanhe total de corridas, KM percorrido, dinheiro recebido e folha de assinatura.</p>
               </div>
             </div>
-            <div className="flex items-center gap-2 print:hidden">
+            <div className="flex flex-wrap items-center gap-2 print:hidden">
+              <button
+                type="button"
+                onClick={async () => {
+                  const qs = new URLSearchParams();
+                  if (courierId) qs.set("courierId", courierId);
+                  if (startDate) qs.set("startDate", new Date(`${startDate}T00:00:00-03:00`).toISOString());
+                  if (endDate) qs.set("endDate", new Date(`${endDate}T23:59:59-03:00`).toISOString());
+                  const resp = await fetch(`${API_BASE_URL}/api/v1/delivery/settlements/export?${qs.toString()}`, {
+                    headers: { Authorization: `Bearer ${token}` }
+                  });
+                  if (!resp.ok) {
+                    setSettlementFeedback("Erro ao exportar CSV.");
+                    return;
+                  }
+                  const blob = await resp.blob();
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement("a");
+                  a.href = url;
+                  a.download = `acerto-motoboys-${startDate}-${endDate}.csv`;
+                  a.click();
+                  URL.revokeObjectURL(url);
+                  setSettlementFeedback("Planilha CSV exportada com sucesso!");
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+              >
+                <Download className="h-3.5 w-3.5" /> Exportar CSV / Excel
+              </button>
               <button
                 type="button"
                 onClick={() => void handlePrintCleanPdf()}
@@ -690,26 +775,183 @@ export function AdminReportsAndSettlementPanel({
             </div>
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+          {settlementFeedback && (
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-bold text-emerald-900">
+              {settlementFeedback}
+            </div>
+          )}
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-              <p className="text-[11px] font-bold uppercase text-slate-500">Total de Entregas</p>
-              <p className="mt-1 font-mono text-2xl font-extrabold text-slate-900">{s?.totalDeliveries ?? 0}</p>
+              <p className="text-[11px] font-bold uppercase text-slate-500">Entregas / KM</p>
+              <p className="mt-1 font-mono text-xl font-extrabold text-slate-900">{s?.totalDeliveries ?? 0} ent · {s?.totalDistanceKm ?? 0} km</p>
             </div>
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-              <p className="text-[11px] font-bold uppercase text-slate-500">Quilometragem Total</p>
-              <p className="mt-1 font-mono text-2xl font-extrabold text-amber-600">{s?.totalDistanceKm ?? 0} km</p>
+              <p className="text-[11px] font-bold uppercase text-slate-500">Comissões + Diárias</p>
+              <p className="mt-1 font-mono text-xl font-extrabold text-emerald-700">{fmtBrl((s?.totalCommissions ?? 0) + (s?.totalShifts ?? 0))}</p>
+              <p className="text-[10px] text-slate-500">Com.: {fmtBrl(s?.totalCommissions ?? 0)} · Diárias: {fmtBrl(s?.totalShifts ?? 0)}</p>
             </div>
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-              <p className="text-[11px] font-bold uppercase text-slate-500">Taxas de Entrega (Frete)</p>
-              <p className="mt-1 font-mono text-2xl font-extrabold text-emerald-700">{fmtBrl(s?.totalFreightPayable ?? 0)}</p>
+              <p className="text-[11px] font-bold uppercase text-slate-500">Bônus / Desc. / Vale</p>
+              <p className="mt-1 font-mono text-sm font-extrabold text-slate-900">
+                +{fmtBrl(s?.totalBonuses ?? 0)} / -{fmtBrl((s?.totalDeductions ?? 0) + (s?.totalAdvances ?? 0))}
+              </p>
             </div>
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-              <p className="text-[11px] font-bold uppercase text-slate-500">Dinheiro Recolhido</p>
-              <p className="mt-1 font-mono text-2xl font-extrabold text-sky-700">{fmtBrl(s?.cashCollected ?? 0)}</p>
+              <p className="text-[11px] font-bold uppercase text-slate-500">Líquido a Pagar</p>
+              <p className="mt-1 font-mono text-2xl font-extrabold text-indigo-700">{fmtBrl(s?.totalFreightPayable ?? 0)}</p>
             </div>
             <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-              <p className="text-[11px] font-bold uppercase text-slate-500">Saldo do Acerto</p>
-              <p className="mt-1 font-mono text-2xl font-extrabold text-slate-900">{fmtBrl(s?.settlementBalance ?? 0)}</p>
+              <p className="text-[11px] font-bold uppercase text-slate-500">Dinheiro Recolhido / Saldo</p>
+              <p className="mt-1 font-mono text-lg font-extrabold text-sky-700">{fmtBrl(s?.cashCollected ?? 0)}</p>
+              <p className="text-[10px] text-slate-500">Saldo líquido: {fmtBrl(s?.settlementBalance ?? 0)}</p>
+            </div>
+          </div>
+
+          {/* Consolidado por Motoboy + Lançamento de Ajustes & Fechamento */}
+          <div className="grid gap-5 lg:grid-cols-3">
+            <div className="lg:col-span-2 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm overflow-x-auto">
+              <h4 className="mb-3 text-sm font-extrabold text-slate-900">Consolidado Financeiro por Motoboy (Somente Entregas Concluídas)</h4>
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 bg-slate-50 text-slate-600">
+                  <tr>
+                    <th className="px-2.5 py-2 font-bold">Motoboy</th>
+                    <th className="px-2.5 py-2 font-bold">Entregas</th>
+                    <th className="px-2.5 py-2 font-bold">Comissão</th>
+                    <th className="px-2.5 py-2 font-bold">Diárias</th>
+                    <th className="px-2.5 py-2 font-bold">Ajustes</th>
+                    <th className="px-2.5 py-2 font-bold">Líquido</th>
+                    <th className="px-2.5 py-2 font-bold print:hidden">Ação</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {(s?.rows || []).map((row) => (
+                    <tr key={row.courierId}>
+                      <td className="px-2.5 py-2 font-bold text-slate-900">{row.courierName}</td>
+                      <td className="px-2.5 py-2 font-mono">{row.deliveredStopsCount} ok / {row.failedStopsCount} occ · {row.totalDistanceKm} km</td>
+                      <td className="px-2.5 py-2 font-mono">{fmtBrl(row.commissionTotal)}</td>
+                      <td className="px-2.5 py-2 font-mono">{fmtBrl(row.shiftsTotal)}</td>
+                      <td className="px-2.5 py-2 font-mono text-[11px]">
+                        +{fmtBrl(row.bonusesTotal)} / -{fmtBrl(row.deductionsTotal + row.advancesTotal)}
+                      </td>
+                      <td className="px-2.5 py-2 font-mono font-extrabold text-emerald-700">{fmtBrl(row.netPayable)}</td>
+                      <td className="px-2.5 py-2 print:hidden">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await apiFetch(
+                              "/api/v1/delivery/settlements/close",
+                              {
+                                method: "POST",
+                                body: JSON.stringify({
+                                  courierId: row.courierId,
+                                  periodStartUtc: new Date(`${startDate}T00:00:00-03:00`).toISOString(),
+                                  periodEndUtc: new Date(`${endDate}T23:59:59-03:00`).toISOString(),
+                                  notes: `Fechamento período ${periodLabel}`
+                                })
+                              },
+                              token
+                            );
+                            if (res.ok) {
+                              setSettlementFeedback(`Fechamento criado para ${row.courierName}!`);
+                              await loadReport();
+                            } else {
+                              setSettlementFeedback(res.errorMessage || "Erro ao fechar acerto.");
+                            }
+                          }}
+                          className="rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-slate-800"
+                        >
+                          Fechar Acerto
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3 text-xs print:hidden">
+              <h4 className="text-sm font-extrabold text-slate-900">Lançar Ajuste / Vale / Bônus</h4>
+              <select
+                value={adjCourierId}
+                onChange={(e) => setAdjCourierId(e.target.value)}
+                aria-label="Motoboy para ajuste"
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 font-bold"
+              >
+                <option value="">Selecione o motoboy...</option>
+                {(s?.couriers || []).map((c) => (
+                  <option key={c.id} value={c.id}>{c.fullName}</option>
+                ))}
+              </select>
+              <div className="grid grid-cols-2 gap-2">
+                <select value={adjKind} onChange={(e) => setAdjKind(e.target.value)} className="rounded-xl border border-slate-200 px-2.5 py-2 font-bold">
+                  <option value="1">Bônus (+)</option>
+                  <option value="2">Desconto (-)</option>
+                  <option value="3">Adiantamento (-)</option>
+                </select>
+                <input type="number" step="0.5" value={adjAmount} onChange={(e) => setAdjAmount(e.target.value)} placeholder="Valor R$" className="rounded-xl border border-slate-200 px-2.5 py-2 font-mono" />
+              </div>
+              <input value={adjDesc} onChange={(e) => setAdjDesc(e.target.value)} placeholder="Descrição (ex: Bônus meta sábado)" className="w-full rounded-xl border border-slate-200 px-3 py-2" />
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!adjCourierId) return setSettlementFeedback("Selecione um motoboy.");
+                  const res = await apiFetch(
+                    "/api/v1/delivery/settlements/adjustments",
+                    {
+                      method: "POST",
+                      body: JSON.stringify({
+                        courierId: adjCourierId,
+                        kind: Number(adjKind),
+                        amount: Number(adjAmount),
+                        description: adjDesc.trim() || "Ajuste operacional"
+                      })
+                    },
+                    token
+                  );
+                  if (res.ok) {
+                    setAdjDesc("");
+                    setSettlementFeedback("Ajuste financeiro registrado!");
+                    await loadReport();
+                  } else {
+                    setSettlementFeedback(res.errorMessage || "Erro ao registrar ajuste.");
+                  }
+                }}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-amber-600 py-2 font-extrabold text-white hover:bg-amber-700"
+              >
+                <Plus className="h-3.5 w-3.5" /> Registrar Ajuste
+              </button>
+
+              {closedSettlements.length > 0 && (
+                <div className="border-t border-slate-100 pt-3 space-y-1.5">
+                  <p className="font-extrabold text-slate-800">Últimos Fechamentos</p>
+                  {closedSettlements.slice(0, 5).map((cs) => (
+                    <div key={cs.id} className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5">
+                      <div>
+                        <p className="font-bold text-slate-900">{cs.courierName}</p>
+                        <p className="font-mono text-[10px] text-slate-500">{fmtBrl(cs.netPayable)} · {cs.status}</p>
+                      </div>
+                      {cs.status !== "Paid" ? (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const r = await apiFetch(`/api/v1/delivery/settlements/${cs.id}/mark-paid`, { method: "POST", body: JSON.stringify({}) }, token);
+                            if (r.ok) {
+                              setSettlementFeedback(`Acerto de ${cs.courierName} marcado como PAGO!`);
+                              await loadReport();
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-emerald-700"
+                        >
+                          <CheckCircle2 className="h-3 w-3" /> Pagar
+                        </button>
+                      ) : (
+                        <span className="rounded bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">Pago</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 

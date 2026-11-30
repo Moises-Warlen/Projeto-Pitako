@@ -6,9 +6,12 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { StoreBrandShell } from "@/components/StoreBrandShell";
 import {
   CourierDto,
+  CourierUserOption,
+  DeliveryOccurrenceDto,
   DeliveryRoutesModal,
   DispatchRunDto,
   PedidoOrderItem,
+  TransferLogDto,
 } from "@/components/pedidos/DeliveryRoutesModal";
 import { ThermalComandaModal } from "@/components/pedidos/ThermalComandaModal";
 import { apiFetch, loadSession } from "@/lib/api";
@@ -83,6 +86,10 @@ export default function OrdersKanbanPage() {
   const [orders, setOrders] = useState<FullOrderDto[]>([]);
   const [couriers, setCouriers] = useState<CourierDto[]>([]);
   const [recentRuns, setRecentRuns] = useState<DispatchRunDto[]>([]);
+  const [activeOrderIds, setActiveOrderIds] = useState<string[]>([]);
+  const [courierUsers, setCourierUsers] = useState<CourierUserOption[]>([]);
+  const [transferLogs, setTransferLogs] = useState<TransferLogDto[]>([]);
+  const [occurrences, setOccurrences] = useState<DeliveryOccurrenceDto[]>([]);
   const [originCoords, setOriginCoords] = useState<DeliveryPolicyCoords>({
     originLatitude: -20.5386,
     originLongitude: -47.4008,
@@ -123,7 +130,14 @@ export default function OrdersKanbanPage() {
     setLoading(true);
     const [ordersRes, couriersRes, policyRes, brandRes] = await Promise.all([
       apiFetch<FullOrderDto[]>("/api/v1/orders/all", {}, session.accessToken),
-      apiFetch<{ couriers: CourierDto[]; recentRuns?: DispatchRunDto[] }>("/api/v1/delivery/couriers", {}, session.accessToken),
+      apiFetch<{
+        couriers: CourierDto[];
+        recentRuns?: DispatchRunDto[];
+        activeOrderIds?: string[];
+        courierUsers?: CourierUserOption[];
+        transferLogs?: TransferLogDto[];
+        occurrences?: DeliveryOccurrenceDto[];
+      }>("/api/v1/delivery/couriers", {}, session.accessToken),
       apiFetch<DeliveryPolicyCoords | null>("/api/v1/delivery/policy", {}, session.accessToken),
       apiFetch<StoreMetaDto>("/api/v1/store/branding", {}, session.accessToken),
     ]);
@@ -138,6 +152,10 @@ export default function OrdersKanbanPage() {
     if (couriersRes.ok && couriersRes.data?.couriers) {
       setCouriers(couriersRes.data.couriers);
       setRecentRuns(couriersRes.data.recentRuns ?? []);
+      setActiveOrderIds(couriersRes.data.activeOrderIds ?? []);
+      setCourierUsers(couriersRes.data.courierUsers ?? []);
+      setTransferLogs(couriersRes.data.transferLogs ?? []);
+      setOccurrences(couriersRes.data.occurrences ?? []);
     }
     if (policyRes.ok && policyRes.data) {
       setOriginCoords({
@@ -158,6 +176,9 @@ export default function OrdersKanbanPage() {
   const realtimeState = usePitakoRealtime(token || null, {
     onOrderUpdated: () => {
       void loadBoardData();
+    },
+    onCourierGpsUpdated: () => {
+      if (routesOpen) void loadBoardData();
     }
   });
 
@@ -718,6 +739,10 @@ export default function OrdersKanbanPage() {
         orders={orders}
         couriers={couriers}
         recentRuns={recentRuns}
+        activeOrderIds={activeOrderIds}
+        courierUsers={courierUsers}
+        transferLogs={transferLogs}
+        occurrences={occurrences}
         storeSlug={storeMeta.slug || "acai-demo"}
         storeName={storeMeta.tradeName || "Loja"}
         storeAddress={storeMeta.address || "Ponto de Partida"}

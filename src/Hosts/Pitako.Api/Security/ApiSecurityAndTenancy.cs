@@ -113,10 +113,18 @@ public sealed class ApiSecurityGuard(
     ITenantRepository tenantRepository,
     PlanEntitlementEnforcementService planEnforcement)
 {
-    public async Task<(User? User, IResult? ErrorResult)> RequireAuthenticatedUserAsync(
+    public Task<(User? User, IResult? ErrorResult)> RequireAuthenticatedUserAsync(
         HttpContext http,
         UserScope? requiredScope = null,
         string? requiredModuleCode = null,
+        CancellationToken ct = default) =>
+        RequireAuthenticatedUserAsync(http, requiredScope, requiredModuleCode, PermissionAction.View, ct);
+
+    public async Task<(User? User, IResult? ErrorResult)> RequireAuthenticatedUserAsync(
+        HttpContext http,
+        UserScope? requiredScope,
+        string? requiredModuleCode,
+        PermissionAction requiredAction,
         CancellationToken ct = default)
     {
         var authHeader = http.Request.Headers.Authorization.ToString();
@@ -149,7 +157,7 @@ public sealed class ApiSecurityGuard(
         if (user.Scope == UserScope.Saas)
         {
             if (!string.IsNullOrWhiteSpace(requiredModuleCode) &&
-                !user.HasPermission(requiredModuleCode, PermissionAction.View))
+                !user.HasPermission(requiredModuleCode, requiredAction))
             {
                 return (null, ProblemFromError(Error.Forbidden(
                     "Auth.ModulePermissionDenied",
@@ -185,14 +193,35 @@ public sealed class ApiSecurityGuard(
         }
 
         if (!string.IsNullOrWhiteSpace(requiredModuleCode) &&
-            !user.HasPermission(requiredModuleCode, PermissionAction.View))
+            !user.HasPermission(requiredModuleCode, requiredAction))
         {
             return (null, ProblemFromError(Error.Forbidden(
                 "Auth.ModulePermissionDenied",
-                "Seu usuário não possui permissão para acessar este módulo da loja.")));
+                "Seu usuário não possui permissão para executar esta operação na loja.")));
         }
 
         return (user, null);
+    }
+
+    public async Task<User?> TryGetAuthenticatedStoreOperatorAsync(
+        HttpContext http,
+        Guid expectedTenantId,
+        CancellationToken ct = default)
+    {
+        var authHeader = http.Request.Headers.Authorization.ToString();
+        if (!authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var rawToken = authHeader["Bearer ".Length..].Trim();
+        var userResult = await authService.ValidateActiveAccessTokenAsync(rawToken, ct);
+        if (userResult.IsFailure)
+            return null;
+
+        var user = userResult.Value;
+        if (user.Scope != UserScope.Establishment || user.TenantId != expectedTenantId)
+            return null;
+
+        return user;
     }
 
     public static IResult ProblemFromError(Error error)
