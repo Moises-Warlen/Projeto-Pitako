@@ -120,6 +120,7 @@ export default function EntregadorDashboardPage() {
   const [lastCoords, setLastCoords] = useState<{ lat: number; lng: number; at: string } | null>(null);
   const [offlineQueueCount, setOfflineQueueCount] = useState(0);
   const watchIdRef = useRef<number | null>(null);
+  const autoOnlineDoneRef = useRef(false);
 
   // Stop interaction states
   const [pins, setPins] = useState<Record<string, string>>({});
@@ -163,6 +164,23 @@ export default function EntregadorDashboardPage() {
     if (res.ok && res.data) {
       setData(res.data);
       setErrorMsg(null);
+      if (
+        !autoOnlineDoneRef.current &&
+        typeof window !== "undefined" &&
+        new URLSearchParams(window.location.search).get("online") === "1" &&
+        res.data.courier.status === "Offline"
+      ) {
+        autoOnlineDoneRef.current = true;
+        const onRes = await apiFetch<{ status?: string }>(
+          "/api/v1/courier/me/status",
+          { method: "POST", body: JSON.stringify({ action: "Available" }) },
+          session.accessToken
+        );
+        if (onRes.ok) {
+          setData((prev) => (prev ? { ...prev, courier: { ...prev.courier, status: onRes.data?.status || "Available" } } : prev));
+          setFeedback("Você entrou como DISPONÍVEL! Toque em 'Ativar GPS Real' abaixo para transmitir sua posição.");
+        }
+      }
       if (res.data.courier.lastKnownLatitude != null && res.data.courier.lastKnownLongitude != null) {
         setLastCoords({
           lat: res.data.courier.lastKnownLatitude,
@@ -432,16 +450,24 @@ export default function EntregadorDashboardPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {data.courier.status === "Offline" ? (
-                    <button type="button" onClick={() => void toggleAvailability("Available")} className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-extrabold text-white shadow hover:bg-emerald-700">
-                      <Power className="h-3.5 w-3.5" /> Ficar Disponível
+                  {(data.courier.status === "Offline" || !gpsEnabled) && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        if (data.courier.status === "Offline") {
+                          await toggleAvailability("Available");
+                        }
+                        setGpsEnabled(true);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-extrabold text-white shadow hover:bg-emerald-700"
+                    >
+                      <Power className="h-3.5 w-3.5" /> Ficar Online + GPS
                     </button>
-                  ) : (
-                    data.courier.status !== "OnRoute" && (
-                      <button type="button" onClick={() => void toggleAvailability("Offline")} className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">
-                        <Power className="h-3.5 w-3.5" /> Ficar Offline
-                      </button>
-                    )
+                  )}
+                  {data.courier.status !== "Offline" && data.courier.status !== "OnRoute" && (
+                    <button type="button" onClick={() => void toggleAvailability("Offline")} className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">
+                      <Power className="h-3.5 w-3.5" /> Ficar Offline
+                    </button>
                   )}
                   <button type="button" onClick={() => void loadDashboard()} aria-label="Atualizar painel" className="rounded-xl border border-slate-200 p-2 text-slate-600 hover:bg-slate-100">
                     <RefreshCw className="h-4 w-4" />

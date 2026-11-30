@@ -99,7 +99,8 @@ export default function LoginPage() {
         const meRes = await apiFetch<{ establishmentRole?: number | string }>("/api/v1/auth/me", {}, res.data.accessToken);
         const roleVal = meRes.data?.establishmentRole;
         const isCourier = roleVal === 7 || String(roleVal ?? "").toLowerCase() === "courier";
-        router.push(isCourier ? "/entregador" : "/admin");
+        const wantsAutoOnline = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("online") === "1";
+        router.push(isCourier ? (wantsAutoOnline ? "/entregador?online=1" : "/entregador") : "/admin");
       }
     } finally {
       setLoading(false);

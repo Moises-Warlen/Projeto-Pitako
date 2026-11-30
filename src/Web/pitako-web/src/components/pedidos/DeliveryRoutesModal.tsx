@@ -284,6 +284,34 @@ function buildCourierWhatsAppShareUrl(courierPhone: string | undefined, storeNam
   return `https://wa.me/?text=${text}`;
 }
 
+function buildCourierPortalLink(slug: string): string {
+  const origin = typeof window !== "undefined" ? window.location.origin : "";
+  return `${origin}/portal/${encodeURIComponent(slug || "acai-demo")}?online=1`;
+}
+
+function buildCourierInviteWhatsAppUrl(
+  courierPhone: string | undefined,
+  courierName: string,
+  storeName: string,
+  slug: string,
+  linkedEmail?: string
+): string {
+  const digits = (courierPhone || "").replace(/\D/g, "");
+  const portalUrl = buildCourierPortalLink(slug);
+  const emailLine = linkedEmail ? `\n📧 Login: ${linkedEmail}` : "";
+  const text = encodeURIComponent(
+    `🛵 *Portal do Entregador — ${storeName}*\n` +
+      `Olá, ${courierName}! Acesse seu painel de entregas pelo link:\n` +
+      `${portalUrl}${emailLine}\n\n` +
+      `Ao entrar, toque em *"Ficar Online + GPS"* para receber suas rotas em tempo real!`
+  );
+  if (digits.length >= 10) {
+    const waDigits = digits.startsWith("55") ? digits : `55${digits}`;
+    return `https://wa.me/${waDigits}?text=${text}`;
+  }
+  return `https://wa.me/?text=${text}`;
+}
+
 export function DeliveryRoutesModal({
   open,
   onClose,
@@ -1055,6 +1083,24 @@ export function DeliveryRoutesModal({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={async () => {
+                const url = buildCourierPortalLink(hubOps?.storeSlug || storeSlug);
+                try {
+                  if (typeof navigator !== "undefined" && navigator.clipboard) {
+                    await navigator.clipboard.writeText(url);
+                  }
+                  setStatusMsg(`Link do App do Motoboy copiado: ${url}`);
+                } catch {
+                  setStatusMsg(`Link do App do Motoboy: ${url}`);
+                }
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 text-xs font-extrabold text-sky-200 hover:bg-sky-500/25"
+              title="Copiar link para enviar ao motoboy"
+            >
+              <Copy className="h-3.5 w-3.5" /> Link Motoboy
+            </button>
+            <button
+              type="button"
               onClick={openNewCourierForm}
               className="inline-flex items-center gap-1 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-extrabold text-emerald-200 hover:bg-emerald-500/25"
             >
@@ -1738,6 +1784,39 @@ export function DeliveryRoutesModal({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const url = buildCourierPortalLink(hubOps?.storeSlug || storeSlug);
+                              try {
+                                if (typeof navigator !== "undefined" && navigator.clipboard) {
+                                  await navigator.clipboard.writeText(url);
+                                }
+                                setStatusMsg(`Link do portal copiado para ${c.fullName}: ${url}`);
+                              } catch {
+                                setStatusMsg(`Link de ${c.fullName}: ${url}`);
+                              }
+                            }}
+                            className="rounded bg-sky-500/25 px-2 py-1 text-[10px] font-bold text-sky-200 hover:bg-sky-500/40"
+                            title="Copiar link direto do portal do motoboy"
+                          >
+                            <Copy className="inline h-3 w-3" /> Link
+                          </button>
+                          <a
+                            href={buildCourierInviteWhatsAppUrl(
+                              c.phone,
+                              c.fullName,
+                              storeName,
+                              hubOps?.storeSlug || storeSlug,
+                              courierUsers.find((u) => u.id === c.linkedUserId)?.email
+                            )}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="rounded bg-emerald-600/35 px-2 py-1 text-[10px] font-extrabold text-emerald-200 hover:bg-emerald-600/55"
+                            title="Enviar link de acesso no WhatsApp do motoboy"
+                          >
+                            WhatsApp
+                          </a>
                           <button type="button" onClick={() => openEditCourierForm(c)} className="rounded bg-white/10 px-2 py-1 text-[10px] font-bold text-white hover:bg-white/20" title="Editar motoboy"><Edit2 className="inline h-3 w-3" /> Editar</button>
                           <button type="button" onClick={() => void handleLoadCourierHistory(c.id)} className="rounded bg-indigo-500/25 px-2 py-1 text-[10px] font-bold text-indigo-200 hover:bg-indigo-500/40"><History className="inline h-3 w-3" /> Histórico</button>
                           {activeFlag ? (
