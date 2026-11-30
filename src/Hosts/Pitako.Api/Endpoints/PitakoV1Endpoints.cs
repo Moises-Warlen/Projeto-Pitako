@@ -1799,6 +1799,7 @@ public static class PitakoV1Endpoints
             CreateStoreUserReq req,
             ApiSecurityGuard guard,
             UserAuthorizationService userAuth,
+            Pitako.Modules.DeliveryLogistics.Application.Abstractions.IDeliveryCourierRepository courierRepo,
             HttpContext http,
             CancellationToken ct) =>
         {
@@ -1823,6 +1824,9 @@ public static class PitakoV1Endpoints
 
             if (res.IsFailure)
                 return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            if (res.Value.EstablishmentRole == EstablishmentRole.Courier)
+                await PitakoDeliveryFleetEndpoints.ResolveCourierForUserAsync(res.Value, courierRepo, ct, autoCreateIfMissing: false);
 
             return Results.Created($"/api/v1/store/users/{res.Value.Id}", SerializeUserDto(res.Value));
         });

@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { StoreBrandShell } from "@/components/StoreBrandShell";
-import { apiFetch, compressImageFileToDataUrl, loadSession } from "@/lib/api";
+import { apiFetch, clearSession, compressImageFileToDataUrl, loadSession } from "@/lib/api";
 
 interface CourierStopDto {
   id: string;
@@ -423,8 +423,28 @@ export default function EntregadorDashboardPage() {
         )}
 
         {errorMsg && (
-          <div className="rounded-2xl border border-rose-200 bg-rose-50 p-5 text-sm font-bold text-rose-900">
-            {errorMsg}
+          <div className="space-y-3 rounded-2xl border border-rose-200 bg-rose-50 p-5 text-sm font-bold text-rose-900">
+            <p>{errorMsg}</p>
+            <div className="flex flex-wrap gap-2 pt-1 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  const s = loadSession();
+                  const targetSlug = s?.storeSlug?.trim();
+                  clearSession();
+                  window.location.href = targetSlug ? `/portal/${encodeURIComponent(targetSlug)}?online=1` : "/login";
+                }}
+                className="rounded-xl bg-slate-900 px-3.5 py-2 font-extrabold text-white hover:bg-slate-800"
+              >
+                Trocar de Conta (Entrar como Motoboy)
+              </button>
+              <a
+                href="/pedidos"
+                className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-bold text-slate-700 hover:bg-slate-100"
+              >
+                Voltar para Pedidos
+              </a>
+            </div>
           </div>
         )}
 

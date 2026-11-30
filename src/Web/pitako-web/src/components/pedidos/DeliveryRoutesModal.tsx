@@ -364,6 +364,8 @@ export function DeliveryRoutesModal({
   const [cDocNum, setCDocNum] = useState("");
   const [cPhotoUrl, setCPhotoUrl] = useState("");
   const [cLinkedUserId, setCLinkedUserId] = useState("");
+  const [cLoginEmail, setCLoginEmail] = useState("");
+  const [cLoginPassword, setCLoginPassword] = useState("");
   const [historyCourierId, setHistoryCourierId] = useState<string | null>(null);
   const [courierHistoryData, setCourierHistoryData] = useState<{
     courierName: string;
@@ -550,6 +552,8 @@ export function DeliveryRoutesModal({
     setCDocNum("");
     setCPhotoUrl("");
     setCLinkedUserId("");
+    setCLoginEmail("");
+    setCLoginPassword("");
     setCourierFormOpen(true);
   }
 
@@ -568,6 +572,8 @@ export function DeliveryRoutesModal({
     setCDocNum(c.documentNumber || "");
     setCPhotoUrl(c.photoUrl || "");
     setCLinkedUserId(c.linkedUserId || "");
+    setCLoginEmail("");
+    setCLoginPassword("");
     setCourierFormOpen(true);
   }
 
@@ -585,7 +591,9 @@ export function DeliveryRoutesModal({
       licensePlate: cPlate.trim() || null,
       documentNumber: courierQuickMode ? null : cDocNum.trim() || null,
       photoUrl: courierQuickMode ? null : cPhotoUrl.trim() || null,
-      linkedUserId: cLinkedUserId || null
+      linkedUserId: cLinkedUserId || null,
+      loginEmail: !cLinkedUserId && cLoginEmail.trim() ? cLoginEmail.trim() : null,
+      loginPassword: !cLinkedUserId && cLoginPassword.trim() ? cLoginPassword.trim() : null
     };
     const res = editingCourierId
       ? await apiFetch(`/api/v1/delivery/couriers/${editingCourierId}`, { method: "PUT", body: JSON.stringify(body) }, token)
@@ -1212,11 +1220,30 @@ export function DeliveryRoutesModal({
               <input value={cPhone} onChange={(e) => setCPhone(e.target.value)} required placeholder="WhatsApp com DDD *" className="rounded-lg border border-white/20 bg-[#140e24] px-3 py-1.5 font-mono text-white" />
               <input value={cPlate} onChange={(e) => setCPlate(e.target.value.toUpperCase())} placeholder="Placa (ex: ABC-1D23)" className="rounded-lg border border-white/20 bg-[#140e24] px-3 py-1.5 font-mono text-white" />
               <select value={cLinkedUserId} onChange={(e) => setCLinkedUserId(e.target.value)} className="rounded-lg border border-white/20 bg-[#140e24] px-3 py-1.5 text-white">
-                <option value="">Vincular conta login (/entregador)...</option>
+                <option value="">Vincular login existente (/entregador)...</option>
                 {courierUsers.map((u) => (
                   <option key={u.id} value={u.id}>{u.fullName} ({u.email})</option>
                 ))}
               </select>
+
+              {!cLinkedUserId && (
+                <>
+                  <input
+                    type="email"
+                    value={cLoginEmail}
+                    onChange={(e) => setCLoginEmail(e.target.value)}
+                    placeholder="Criar/vincular e-mail login (/entregador)"
+                    className="rounded-lg border border-sky-400/30 bg-[#140e24] px-3 py-1.5 text-white sm:col-span-2"
+                  />
+                  <input
+                    type="password"
+                    value={cLoginPassword}
+                    onChange={(e) => setCLoginPassword(e.target.value)}
+                    placeholder="Senha inicial do motoboy (mín. 8)"
+                    className="rounded-lg border border-sky-400/30 bg-[#140e24] px-3 py-1.5 text-white sm:col-span-2"
+                  />
+                </>
+              )}
 
               {!courierQuickMode && (
                 <>
@@ -1803,10 +1830,26 @@ export function DeliveryRoutesModal({
                             }`}>
                               {!activeFlag ? "Inativo" : c.status}
                             </span>
-                            {c.linkedUserId && <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-bold text-sky-300">App /entregador</span>}
+                            {c.linkedUserId ? (
+                              <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-bold text-sky-300">
+                                App /entregador ✓
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => openEditCourierForm(c)}
+                                className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300 hover:bg-amber-500/35"
+                                title="Clique para criar ou vincular o e-mail/senha de login deste motoboy"
+                              >
+                                ⚠ Criar/Vincular Login
+                              </button>
+                            )}
                           </div>
                           <p className="text-[11px] text-slate-300">
                             {c.phone} · {c.vehicleType} · {c.commissionMode || "Fixa"} (R$ {(c.fixedCommissionAmount ?? 0).toFixed(2)}{c.freightCommissionPercentage ? ` + ${c.freightCommissionPercentage}%` : ""}{c.perKmRateAmount ? ` · R$ ${c.perKmRateAmount.toFixed(2)}/km` : ""})
+                            {c.linkedUserId && courierUsers.find((u) => u.id === c.linkedUserId)?.email
+                              ? ` · Login: ${courierUsers.find((u) => u.id === c.linkedUserId)?.email}`
+                              : ""}
                           </p>
                           <p className="text-[10px] text-slate-400">
                             {gps?.hasLiveGps && gps.latitude != null ? `GPS: ${gps.latitude}, ${gps.longitude}` : "Sem sinal GPS recente"}

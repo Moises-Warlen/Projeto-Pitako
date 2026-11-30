@@ -953,10 +953,30 @@ public static class PitakoOperationsEndpoints
             });
         });
 
-        delivery.MapPost("/couriers", async (RegisterCourierReq req, ApiSecurityGuard guard, CourierDispatchAndGpsService svc, HttpContext http, CancellationToken ct) =>
+        delivery.MapPost("/couriers", async (
+            RegisterCourierReq req,
+            ApiSecurityGuard guard,
+            CourierDispatchAndGpsService svc,
+            Pitako.Modules.Security.Application.Services.UserAuthorizationService userAuth,
+            IUserRepository userRepo,
+            HttpContext http,
+            CancellationToken ct) =>
         {
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Create, ct);
             if (err is not null) return err;
+
+            var (resolvedLinkedUserId, userErr) = await PitakoDeliveryFleetEndpoints.ResolveOrProvisionCourierUserAsync(
+                user!,
+                req.LinkedUserId,
+                req.FullName,
+                req.LoginEmail,
+                req.LoginPassword,
+                userAuth,
+                userRepo,
+                http,
+                ct);
+            if (userErr is not null) return userErr;
+
             var res = await svc.RegisterCourierAsync(
                 user!,
                 req.FullName,
@@ -965,7 +985,7 @@ public static class PitakoOperationsEndpoints
                 req.CommissionMode,
                 req.FixedCommissionAmount,
                 req.FreightCommissionPercentage,
-                req.LinkedUserId,
+                resolvedLinkedUserId,
                 req.LicensePlate,
                 ct,
                 req.DocumentNumber,
@@ -1613,10 +1633,9 @@ public static class PitakoOperationsEndpoints
 
             if (user.EstablishmentRole == EstablishmentRole.Courier)
             {
-                var allCouriers = await courierRepo.ListAllAsync(ct);
-                var selfCourier = allCouriers.FirstOrDefault(c => c.LinkedUserId == user.Id);
+                var selfCourier = await PitakoDeliveryFleetEndpoints.ResolveCourierForUserAsync(user, courierRepo, ct);
                 if (selfCourier is null)
-                    return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Courier.ProfileNotLinked", "Sua conta não está vinculada a um motoboy cadastrado."));
+                    return PitakoDeliveryFleetEndpoints.BuildProfileNotLinkedError(user);
                 courierId = selfCourier.Id;
                 courierName = selfCourier.FullName;
                 senderRole = "Motoboy";
@@ -2548,7 +2567,7 @@ public sealed record TransferTabReq(Guid TargetTableId);
 public sealed record PayTabReq(decimal Amount);
 public sealed record CashMovementReq(decimal Amount, string Reason);
 public sealed record ConfirmOrderPaymentReq(string? Notes = null);
-public sealed record RegisterCourierReq(string FullName, string Phone, CourierVehicleType VehicleType = CourierVehicleType.Motorcycle, CourierCommissionMode CommissionMode = CourierCommissionMode.FixedPerDelivery, decimal FixedCommissionAmount = 6m, decimal FreightCommissionPercentage = 0m, string? LicensePlate = null, Guid? LinkedUserId = null, string? DocumentNumber = null, string? PhotoUrl = null, decimal DailyRateAmount = 0m, decimal PerKmRateAmount = 0m);
+public sealed record RegisterCourierReq(string FullName, string Phone, CourierVehicleType VehicleType = CourierVehicleType.Motorcycle, CourierCommissionMode CommissionMode = CourierCommissionMode.FixedPerDelivery, decimal FixedCommissionAmount = 6m, decimal FreightCommissionPercentage = 0m, string? LicensePlate = null, Guid? LinkedUserId = null, string? DocumentNumber = null, string? PhotoUrl = null, decimal DailyRateAmount = 0m, decimal PerKmRateAmount = 0m, string? LoginEmail = null, string? LoginPassword = null);
 public sealed record OptimizeStopDto(Guid? OrderId, string OrderNumber, string CustomerName, string DestinationAddress, double DestinationLatitude, double DestinationLongitude, decimal DeliveryFee);
 public sealed record OptimizeDispatchRunReq(Guid CourierId, double OriginLatitude, double OriginLongitude, IReadOnlyList<OptimizeStopDto> Stops, string? Notes = null);
 public sealed record ResolveDispatchStopReq(bool Delivered = true, string? Notes = null, string? PinCode = null, bool AdminOverride = false, string? PhotoUrl = null, double? Latitude = null, double? Longitude = null);

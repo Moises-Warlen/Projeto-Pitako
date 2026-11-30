@@ -196,6 +196,14 @@ public sealed class DeliveryCourier : TenantScopedAggregateRoot
 
     public bool CanAcceptDispatch() => IsActive && Availability == CourierAvailabilityStatus.Available;
 
+    public void LinkUser(Guid userId)
+    {
+        if (userId != Guid.Empty)
+            LinkedUserId = userId;
+    }
+
+    public void UnlinkUser() => LinkedUserId = null;
+
     public void MarkOnRoute() => Availability = CourierAvailabilityStatus.OnRoute;
     public void MarkAvailable() { if (IsActive) Availability = CourierAvailabilityStatus.Available; }
     public void MarkOffline() => Availability = CourierAvailabilityStatus.Offline;

@@ -37,7 +37,9 @@ public sealed record UpdateCourierReq(
     string? DocumentNumber = null,
     string? PhotoUrl = null,
     decimal DailyRateAmount = 0m,
-    decimal PerKmRateAmount = 0m);
+    decimal PerKmRateAmount = 0m,
+    string? LoginEmail = null,
+    string? LoginPassword = null);
 
 public sealed record CourierStatusReq(string Action);
 public sealed record CancelDispatchRunReq(string Reason);
@@ -309,6 +311,113 @@ internal static class DeliveryGeocodingHelper
 
 public static class PitakoDeliveryFleetEndpoints
 {
+    internal static IResult BuildProfileNotLinkedError(User user)
+    {
+        var msg = user.EstablishmentRole == EstablishmentRole.Courier
+            ? "Sua conta ainda não está vinculada a um motoboy cadastrado pela loja."
+            : $"Você entrou no /entregador com a conta de administrador/equipe ({user.Email}). Entre pelo link com o e-mail e senha do motoboy ou vincule este usuário em Pedidos -> Rotas & GPS -> Frota Própria.";
+        return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Courier.ProfileNotLinked", msg));
+    }
+
+    internal static async Task<DeliveryCourier?> ResolveCourierForUserAsync(
+        User user,
+        IDeliveryCourierRepository courierRepo,
+        CancellationToken ct,
+        bool autoCreateIfMissing = true)
+    {
+        var existing = await courierRepo.FindByLinkedUserIdAsync(user.Id, ct);
+        if (existing is not null)
+            return existing;
+
+        if (user.EstablishmentRole != EstablishmentRole.Courier || !user.TenantId.HasValue)
+            return null;
+
+        var all = await courierRepo.ListAllAsync(ct);
+        var cleanName = user.FullName.Trim();
+        var matchingUnlinked = all.FirstOrDefault(c =>
+            c.IsActive &&
+            !c.LinkedUserId.HasValue &&
+            c.FullName.Trim().Equals(cleanName, StringComparison.OrdinalIgnoreCase));
+
+        if (matchingUnlinked is not null)
+        {
+            matchingUnlinked.LinkUser(user.Id);
+            await courierRepo.SaveChangesAsync(ct);
+            return matchingUnlinked;
+        }
+
+        if (!autoCreateIfMissing)
+            return null;
+
+        var autoRes = DeliveryCourier.Create(
+            user.TenantId.Value,
+            cleanName,
+            "Não informado",
+            CourierVehicleType.Motorcycle,
+            CourierCommissionMode.FixedPerDelivery,
+            Money.Create(6m).Value,
+            linkedUserId: user.Id);
+
+        if (autoRes.IsFailure)
+            return null;
+
+        await courierRepo.AddAsync(autoRes.Value, ct);
+        await courierRepo.SaveChangesAsync(ct);
+        return autoRes.Value;
+    }
+
+    internal static async Task<(Guid? LinkedUserId, IResult? ErrorResult)> ResolveOrProvisionCourierUserAsync(
+        User actor,
+        Guid? explicitLinkedUserId,
+        string courierFullName,
+        string? loginEmail,
+        string? loginPassword,
+        Pitako.Modules.Security.Application.Services.UserAuthorizationService userAuth,
+        IUserRepository userRepo,
+        HttpContext http,
+        CancellationToken ct)
+    {
+        if (explicitLinkedUserId.HasValue && explicitLinkedUserId.Value != Guid.Empty)
+            return (explicitLinkedUserId.Value, null);
+
+        if (string.IsNullOrWhiteSpace(loginEmail))
+            return (null, null);
+
+        var tenantId = actor.TenantId ?? Guid.Empty;
+        if (tenantId == Guid.Empty)
+            return (null, ApiSecurityGuard.ProblemFromError(Error.Forbidden("Tenant.Required", "Tenant inválido.")));
+
+        var cleanEmail = loginEmail.Trim();
+        var existing = await userRepo.FindByEmailAsync(UserScope.Establishment, tenantId, cleanEmail.ToUpperInvariant(), ct);
+        if (existing is not null)
+        {
+            if (existing.EstablishmentRole != EstablishmentRole.Courier)
+                return (null, ApiSecurityGuard.ProblemFromError(Error.Conflict("Courier.EmailInUseByOtherRole", "Já existe um usuário com este e-mail em outra função. Use outro e-mail ou vincule manualmente.")));
+            return (existing.Id, null);
+        }
+
+        if (!actor.HasPermission(SystemModules.Security, PermissionAction.Create))
+            return (null, ApiSecurityGuard.ProblemFromError(Error.Forbidden("Security.UserCreateForbidden", "Sem permissão para criar novo login de acesso (/admin -> Equipe).")));
+
+        if (string.IsNullOrWhiteSpace(loginPassword) || loginPassword.Trim().Length < 8)
+            return (null, ApiSecurityGuard.ProblemFromError(Error.Validation("Courier.PasswordRequired", "Informe uma senha com pelo menos 8 caracteres para criar o login do motoboy.")));
+
+        var createRes = await userAuth.CreateEstablishmentUserAsync(
+            actor,
+            tenantId,
+            string.IsNullOrWhiteSpace(courierFullName) ? cleanEmail : courierFullName.Trim(),
+            cleanEmail,
+            loginPassword,
+            EstablishmentRole.Courier,
+            http.Connection.RemoteIpAddress?.ToString(),
+            ct);
+
+        if (createRes.IsFailure)
+            return (null, ApiSecurityGuard.ProblemFromError(createRes.Error));
+
+        return (createRes.Value.Id, null);
+    }
+
     public static void MapDeliveryFleetAndCourierEndpoints(RouteGroupBuilder delivery, RouteGroupBuilder v1, RouteGroupBuilder master)
     {
         // ─── Gestão Completa de Motoboys (Fase 4) ────────────────────────────────────
@@ -317,11 +426,25 @@ public static class PitakoDeliveryFleetEndpoints
             UpdateCourierReq req,
             ApiSecurityGuard guard,
             CourierDispatchAndGpsService svc,
+            Pitako.Modules.Security.Application.Services.UserAuthorizationService userAuth,
+            IUserRepository userRepo,
             HttpContext http,
             CancellationToken ct) =>
         {
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Edit, ct);
             if (err is not null) return err;
+
+            var (resolvedLinkedUserId, userErr) = await ResolveOrProvisionCourierUserAsync(
+                user!,
+                req.LinkedUserId,
+                req.FullName,
+                req.LoginEmail,
+                req.LoginPassword,
+                userAuth,
+                userRepo,
+                http,
+                ct);
+            if (userErr is not null) return userErr;
 
             var res = await svc.UpdateCourierAsync(
                 user!,
@@ -332,7 +455,7 @@ public static class PitakoDeliveryFleetEndpoints
                 req.CommissionMode,
                 req.FixedCommissionAmount,
                 req.FreightCommissionPercentage,
-                req.LinkedUserId,
+                resolvedLinkedUserId,
                 req.LicensePlate,
                 req.DocumentNumber,
                 req.PhotoUrl,
@@ -923,9 +1046,9 @@ public static class PitakoDeliveryFleetEndpoints
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.View, ct);
             if (err is not null) return err;
 
-            var courier = await courierRepo.FindByLinkedUserIdAsync(user!.Id, ct);
+            var courier = await ResolveCourierForUserAsync(user!, courierRepo, ct);
             if (courier is null)
-                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Courier.ProfileNotLinked", "Sua conta ainda não está vinculada a um motoboy cadastrado pela loja."));
+                return BuildProfileNotLinkedError(user!);
 
             var tenantId = user.TenantId ?? Guid.Empty;
             var tenant = tenantId != Guid.Empty ? await tenantRepo.FindByIdAsync(tenantId, ct) : null;
@@ -1030,9 +1153,9 @@ public static class PitakoDeliveryFleetEndpoints
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
-            var courier = await courierRepo.FindByLinkedUserIdAsync(user!.Id, ct);
+            var courier = await ResolveCourierForUserAsync(user!, courierRepo, ct);
             if (courier is null)
-                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Courier.ProfileNotLinked", "Sua conta não está vinculada a um motoboy."));
+                return BuildProfileNotLinkedError(user!);
 
             var res = await svc.SetCourierOperationalStateAsync(user, courier.Id, req.Action, ct);
             if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
@@ -1060,9 +1183,9 @@ public static class PitakoDeliveryFleetEndpoints
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
-            var courier = await courierRepo.FindByLinkedUserIdAsync(user!.Id, ct);
+            var courier = await ResolveCourierForUserAsync(user!, courierRepo, ct);
             if (courier is null)
-                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Courier.ProfileNotLinked", "Conta não vinculada a um motoboy."));
+                return BuildProfileNotLinkedError(user!);
 
             var activeRun = await runRepo.FindActiveRunByCourierIdAsync(courier.Id, ct);
             if (activeRun is null)
@@ -1102,9 +1225,9 @@ public static class PitakoDeliveryFleetEndpoints
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
-            var courier = await courierRepo.FindByLinkedUserIdAsync(user!.Id, ct);
+            var courier = await ResolveCourierForUserAsync(user!, courierRepo, ct);
             if (courier is null)
-                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Courier.ProfileNotLinked", "Conta não vinculada a um motoboy."));
+                return BuildProfileNotLinkedError(user!);
 
             var res = await svc.RecordGpsPingAsync(user, courier.Id, req.Latitude, req.Longitude, req.ActiveDispatchRunId, req.SpeedKmh, ct);
             if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
@@ -1123,9 +1246,9 @@ public static class PitakoDeliveryFleetEndpoints
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
-            var courier = await courierRepo.FindByLinkedUserIdAsync(user!.Id, ct);
+            var courier = await ResolveCourierForUserAsync(user!, courierRepo, ct);
             if (courier is null)
-                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Courier.ProfileNotLinked", "Conta não vinculada a um motoboy."));
+                return BuildProfileNotLinkedError(user!);
 
             var synced = 0;
             foreach (var p in (req.Pings ?? []).OrderBy(x => x.RecordedAtUtc ?? DateTimeOffset.UtcNow).Take(50))
@@ -1154,9 +1277,9 @@ public static class PitakoDeliveryFleetEndpoints
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
-            var courier = await courierRepo.FindByLinkedUserIdAsync(user!.Id, ct);
+            var courier = await ResolveCourierForUserAsync(user!, courierRepo, ct);
             if (courier is null)
-                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Courier.ProfileNotLinked", "Conta não vinculada a um motoboy."));
+                return BuildProfileNotLinkedError(user!);
 
             var activeRun = await runRepo.FindActiveRunByCourierIdAsync(courier.Id, ct);
             if (activeRun is null)
@@ -1226,9 +1349,9 @@ public static class PitakoDeliveryFleetEndpoints
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
-            var courier = await courierRepo.FindByLinkedUserIdAsync(user!.Id, ct);
+            var courier = await ResolveCourierForUserAsync(user!, courierRepo, ct);
             if (courier is null)
-                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Courier.ProfileNotLinked", "Conta não vinculada a um motoboy."));
+                return BuildProfileNotLinkedError(user!);
 
             var activeRun = await runRepo.FindActiveRunByCourierIdAsync(courier.Id, ct);
             if (activeRun is null)

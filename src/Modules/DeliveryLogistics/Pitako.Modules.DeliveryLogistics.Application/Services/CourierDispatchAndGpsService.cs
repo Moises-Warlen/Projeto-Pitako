@@ -100,6 +100,13 @@ public sealed class CourierDispatchAndGpsService
         if (courierRes.IsFailure)
             return courierRes;
 
+        if (linkedUserId.HasValue && linkedUserId.Value != Guid.Empty)
+        {
+            var existingLinked = await _courierRepo.FindByLinkedUserIdAsync(linkedUserId.Value, cancellationToken);
+            if (existingLinked is not null)
+                existingLinked.UnlinkUser();
+        }
+
         await _courierRepo.AddAsync(courierRes.Value, cancellationToken);
         await _courierRepo.SaveChangesAsync(cancellationToken);
         return courierRes;
@@ -158,6 +165,13 @@ public sealed class CourierDispatchAndGpsService
 
         if (res.IsFailure)
             return Result.Failure<DeliveryCourier>(res.Error);
+
+        if (linkedUserId.HasValue && linkedUserId.Value != Guid.Empty)
+        {
+            var existingLinked = await _courierRepo.FindByLinkedUserIdAsync(linkedUserId.Value, cancellationToken);
+            if (existingLinked is not null && existingLinked.Id != courier.Id)
+                existingLinked.UnlinkUser();
+        }
 
         await _courierRepo.SaveChangesAsync(cancellationToken);
         return Result.Success(courier);

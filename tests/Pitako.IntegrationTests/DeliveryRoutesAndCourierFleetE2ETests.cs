@@ -477,4 +477,71 @@ public sealed class DeliveryRoutesAndCourierFleetE2ETests : IAsyncLifetime
         Assert.Equal("pizzaria-real-slug", hubOpsJson.GetProperty("storeSlug").GetString());
         Assert.Equal("Pizzaria Real Centro", hubOpsJson.GetProperty("storeName").GetString());
     }
+
+    [Fact]
+    public async Task CourierAutoLinkAndDirectProvisioning_AllowsImmediatePortalAccessWithoutManualLinking()
+    {
+        var storeLogin = await _client!.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "acai-demo",
+            email = "admin@tropicalexpress.com.br",
+            password = "Store@12345"
+        });
+        Assert.Equal(HttpStatusCode.OK, storeLogin.StatusCode);
+        var adminToken = (await storeLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        // 1. Cadastrar motoboy já informando loginEmail + loginPassword no próprio POST /delivery/couriers
+        var suffix = Guid.NewGuid().ToString("N")[..6];
+        var directEmail = $"moto.direto.{suffix}@tropicalexpress.com.br";
+        var createCourierRes = await _client.SendAsync(AuthReq(HttpMethod.Post, "/api/v1/delivery/couriers", adminToken, new
+        {
+            fullName = $"Motoboy Direto {suffix}",
+            phone = "16991112233",
+            vehicleType = 1,
+            commissionMode = 1,
+            fixedCommissionAmount = 7.00m,
+            loginEmail = directEmail,
+            loginPassword = "Moto@12345"
+        }));
+        Assert.Equal(HttpStatusCode.Created, createCourierRes.StatusCode);
+        var createdCourierJson = await createCourierRes.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.NotEqual(JsonValueKind.Null, createdCourierJson.GetProperty("linkedUserId").ValueKind);
+
+        var directLogin = await _client.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "acai-demo",
+            email = directEmail,
+            password = "Moto@12345"
+        });
+        Assert.Equal(HttpStatusCode.OK, directLogin.StatusCode);
+        var directToken = (await directLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        var dash1 = await _client.SendAsync(AuthReq(HttpMethod.Get, "/api/v1/courier/me/dashboard", directToken));
+        Assert.Equal(HttpStatusCode.OK, dash1.StatusCode);
+
+        // 2. Criar usuário Courier pela aba Equipe (/api/v1/store/users) -> autovincula/cria perfil na frota e libera /courier/me/dashboard
+        var teamEmail = $"moto.equipe.{suffix}@tropicalexpress.com.br";
+        var teamUserRes = await _client.SendAsync(AuthReq(HttpMethod.Post, "/api/v1/store/users", adminToken, new
+        {
+            fullName = $"Motoboy Equipe {suffix}",
+            email = teamEmail,
+            password = "Moto@12345",
+            role = 7 // EstablishmentRole.Courier
+        }));
+        Assert.Equal(HttpStatusCode.Created, teamUserRes.StatusCode);
+
+        var teamLogin = await _client.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "acai-demo",
+            email = teamEmail,
+            password = "Moto@12345"
+        });
+        Assert.Equal(HttpStatusCode.OK, teamLogin.StatusCode);
+        var teamToken = (await teamLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        var dash2 = await _client.SendAsync(AuthReq(HttpMethod.Get, "/api/v1/courier/me/dashboard", teamToken));
+        Assert.Equal(HttpStatusCode.OK, dash2.StatusCode);
+        var dash2Json = await dash2.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal($"Motoboy Equipe {suffix}", dash2Json.GetProperty("courier").GetProperty("fullName").GetString());
+    }
 }
