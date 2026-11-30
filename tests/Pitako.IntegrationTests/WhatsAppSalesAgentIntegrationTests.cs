@@ -636,6 +636,136 @@ public sealed class WhatsAppSalesAgentIntegrationTests : IAsyncLifetime
         Assert.Contains("Kanban", _externalMockHandler.LastTextSentTo("inst-nat")!);
     }
 
+    [Fact]
+    public async Task VisualMenuCard_And_DeterministicOptions1To6And0_ShouldWorkForExistingAndNewStores()
+    {
+        // 1. Existing seeded store generates valid PNG card dynamically
+        var demoPngRes = await _client!.GetAsync("/api/v1/public/store/acai-demo/whatsapp-menu-card.png");
+        Assert.Equal(HttpStatusCode.OK, demoPngRes.StatusCode);
+        Assert.Equal("image/png", demoPngRes.Content.Headers.ContentType?.MediaType);
+        var demoPngBytes = await demoPngRes.Content.ReadAsByteArrayAsync();
+        Assert.True(demoPngBytes.Length > 2000);
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, demoPngBytes[..4]);
+
+        // 2. Provision brand-new store and verify immediate support without manual config
+        var masterToken = await LoginMasterAsync();
+        var plansRes = await _client.SendAsync(AuthReq(HttpMethod.Get, "/api/v1/master/plans", masterToken));
+        var planId = (await plansRes.Content.ReadFromJsonAsync<JsonElement>())
+            .EnumerateArray().First(p => p.GetProperty("unlimitedEstablishments").GetBoolean()).GetProperty("id").GetGuid();
+
+        var custRes = await _client.SendAsync(AuthReq(HttpMethod.Post, "/api/v1/master/customers-subscriptions", masterToken, new
+        {
+            customerName = "Grupo Menu Visual WA",
+            documentNumber = "44555666000181",
+            billingEmail = "menuvisual@pitako.com.br",
+            phone = "16993334455",
+            planId,
+            startWithTrial = false
+        }));
+        Assert.Equal(HttpStatusCode.Created, custRes.StatusCode);
+        var customerId = (await custRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("customerId").GetGuid();
+
+        var (storeId, adminToken, secret) = await ProvisionIsolatedStoreAsync(
+            masterToken, customerId, "Açaí Menu Visual LTDA", "Açaí Menu Visual", "loja-menu-visual",
+            "77.888.999/0001-81", "acaiteria", "admin@menuvisual.local", "pix@menuvisual.com.br", "inst-menu-vis");
+
+        var newPngRes = await _client.GetAsync("/api/v1/public/store/loja-menu-visual/whatsapp-menu-card.png");
+        Assert.Equal(HttpStatusCode.OK, newPngRes.StatusCode);
+        var newPngBytes = await newPngRes.Content.ReadAsByteArrayAsync();
+        Assert.Equal(new byte[] { 0x89, 0x50, 0x4E, 0x47 }, newPngBytes[..4]);
+
+        var catRes = await _client.SendAsync(AuthReq(HttpMethod.Post, "/api/v1/catalog/categories", adminToken, new { name = "Açaís", description = "Copos" }));
+        Assert.Equal(HttpStatusCode.Created, catRes.StatusCode);
+        var catId = (await catRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var prodRes = await _client.SendAsync(AuthReq(HttpMethod.Post, "/api/v1/catalog/products", adminToken, new
+        {
+            categoryId = catId,
+            name = "Combo Casal Promo",
+            description = "2 copos 500ml",
+            basePrice = 42.00m,
+            promotionalPrice = 34.90m,
+            isPromotion = true,
+            isFeatured = true
+        }));
+        Assert.Equal(HttpStatusCode.Created, prodRes.StatusCode);
+
+        // Simulator also previews generated card URL
+        var simRes = await _client.SendAsync(AuthReq(HttpMethod.Post, "/api/v1/whatsapp/training/test", adminToken, new { question = "Oi" }));
+        Assert.Equal(HttpStatusCode.OK, simRes.StatusCode);
+        var simJson = await simRes.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Contains(simJson.GetProperty("imageUrls").EnumerateArray(), u => u.GetString()!.Contains("/api/v1/public/store/loja-menu-visual/whatsapp-menu-card.png"));
+
+        const string phone = "5516995551234";
+
+        // 3. Initial greeting sends real PNG menu card + text
+        var mediaBeforeGreeting = _externalMockHandler.SentMediaRecords.Count(m => m.Instance == "inst-menu-vis");
+        var greetRes = await PostSignedWebhookAsync("loja-menu-visual", secret, phone, "m-greet", "Oi");
+        Assert.Equal(HttpStatusCode.OK, greetRes.StatusCode);
+        Assert.Equal(mediaBeforeGreeting + 1, _externalMockHandler.SentMediaRecords.Count(m => m.Instance == "inst-menu-vis"));
+        Assert.Contains(_externalMockHandler.SentMediaRecords, m => m.Instance == "inst-menu-vis" && m.MimeType == "image/png" && m.MediaPayload.StartsWith("iVBOR", StringComparison.Ordinal));
+        Assert.Contains("/loja/loja-menu-visual", _externalMockHandler.LastTextSentTo("inst-menu-vis")!);
+
+        // 4. Deterministic Options 1, 2, 3, 4
+        Assert.Equal(HttpStatusCode.OK, (await PostSignedWebhookAsync("loja-menu-visual", secret, phone, "m-op1", "1")).StatusCode);
+        Assert.Contains("Fazer Pedido", _externalMockHandler.LastTextSentTo("inst-menu-vis")!);
+        Assert.Contains("/loja/loja-menu-visual", _externalMockHandler.LastTextSentTo("inst-menu-vis")!);
+
+        Assert.Equal(HttpStatusCode.OK, (await PostSignedWebhookAsync("loja-menu-visual", secret, phone, "m-op2", "2")).StatusCode);
+        Assert.Contains("Combo Casal Promo", _externalMockHandler.LastTextSentTo("inst-menu-vis")!);
+
+        Assert.Equal(HttpStatusCode.OK, (await PostSignedWebhookAsync("loja-menu-visual", secret, phone, "m-op3", "3")).StatusCode);
+        Assert.Contains("Rastrear meu Pedido", _externalMockHandler.LastTextSentTo("inst-menu-vis")!);
+
+        Assert.Equal(HttpStatusCode.OK, (await PostSignedWebhookAsync("loja-menu-visual", secret, phone, "m-op4", "4")).StatusCode);
+        var op4Txt = _externalMockHandler.LastTextSentTo("inst-menu-vis")!;
+        Assert.Contains("Rua Teste, 100", op4Txt);
+        Assert.Contains("pix@menuvisual.com.br", op4Txt);
+
+        // 5. Option 5 transfers to human agent / ouvidoria
+        Assert.Equal(HttpStatusCode.OK, (await PostSignedWebhookAsync("loja-menu-visual", secret, phone, "m-op5", "5")).StatusCode);
+        Assert.Contains("0", _externalMockHandler.LastTextSentTo("inst-menu-vis")!);
+        using (var scope = _app.Services.CreateScope())
+        {
+            scope.ServiceProvider.GetRequiredService<ITenantContextSetter>().SetTenant(storeId, TenantResolutionSource.PublicStoreSlug);
+            var ch = (await scope.ServiceProvider.GetRequiredService<IWhatsAppChannelConfigRepository>().ListAllAsync()).First();
+            var conv = await scope.ServiceProvider.GetRequiredService<IWhatsAppConversationRepository>().FindByCustomerPhoneAsync(ch.Id, phone);
+            Assert.Equal(WhatsAppConversationStatus.WaitingHuman, conv!.Status);
+        }
+
+        // 6. Option 0 returns from human queue to OpenBot AND resends PNG menu card
+        var mediaBeforeZero = _externalMockHandler.SentMediaRecords.Count(m => m.Instance == "inst-menu-vis");
+        Assert.Equal(HttpStatusCode.OK, (await PostSignedWebhookAsync("loja-menu-visual", secret, phone, "m-op0", "0")).StatusCode);
+        Assert.Equal(mediaBeforeZero + 1, _externalMockHandler.SentMediaRecords.Count(m => m.Instance == "inst-menu-vis"));
+        using (var scope = _app.Services.CreateScope())
+        {
+            scope.ServiceProvider.GetRequiredService<ITenantContextSetter>().SetTenant(storeId, TenantResolutionSource.PublicStoreSlug);
+            var ch = (await scope.ServiceProvider.GetRequiredService<IWhatsAppChannelConfigRepository>().ListAllAsync()).First();
+            var conv = await scope.ServiceProvider.GetRequiredService<IWhatsAppConversationRepository>().FindByCustomerPhoneAsync(ch.Id, phone);
+            Assert.Equal(WhatsAppConversationStatus.OpenBot, conv!.Status);
+        }
+
+        // 7. Option 6 closes session (Resolved) and Option 0 reopens into OpenBot cleanly
+        Assert.Equal(HttpStatusCode.OK, (await PostSignedWebhookAsync("loja-menu-visual", secret, phone, "m-op6", "6")).StatusCode);
+        Assert.Contains("Atendimento encerrado", _externalMockHandler.LastTextSentTo("inst-menu-vis")!);
+        using (var scope = _app.Services.CreateScope())
+        {
+            scope.ServiceProvider.GetRequiredService<ITenantContextSetter>().SetTenant(storeId, TenantResolutionSource.PublicStoreSlug);
+            var ch = (await scope.ServiceProvider.GetRequiredService<IWhatsAppChannelConfigRepository>().ListAllAsync()).First();
+            var conv = await scope.ServiceProvider.GetRequiredService<IWhatsAppConversationRepository>().FindByCustomerPhoneAsync(ch.Id, phone);
+            Assert.Equal(WhatsAppConversationStatus.Resolved, conv!.Status);
+        }
+
+        Assert.Equal(HttpStatusCode.OK, (await PostSignedWebhookAsync("loja-menu-visual", secret, phone, "m-reopen0", "0")).StatusCode);
+        using (var scope = _app.Services.CreateScope())
+        {
+            scope.ServiceProvider.GetRequiredService<ITenantContextSetter>().SetTenant(storeId, TenantResolutionSource.PublicStoreSlug);
+            var ch = (await scope.ServiceProvider.GetRequiredService<IWhatsAppChannelConfigRepository>().ListAllAsync()).First();
+            var conv = await scope.ServiceProvider.GetRequiredService<IWhatsAppConversationRepository>().FindByCustomerPhoneAsync(ch.Id, phone);
+            Assert.Equal(WhatsAppConversationStatus.OpenBot, conv!.Status);
+        }
+    }
+
     private sealed class RecordingHttpMessageHandler : HttpMessageHandler
     {
         public record SentMediaRecord(string Instance, string MimeType, string MediaPayload);

@@ -1666,13 +1666,14 @@ internal static class PitakoBotTrainingHelper
     }
 
     private const string QuickOptionsMenuBlock =
-        "Se preferir, pode responder só com um número ou falar naturalmente comigo:\n" +
-        "1️⃣ Ver Cardápio e Preços\n" +
-        "2️⃣ Sugestões que mais saem hoje\n" +
-        "3️⃣ Mais baratos & Promoções\n" +
-        "4️⃣ Passo a passo com exemplo para pedir aqui\n" +
-        "5️⃣ Entrega, Taxa, PIX e Horário\n" +
-        "6️⃣ Falar com Atendente Humano";
+        "Escolha uma opção (digite o número) ou fale naturalmente comigo:\n" +
+        "1️⃣ Fazer Pedido / Cardápio Digital\n" +
+        "2️⃣ Combos & Promoções da Semana\n" +
+        "3️⃣ Rastrear meu Pedido\n" +
+        "4️⃣ Horário, Endereço e Pagamentos (PIX)\n" +
+        "5️⃣ Falar com Atendente / Ouvidoria\n" +
+        "6️⃣ Encerrar atendimento\n" +
+        "ℹ️ Digite *0* a qualquer momento para voltar ao menu.";
 
     public static (string ReplyText, string? MatchedFaqTitle, bool UsedTraining) GenerateSmartBotReply(
         string messageText,

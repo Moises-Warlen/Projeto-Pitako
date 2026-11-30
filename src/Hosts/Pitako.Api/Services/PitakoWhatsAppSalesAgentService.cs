@@ -52,7 +52,8 @@ public sealed record SalesAgentTurnResult(
     string AiEngineLabel,
     bool RequestedHumanHandoff,
     string? CreatedOrderNumber,
-    IReadOnlyList<string> SentImageUrls);
+    IReadOnlyList<string> SentImageUrls,
+    bool RequestedSessionClose = false);
 
 /// <summary>
 /// Agente Vendedor Inteligente multiempresa para WhatsApp e Chat Web.
@@ -113,6 +114,26 @@ public sealed class PitakoWhatsAppSalesAgentService(
                 Array.Empty<string>());
         }
 
+        // Roteamento determinístico antes da IA livre: saudação inicial com cartão PNG + opções 1..6 e 0 (voltar ao menu)
+        var deterministicMenuReply = await TryHandleDeterministicMenuRoutingAsync(ctx, ct);
+        if (!string.IsNullOrWhiteSpace(deterministicMenuReply))
+        {
+            await SaveAgentStateAsync(ctx, ct);
+            var deterministicLabel = ctx.RequestedHumanHandoff
+                ? "Transbordo Humano"
+                : ctx.RequestedSessionClose
+                    ? "Atendimento Encerrado"
+                    : "Menu Visual Interativo (1-6 / 0)";
+            return new SalesAgentTurnResult(
+                deterministicMenuReply,
+                false,
+                deterministicLabel,
+                ctx.RequestedHumanHandoff,
+                ctx.CreatedOrderNumber,
+                ctx.SentImageUrls,
+                ctx.RequestedSessionClose);
+        }
+
         var apiKey = await PitakoBotTrainingHelper.ResolveEffectiveAiKeyAsync(settingRepo, secretProtector, configuration, request.Tenant.Id, ct);
         if (!string.IsNullOrWhiteSpace(apiKey) &&
             PitakoWhatsAppMediaAndSecurityHelper.TryConsumeAiRateSlot(request.Tenant.Id, clock.UtcNow))
@@ -156,7 +177,8 @@ public sealed class PitakoWhatsAppSalesAgentService(
             engineLabel,
             ctx.RequestedHumanHandoff,
             ctx.CreatedOrderNumber,
-            ctx.SentImageUrls);
+            ctx.SentImageUrls,
+            ctx.RequestedSessionClose);
     }
 
     private async Task<TurnContext> BuildTurnContextAsync(SalesAgentTurnRequest request, CancellationToken ct)
@@ -224,6 +246,8 @@ public sealed class PitakoWhatsAppSalesAgentService(
             menuUrl,
             utcNow,
             training,
+            pub,
+            opStatus.Schedule,
             isOpenEffective,
             detailEffective,
             categories,
@@ -1339,6 +1363,235 @@ public sealed class PitakoWhatsAppSalesAgentService(
         };
     }
 
+    // ==================== MENU VISUAL INTERATIVO (PNG + OPÇÕES 1..6 E 0) ====================
+
+    private async Task<string?> TryHandleDeterministicMenuRoutingAsync(TurnContext ctx, CancellationToken ct)
+    {
+        var msg = ctx.Request.MessageText.Trim();
+        var norm = PitakoBotTrainingHelper.NormalizeSearchText(msg);
+        var words = norm.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var greeting = PitakoBotTrainingHelper.GetBrazilGreeting(ctx.UtcNow);
+        var menuLink = $"{ctx.MenuUrl}?origem=whatsapp";
+
+        // 0. Voltar ao Menu Principal ("0", "menu", "opcoes", "voltar", "inicio")
+        var wantsMainMenu = norm is "0" or "opcao 0" or "numero 0" or "menu" or "opcoes"
+            or "voltar" or "voltar ao menu" or "voltar pro menu" or "inicio"
+            or "menu principal" or "voltar pro bot" or "voltar ao bot";
+        if (wantsMainMenu)
+        {
+            ctx.State.PendingVariationProductId = null;
+            ctx.State.AwaitingOrderConfirmation = false;
+            await DispatchMenuCardPngAsync(ctx, ct);
+            var customG = (ctx.Training.WelcomeGreeting ?? string.Empty).Trim();
+            var intro = !string.IsNullOrWhiteSpace(customG)
+                ? $"{greeting}! {customG}\nVocê retornou para o atendimento automático da *{ctx.Tenant.TradeName}*."
+                : $"{greeting}! Você está no atendimento automático da *{ctx.Tenant.TradeName}*.";
+            return $"{intro}\n\n📲 *Cardápio Digital:* {menuLink}\n\nEscolha uma opção de *1 a 6* no cartão acima ou me diga o que deseja pedir! _(Digite *0* a qualquer momento para voltar ao menu.)_";
+        }
+
+        // Mantém seleção numérica de variação/tamanho de produto quando já está em fluxo guiado
+        if (ctx.State.PendingVariationProductId.HasValue && int.TryParse(norm, out _))
+            return null;
+
+        // Saudação pura ("oi", "olá", "bom dia", "boa tarde", "boa noite") -> envia Cartão Visual PNG
+        var greetingTokens = new HashSet<string>(["oi", "ola", "bom", "boa", "eai", "tudo", "opa", "salve", "hello"], StringComparer.Ordinal);
+        var fillerTokens = new HashSet<string>(["dia", "tarde", "noite", "bem", "td", "blz", "joia"], StringComparer.Ordinal);
+        var isPureGreeting = words.Length is > 0 and <= 4
+            && words.Any(greetingTokens.Contains)
+            && words.All(w => greetingTokens.Contains(w) || fillerTokens.Contains(w));
+        if (isPureGreeting)
+        {
+            await DispatchMenuCardPngAsync(ctx, ct);
+            var customG = (ctx.Training.WelcomeGreeting ?? string.Empty).Trim();
+            var intro = !string.IsNullOrWhiteSpace(customG)
+                ? $"{greeting}! {customG}"
+                : $"{greeting}! Que bom falar com você! Bem-vindo(a) à *{ctx.Tenant.TradeName}*!";
+            return $"{intro}\n\n📲 *Cardápio Digital:* {menuLink}\n\nEscolha uma opção de *1 a 6* no cartão acima ou me diga o que deseja pedir! _(Digite *0* a qualquer momento para voltar ao menu.)_";
+        }
+
+        var optionNum = norm switch
+        {
+            "1" or "opcao 1" or "numero 1" or "fazer pedido" or "cardapio digital" => 1,
+            "2" or "opcao 2" or "numero 2" or "combos e promocoes" or "combos e promocoes da semana" or "promocoes da semana" => 2,
+            "3" or "opcao 3" or "numero 3" or "rastrear pedido" or "rastrear meu pedido" => 3,
+            "4" or "opcao 4" or "numero 4" or "horario endereco e pagamentos" or "horario endereco e pix" => 4,
+            "5" or "opcao 5" or "numero 5" or "falar com atendente" or "ouvidoria" or "falar com atendente ouvidoria" => 5,
+            "6" or "opcao 6" or "numero 6" or "encerrar" or "encerrar atendimento" => 6,
+            _ => 0
+        };
+
+        return optionNum switch
+        {
+            1 => BuildOption1MenuReply(ctx, menuLink),
+            2 => BuildOption2CombosAndPromosReply(ctx, menuLink),
+            3 => await BuildOption3TrackOrderReplyAsync(ctx, menuLink, ct),
+            4 => BuildOption4HoursAddressPaymentsReply(ctx, menuLink),
+            5 => BuildOption5HumanHandoffReply(ctx),
+            6 => BuildOption6CloseSessionReply(ctx, menuLink),
+            _ => null
+        };
+    }
+
+    private async Task DispatchMenuCardPngAsync(TurnContext ctx, CancellationToken ct)
+    {
+        var cardRelativeUrl = $"/api/v1/public/store/{ctx.Tenant.Slug}/whatsapp-menu-card.png";
+        if (!ctx.SentImageUrls.Contains(cardRelativeUrl, StringComparer.OrdinalIgnoreCase))
+            ctx.SentImageUrls.Add(cardRelativeUrl);
+
+        if (!ctx.Request.SendMediaViaBridge ||
+            string.IsNullOrWhiteSpace(ctx.Request.BridgeUrl) ||
+            string.IsNullOrWhiteSpace(ctx.Request.BridgeApiKey) ||
+            string.IsNullOrWhiteSpace(ctx.Request.BridgeInstanceName))
+        {
+            return;
+        }
+
+        try
+        {
+            var pngBytes = await PitakoWhatsAppMenuCardRenderer.RenderStoreMenuCardPngAsync(
+                ctx.Tenant,
+                ctx.Branding,
+                settingRepo,
+                ct);
+            var base64Png = Convert.ToBase64String(pngBytes);
+            await PitakoWhatsAppMediaAndSecurityHelper.SendEvolutionMediaAsync(
+                ctx.Request.BridgeUrl,
+                ctx.Request.BridgeApiKey,
+                ctx.Request.BridgeInstanceName,
+                ctx.Request.ReplyTargetJid,
+                base64Png,
+                "image/png",
+                $"menu-{ctx.Tenant.Slug}.png",
+                $"✨ *{ctx.Tenant.TradeName}* — Escolha uma opção (1 a 6) ou digite *0* para voltar ao menu.",
+                ct);
+        }
+        catch
+        {
+            // Não bloqueia resposta em texto caso a mídia falhe na bridge
+        }
+    }
+
+    private string BuildOption1MenuReply(TurnContext ctx, string menuLink)
+    {
+        var topProducts = ctx.Products
+            .OrderByDescending(p => p.IsFeatured)
+            .ThenByDescending(p => ctx.SalesCounts.TryGetValue(p.Id, out var c) ? c : 0)
+            .ThenBy(p => p.DisplayOrder)
+            .Take(6)
+            .Select(FormatProductLine)
+            .ToList();
+
+        var catLine = ctx.Categories.Count > 0
+            ? $"\n• *Categorias:* {string.Join(", ", ctx.Categories.Take(8).Select(c => c.Name))}"
+            : string.Empty;
+        var itemsBlock = topProducts.Count > 0
+            ? $"\n\n✨ *Destaques de hoje:*\n{string.Join("\n", topProducts)}"
+            : string.Empty;
+
+        return $"🛒 *1 · Fazer Pedido / Cardápio Digital — {ctx.Tenant.TradeName}*{catLine}{itemsBlock}\n\n📲 *Acesse com fotos e monte seu carrinho:* {menuLink}\n\nSe preferir pedir por aqui mesmo, é só me enviar o item desejado! _(Digite *0* para voltar ao menu.)_";
+    }
+
+    private string BuildOption2CombosAndPromosReply(TurnContext ctx, string menuLink)
+    {
+        var lines = new List<string>();
+        foreach (var c in ctx.Combos.Take(5))
+            lines.Add($"• *Combo {c.Name}* — *R$ {c.ComboPrice.Amount.ToString("0.00", PtBr)}*");
+
+        foreach (var p in ctx.Products.Where(p => p.PromotionalPrice is not null || (p.TagsCsv ?? string.Empty).Contains("promo", StringComparison.OrdinalIgnoreCase)).Take(5))
+            lines.Add(FormatProductLine(p));
+
+        var promoRules = ctx.Promotions
+            .Take(3)
+            .Select(pr => $"🏷️ *{pr.Name}* ({(pr.DiscountType == PromotionDiscountType.Percentage ? $"{pr.DiscountValue:0.##}% OFF" : $"R$ {pr.DiscountValue.ToString("0.00", PtBr)} OFF")})")
+            .ToList();
+
+        var couponPart = ctx.Coupons.Count > 0
+            ? $"\n🎟️ *Cupons ativos:* {string.Join(", ", ctx.Coupons.Take(4).Select(c => $"`{c.Code}`"))}"
+            : string.Empty;
+
+        if (lines.Count == 0 && promoRules.Count == 0)
+        {
+            var featured = ctx.Products
+                .OrderByDescending(p => p.IsFeatured)
+                .ThenBy(p => p.PromotionalPrice?.Amount ?? p.BasePrice.Amount)
+                .Take(4)
+                .Select(FormatProductLine)
+                .ToList();
+            var fallbackItems = featured.Count > 0
+                ? $"\n\nConfira nossas melhores opções de hoje:\n{string.Join("\n", featured)}"
+                : string.Empty;
+            return $"🏷️ *2 · Combos & Promoções — {ctx.Tenant.TradeName}*{couponPart}{fallbackItems}\n\n📲 Veja tudo atualizado no cardápio: {menuLink}\n\n_(Digite *0* para voltar ao menu.)_";
+        }
+
+        var ruleBlock = promoRules.Count > 0 ? $"\n{string.Join("\n", promoRules)}" : string.Empty;
+        var itemsText = lines.Count > 0 ? $"\n\n{string.Join("\n", lines)}" : string.Empty;
+        return $"🏷️ *2 · Combos & Promoções da Semana — {ctx.Tenant.TradeName}*{ruleBlock}{itemsText}{couponPart}\n\n📲 Peça agora pelo link {menuLink} ou me diga qual item deseja! _(Digite *0* para voltar ao menu.)_";
+    }
+
+    private async Task<string> BuildOption3TrackOrderReplyAsync(TurnContext ctx, string menuLink, CancellationToken ct)
+    {
+        var stObj = await ToolGetOrderStatusAsync(ctx, JsonSerializer.SerializeToElement(new { }), ct);
+        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(stObj, JsonOpts));
+        if (doc.RootElement.TryGetProperty("encontrado", out var found) && found.GetBoolean())
+        {
+            var num = doc.RootElement.GetProperty("numeroPedido").GetString();
+            var status = doc.RootElement.GetProperty("status").GetString();
+            var tot = doc.RootElement.GetProperty("total").GetDecimal();
+            var payOk = doc.RootElement.GetProperty("pagamentoConfirmado").GetBoolean();
+            var track = doc.RootElement.GetProperty("linkAcompanhamento").GetString();
+            return $"📦 *3 · Rastreio do Pedido {num} — {ctx.Tenant.TradeName}*\n• *Status:* {status}\n• *Total:* R$ {tot.ToString("0.00", PtBr)}\n• *Pagamento:* {(payOk ? "Confirmado ✅" : "Aguardando confirmação / na entrega")}\n\n📲 *Acompanhe ao vivo:* {track}\n\n_(Digite *0* para voltar ao menu.)_";
+        }
+
+        return $"📦 *3 · Rastrear meu Pedido — {ctx.Tenant.TradeName}*\nNão encontrei pedido recente vinculado a este número no momento.\n\nSe tiver o código (ex: *#0001*), me envie aqui que eu consulto na hora, ou acesse: {menuLink}\n\n_(Digite *0* para voltar ao menu.)_";
+    }
+
+    private string BuildOption4HoursAddressPaymentsReply(TurnContext ctx, string menuLink)
+    {
+        var nowSp = TimeZoneInfo.ConvertTime(ctx.UtcNow, TimeZoneInfo.FindSystemTimeZoneById(OperatingSystem.IsWindows() ? "E. South America Standard Time" : "America/Sao_Paulo"));
+        var dayIdx = (int)nowSp.DayOfWeek;
+        var todaySched = ctx.OperatingSchedule.FirstOrDefault(s => s.DayOfWeek == dayIdx);
+        var todayHours = todaySched is not null
+            ? (todaySched.IsOpen ? $"{todaySched.OpenTime} às {todaySched.CloseTime}" : "Fechado hoje")
+            : "Consulte na loja";
+
+        var addr = !string.IsNullOrWhiteSpace(ctx.Tenant.Address)
+            ? ctx.Tenant.Address.Trim()
+            : "Atendimento online / retirada combinada pelo WhatsApp";
+
+        var deliverySummary = ctx.DeliveryPolicy is not null
+            ? $"Taxa base R$ {ctx.DeliveryPolicy.BaseFee.Amount.ToString("0.00", PtBr)} (raio até {ctx.DeliveryPolicy.MaxRadiusKm} km, prazo ~{ctx.DeliveryPolicy.BaseEstimatedMinutes} min)" +
+              (ctx.DeliveryPolicy.FreeShippingThreshold is not null ? $" — *Frete grátis acima de R$ {ctx.DeliveryPolicy.FreeShippingThreshold.Amount.ToString("0.00", PtBr)}*" : string.Empty)
+            : "Entrega e retirada no balcão disponíveis";
+
+        var pixLine = !string.IsNullOrWhiteSpace(ctx.PixKey)
+            ? $"Chave PIX da loja: `{ctx.PixKey}` (também com PIX automático ao fechar no link)"
+            : "PIX automático na tela ao fechar no cardápio";
+
+        return $"🕒 *4 · Horário, Endereço & Pagamentos — {ctx.Tenant.TradeName}*\n" +
+               $"• *Status agora:* {(ctx.IsOpenNow ? "Aberta agora ✅" : $"Fechada no momento ({ctx.StatusDetail})")}\n" +
+               $"• *Horário de hoje:* {todayHours}\n" +
+               $"• *Endereço:* {addr}\n" +
+               $"• *Entrega:* {deliverySummary}\n" +
+               $"• *Pagamentos:* PIX, Cartão (Crédito/Débito) e Dinheiro\n" +
+               $"• *PIX:* {pixLine}\n\n📲 *Cardápio Digital:* {menuLink}\n\n_(Digite *0* para voltar ao menu.)_";
+    }
+
+    private string BuildOption5HumanHandoffReply(TurnContext ctx)
+    {
+        ctx.State.PendingVariationProductId = null;
+        ctx.State.AwaitingOrderConfirmation = false;
+        ToolRequestHumanHandoff(ctx, JsonSerializer.SerializeToElement(new { motivo = "Opção 5 — Falar com Atendente / Ouvidoria" }));
+        return $"💬 *5 · Atendente / Ouvidoria — {ctx.Tenant.TradeName}*\nJá avisei nossa equipe e transferi sua conversa para um atendente humano. Em instantes alguém fala com você por aqui!\n\n_(Se preferir sair da fila e voltar ao menu automático, digite *0* ou *VOLTAR*.)_";
+    }
+
+    private string BuildOption6CloseSessionReply(TurnContext ctx, string menuLink)
+    {
+        ctx.State.PendingVariationProductId = null;
+        ctx.State.AwaitingOrderConfirmation = false;
+        ctx.RequestedSessionClose = true;
+        return $"👋 *Atendimento encerrado!*\nFoi um prazer atender você na *{ctx.Tenant.TradeName}*.\n\nSempre que precisar de um novo pedido, basta enviar *Oi* ou digitar *0* para abrir nosso menu novamente!\n📲 {menuLink}";
+    }
+
     // ==================== MOTOR LOCAL DETERMINÍSTICO (FALLBACK SEM CHAVE / INDIPONÍVEL) ====================
 
     private async Task<string> RunLocalSalesFallbackAsync(TurnContext ctx, CancellationToken ct)
@@ -2204,6 +2457,8 @@ public sealed class PitakoWhatsAppSalesAgentService(
         string menuUrl,
         DateTimeOffset utcNow,
         BotTrainingBundleDto training,
+        StoreBrandingSnapshot? branding,
+        IReadOnlyList<StoreOperatingHoursEntry> operatingSchedule,
         bool isOpenNow,
         string statusDetail,
         List<Category> categories,
@@ -2230,6 +2485,8 @@ public sealed class PitakoWhatsAppSalesAgentService(
         public string MenuUrl { get; } = menuUrl;
         public DateTimeOffset UtcNow { get; } = utcNow;
         public BotTrainingBundleDto Training { get; } = training;
+        public StoreBrandingSnapshot? Branding { get; } = branding;
+        public IReadOnlyList<StoreOperatingHoursEntry> OperatingSchedule { get; } = operatingSchedule;
         public bool IsOpenNow { get; } = isOpenNow;
         public string StatusDetail { get; } = statusDetail;
         public List<Category> Categories { get; } = categories;
@@ -2252,6 +2509,7 @@ public sealed class PitakoWhatsAppSalesAgentService(
         public HashSet<string> SentPhotoProductIds { get; } = new();
         public List<string> SentImageUrls { get; } = new();
         public bool RequestedHumanHandoff { get; set; }
+        public bool RequestedSessionClose { get; set; }
         public string? HandoffReason { get; set; }
         public string? CreatedOrderNumber { get; set; }
         public decimal? CreatedOrderTotal { get; set; }

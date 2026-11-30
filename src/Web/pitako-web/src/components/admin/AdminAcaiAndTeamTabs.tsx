@@ -2,7 +2,9 @@
 
 import { ArrowDown, ArrowUp, Check, Edit3, FolderPlus, Pause, Play, Plus, ShieldCheck, Trash2, Users } from "lucide-react";
 import { useState } from "react";
+import { ListPaginationBar } from "@/components/ListPaginationBar";
 import { apiFetch } from "@/lib/api";
+import { LIST_PAGE_SIZE, paginateItems } from "@/lib/pagination";
 import {
   getStoreRoleDefaultModules,
   ManagedUserDto,
@@ -672,7 +674,10 @@ export function AdminTeamTab({
   const [resettingUser, setResettingUser] = useState<ManagedUserDto | null>(null);
   const [resetNewPass, setResetNewPass] = useState("Pitako@2026");
   const [deletingUser, setDeletingUser] = useState<ManagedUserDto | null>(null);
+  const [teamPage, setTeamPage] = useState(1);
   const [busy, setBusy] = useState(false);
+
+  const teamPagination = paginateItems(team, teamPage, LIST_PAGE_SIZE);
 
   function handleRoleChange(nextRoleStr: string) {
     setStaffRole(nextRoleStr);
@@ -792,7 +797,7 @@ export function AdminTeamTab({
         </div>
 
         <div className="space-y-2.5 text-xs">
-          {team.map((u) => (
+          {teamPagination.items.map((u) => (
             <div key={u.id} className="rounded-xl border border-slate-200 bg-slate-50 p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
@@ -861,6 +866,18 @@ export function AdminTeamTab({
             </div>
           ))}
         </div>
+
+        <ListPaginationBar
+          currentPage={teamPagination.currentPage}
+          totalPages={teamPagination.totalPages}
+          totalItems={teamPagination.totalItems}
+          startIndex={teamPagination.startIndex}
+          endIndex={teamPagination.endIndex}
+          onPageChange={setTeamPage}
+          tone="light"
+          itemLabel="usuários"
+          testId="team-pagination"
+        />
 
         {editingUser && (
           <form onSubmit={handleSaveUserPermissions} className="space-y-3 rounded-2xl border border-slate-300 bg-slate-50 p-4 text-xs">

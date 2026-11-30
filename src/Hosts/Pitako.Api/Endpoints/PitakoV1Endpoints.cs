@@ -2929,13 +2929,41 @@ public static class PitakoV1Endpoints
             return ToHttp(await svc.OpenSessionAsync(user!, req.TerminalCode, req.OpeningBalance, req.StoreUnitId, ct), StatusCodes.Status201Created);
         });
 
-        v1.MapPost("/pdv/sales", async (SettlePdvSaleRequest req, ApiSecurityGuard guard, PdvCashierService svc, HttpContext http, CancellationToken ct) =>
+        v1.MapPost("/pdv/sales", async (
+            SettlePdvHttpReq req,
+            ApiSecurityGuard guard,
+            PdvCashierService svc,
+            IGlobalSettingRepository settingRepo,
+            IClock clock,
+            HttpContext http,
+            CancellationToken ct) =>
         {
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Pdv, ct);
             if (err is not null)
                 return err;
 
-            return ToHttp(await svc.SettleSaleAsync(user!, req, ct), StatusCodes.Status201Created);
+            var settleRes = await svc.SettleSaleAsync(
+                user!,
+                new SettlePdvSaleRequest(
+                    req.CashRegisterSessionId,
+                    req.GrossAmount,
+                    req.Payments,
+                    req.OrderId,
+                    req.DiscountAmount,
+                    req.DiscountReason,
+                    req.DiscountApprover,
+                    req.IdempotencyKey),
+                ct);
+            if (settleRes.IsSuccess && req.SoldProductCounts is { Count: > 0 } && user!.TenantId.HasValue)
+            {
+                await PitakoOperationsEndpoints.PdvSalesRankingHelper.IncrementCountsAsync(
+                    settingRepo,
+                    user.TenantId.Value,
+                    req.SoldProductCounts,
+                    clock.UtcNow,
+                    ct);
+            }
+            return ToHttp(settleRes, StatusCodes.Status201Created);
         });
 
         v1.MapPost("/pdv/sessions/{id:guid}/close", async (Guid id, ClosePdvReq req, ApiSecurityGuard guard, PdvCashierService svc, HttpContext http, CancellationToken ct) =>
@@ -3470,6 +3498,16 @@ public sealed record RegisterScaleReq(string Name, ScaleManufacturer Manufacture
 public sealed record ManualWeighingReq(string ProductName, decimal PricePerKg, decimal GrossGrams, string Reason, Guid? ScaleDeviceId = null, Guid? ProductId = null, Guid? TarePresetId = null, decimal? ManualTareGrams = null);
 public sealed record TransitionOrderReq(OrderStatus NextStatus, string? Reason = null);
 public sealed record OpenPdvReq(string TerminalCode, decimal OpeningBalance, Guid? StoreUnitId = null);
+public sealed record SettlePdvHttpReq(
+    Guid CashRegisterSessionId,
+    decimal GrossAmount,
+    IReadOnlyList<PdvPaymentAllocationInput> Payments,
+    Guid? OrderId = null,
+    decimal DiscountAmount = 0m,
+    string? DiscountReason = null,
+    User? DiscountApprover = null,
+    string? IdempotencyKey = null,
+    IReadOnlyList<PitakoOperationsEndpoints.PdvSoldProductCountReq>? SoldProductCounts = null);
 public sealed record ClosePdvReq(decimal CountedCashAmount, string? Notes = null);
 public sealed record CreateSectorReq(string Name, Guid? StoreUnitId = null, int DisplayOrder = 0);
 public sealed record CreateTableReq(Guid SectorId, string TableCode, int Capacity, string? QrCodeToken = null);

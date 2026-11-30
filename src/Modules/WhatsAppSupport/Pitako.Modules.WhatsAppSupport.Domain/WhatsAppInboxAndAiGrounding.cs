@@ -366,6 +366,16 @@ public sealed class WhatsAppConversation : TenantScopedAggregateRoot
         LastInteractionAtUtc = utcNow;
     }
 
+    public void ReturnToBot(DateTimeOffset utcNow)
+    {
+        IsArchived = false;
+        ArchivedAtUtc = null;
+        AssignedAgentUserId = null;
+        HumanHandoffReason = null;
+        Status = WhatsAppConversationStatus.OpenBot;
+        LastInteractionAtUtc = utcNow;
+    }
+
     public void UpdateCustomerNameIfPlaceholder(string? customerName)
     {
         if (string.IsNullOrWhiteSpace(customerName))

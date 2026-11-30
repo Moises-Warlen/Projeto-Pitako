@@ -2,9 +2,10 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Bell, Check, LogOut, Menu, MessageCircle, Power, Radio, Send, Store, UtensilsCrossed, Volume2, VolumeX, X } from "lucide-react";
+import { Bell, Check, ChevronDown, LogOut, Menu, MessageCircle, Power, Radio, Send, ShieldCheck, Store, UtensilsCrossed, Volume2, VolumeX, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch, clearSession, loadSession, resolveMediaUrl, saveSession } from "@/lib/api";
+import { STORE_PERMISSION_MODULES, STORE_ROLES } from "@/lib/permissionsCatalog";
 import {
   getOrderAlarmMuted,
   playContinuousOrderRingPulse,
@@ -35,6 +36,21 @@ const FALLBACK_STORE: StoreBrandTheme = {
   accentColorHex: "#0F766E"
 };
 
+function formatUserInitials(fullName?: string): string {
+  const parts = (fullName || "").trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "US";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+function translateEstablishmentRole(role?: number | string): string {
+  if (role === undefined || role === null) return "Operador";
+  const matched = STORE_ROLES.find(
+    (r) => String(r.code) === String(role) || r.key.toLowerCase() === String(role).toLowerCase()
+  );
+  return matched?.label || String(role);
+}
+
 /**
  * Moldura visual exclusiva do estabelecimento cliente (whitelabel).
  * Aplica exclusivamente cores, logo e CNPJ da loja — zero marca PITAKO.
@@ -45,6 +61,7 @@ export function StoreBrandShell({
   hideOpsNav = false,
   hideTopHeader = false,
   hideCnpjInHeader = true,
+  showCurrentUserMenu = false,
   onStoreStatusChanged,
   children
 }: {
@@ -53,6 +70,7 @@ export function StoreBrandShell({
   hideOpsNav?: boolean;
   hideTopHeader?: boolean;
   hideCnpjInHeader?: boolean;
+  showCurrentUserMenu?: boolean;
   onStoreStatusChanged?: (isPaused: boolean) => void;
   children: React.ReactNode;
 }) {
@@ -92,6 +110,16 @@ export function StoreBrandShell({
   const [sendingReply, setSendingReply] = useState(false);
   const [chatFeedback, setChatFeedback] = useState<string | null>(null);
   const chatBoxRef = useRef<HTMLDivElement | null>(null);
+  const [currentUser, setCurrentUser] = useState<{
+    id?: string;
+    fullName: string;
+    normalizedEmail: string;
+    establishmentRole?: number | string;
+    avatarUrl?: string | null;
+    effectiveModules: string[];
+  } | null>(null);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const userMenuRef = useRef<HTMLDivElement | null>(null);
   const [pendingWaiterCalls, setPendingWaiterCalls] = useState<
     Array<{ id: string; tableCode: string; callType: string; customerNotes?: string | null; requestedAtUtc: string }>
   >([]);
@@ -300,26 +328,59 @@ export function StoreBrandShell({
   }
 
   useEffect(() => {
-    if (!chatInboxOpen) return;
+    if (!chatInboxOpen && !userMenuOpen) return;
     const handleOutside = (ev: MouseEvent) => {
-      if (chatBoxRef.current && !chatBoxRef.current.contains(ev.target as Node)) {
+      if (chatInboxOpen && chatBoxRef.current && !chatBoxRef.current.contains(ev.target as Node)) {
         setChatInboxOpen(false);
+      }
+      if (userMenuOpen && userMenuRef.current && !userMenuRef.current.contains(ev.target as Node)) {
+        setUserMenuOpen(false);
       }
     };
     document.addEventListener("mousedown", handleOutside);
     return () => document.removeEventListener("mousedown", handleOutside);
-  }, [chatInboxOpen]);
+  }, [chatInboxOpen, userMenuOpen]);
 
   const loadHeaderStatus = useCallback(async () => {
     const session = loadSession();
-    if (!session || session.scope !== "Establishment") return;
+    if (!session || session.scope !== "Establishment") {
+      setCurrentUser(null);
+      return;
+    }
 
     const meRes = !hideOpsNav
-      ? await apiFetch<{ establishmentRole?: number | string; storeSlug?: string }>("/api/v1/auth/me", {}, session.accessToken)
-      : { ok: false, data: null as { establishmentRole?: number | string; storeSlug?: string } | null };
+      ? await apiFetch<{
+          id?: string;
+          fullName?: string;
+          normalizedEmail?: string;
+          establishmentRole?: number | string;
+          storeSlug?: string;
+          avatarUrl?: string | null;
+          effectiveModules?: string[];
+        }>("/api/v1/auth/me", {}, session.accessToken)
+      : { ok: false, data: null as { id?: string; fullName?: string; normalizedEmail?: string; establishmentRole?: number | string; storeSlug?: string; avatarUrl?: string | null; effectiveModules?: string[] } | null };
     const rv = meRes.data?.establishmentRole;
     const isCourier = rv === 7 || String(rv ?? "").toLowerCase() === "courier";
     setIsCourierRole(isCourier);
+
+    if (meRes.ok && meRes.data?.fullName) {
+      setCurrentUser({
+        id: meRes.data.id,
+        fullName: meRes.data.fullName,
+        normalizedEmail: meRes.data.normalizedEmail || session.email,
+        establishmentRole: meRes.data.establishmentRole,
+        avatarUrl: meRes.data.avatarUrl ?? null,
+        effectiveModules: meRes.data.effectiveModules ?? []
+      });
+    } else if (session.email) {
+      setCurrentUser({
+        fullName: session.email,
+        normalizedEmail: session.email,
+        establishmentRole: undefined,
+        avatarUrl: null,
+        effectiveModules: []
+      });
+    }
 
     const meSlug = meRes.data?.storeSlug?.trim();
     if (meSlug && meSlug !== session.storeSlug) {
@@ -472,7 +533,7 @@ export function StoreBrandShell({
       {!hideTopHeader && (
       <header style={{ backgroundColor: "var(--store-primary)" }} className="w-full text-white shadow print:hidden">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-3 py-3 sm:gap-4 sm:px-6 sm:py-4">
-          <div className="flex min-w-0 items-center gap-3">
+          <div className="order-1 flex min-w-0 items-center gap-3">
             {resolveMediaUrl(resolvedTheme.logoUrl) ? (
               <img
                 src={resolveMediaUrl(resolvedTheme.logoUrl)!}
@@ -499,8 +560,107 @@ export function StoreBrandShell({
             </div>
           </div>
 
+          {!hideOpsNav && showCurrentUserMenu && currentUser && (
+            <div ref={userMenuRef} className="relative order-2 ml-auto shrink-0">
+              <button
+                type="button"
+                data-testid="pdv-user-menu-btn"
+                onClick={() => setUserMenuOpen((prev) => !prev)}
+                className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/10 py-1 pl-1 pr-2.5 text-left text-xs font-bold text-white transition hover:bg-white/20"
+                title="Conta do usuário logado"
+              >
+                {currentUser.avatarUrl && resolveMediaUrl(currentUser.avatarUrl) ? (
+                  <img
+                    src={resolveMediaUrl(currentUser.avatarUrl)!}
+                    alt={currentUser.fullName}
+                    className="h-7 w-7 shrink-0 rounded-full object-cover ring-1 ring-white/40"
+                  />
+                ) : (
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-[11px] font-extrabold text-white ring-1 ring-white/40">
+                    {formatUserInitials(currentUser.fullName)}
+                  </span>
+                )}
+                <span className="max-w-[140px] truncate">{currentUser.fullName}</span>
+                <ChevronDown className="h-3.5 w-3.5 opacity-80" />
+              </button>
+
+              {userMenuOpen && (
+                <div
+                  data-testid="pdv-user-menu-dropdown"
+                  className="absolute right-0 top-full z-50 mt-2 w-72 overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 shadow-2xl"
+                >
+                  <div className="flex items-center gap-3 border-b border-slate-100 bg-slate-50 px-4 py-3">
+                    {currentUser.avatarUrl && resolveMediaUrl(currentUser.avatarUrl) ? (
+                      <img
+                        src={resolveMediaUrl(currentUser.avatarUrl)!}
+                        alt={currentUser.fullName}
+                        className="h-10 w-10 shrink-0 rounded-full border border-slate-200 object-cover"
+                      />
+                    ) : (
+                      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-slate-900 text-xs font-extrabold text-white">
+                        {formatUserInitials(currentUser.fullName)}
+                      </span>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs font-extrabold text-slate-900">{currentUser.fullName}</p>
+                      {currentUser.normalizedEmail && (
+                        <p className="truncate text-[11px] text-slate-500">{currentUser.normalizedEmail}</p>
+                      )}
+                      <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                        <ShieldCheck className="h-3 w-3" />
+                        {translateEstablishmentRole(currentUser.establishmentRole)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {currentUser.effectiveModules.length > 0 && (
+                    <div className="border-b border-slate-100 px-4 py-2.5">
+                      <p className="mb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Permissões da sessão ({currentUser.effectiveModules.length})
+                      </p>
+                      <div className="flex flex-wrap gap-1">
+                        {currentUser.effectiveModules.slice(0, 6).map((mod) => {
+                          const meta = STORE_PERMISSION_MODULES.find((m) => m.code === mod);
+                          return (
+                            <span
+                              key={mod}
+                              className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700"
+                            >
+                              {meta?.label || mod}
+                            </span>
+                          );
+                        })}
+                        {currentUser.effectiveModules.length > 6 && (
+                          <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-700">
+                            +{currentUser.effectiveModules.length - 6}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="p-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const currentSession = loadSession();
+                        const targetSlug = currentSession?.storeSlug;
+                        clearSession();
+                        setUserMenuOpen(false);
+                        router.push(targetSlug ? `/portal/${targetSlug}` : "/login");
+                      }}
+                      className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 transition hover:bg-rose-600 hover:text-white"
+                    >
+                      <LogOut className="h-3.5 w-3.5" /> Sair da Conta
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {!hideOpsNav && (
-            <div className="flex flex-wrap items-center gap-3">
+            <div className={`order-3 flex flex-wrap items-center gap-3 ${showCurrentUserMenu ? "w-full justify-between" : ""}`}>
               {statusKnown && !isCourierRole && (
                 <button
                   type="button"

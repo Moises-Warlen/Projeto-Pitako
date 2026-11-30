@@ -2,9 +2,11 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Pitako.Api.Security;
 using Pitako.Modules.AcaiBuilder.Domain;
 using Pitako.Modules.Catalog.Application.Abstractions;
+using Pitako.Modules.Catalog.Domain;
 using Pitako.Modules.DeliveryLogistics.Application.Abstractions;
 using Pitako.Modules.DeliveryLogistics.Application.Services;
 using Pitako.Modules.DeliveryLogistics.Domain;
@@ -506,7 +508,206 @@ public static class PitakoOperationsEndpoints
             if (err is not null) return err;
             return ToHttp(await svc.RegisterCashWithdrawalAsync(user!, id, req.Amount, req.Reason, ct));
         });
+
+        pdv.MapGet("/catalog", async (
+            ApiSecurityGuard guard,
+            IProductRepository productRepo,
+            IOrderRepository orderRepo,
+            IGlobalSettingRepository settingRepo,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Pdv, ct);
+            if (err is not null) return err;
+
+            var tenantId = user!.TenantId ?? Guid.Empty;
+            var allProducts = await productRepo.ListAllOrderedAsync(ct);
+            var orderSalesCounts = await orderRepo.GetProductSalesCountsAsync(ct);
+            var pdvSalesCounts = await PdvSalesRankingHelper.LoadCountsAsync(settingRepo, tenantId, ct);
+
+            static bool IsVariationSellable(ProductVariation v) =>
+                v.IsActive && (!v.TrackInventory || v.StockQuantity > 0);
+
+            var sellable = allProducts
+                .Where(p => p.CanReceiveOrders())
+                .Where(p =>
+                {
+                    var activeVars = p.Variations.Where(v => v.IsActive).ToList();
+                    if (activeVars.Count > 0)
+                        return activeVars.Any(IsVariationSellable) && (!p.TrackInventory || p.StockQuantity > 0);
+                    return !p.TrackInventory || p.StockQuantity > 0;
+                })
+                .Select(p =>
+                {
+                    var orderCount = orderSalesCounts.TryGetValue(p.Id, out var oc) ? oc : 0;
+                    var pdvCount = pdvSalesCounts.TryGetValue(p.Id, out var pc) ? pc : 0;
+                    var totalSales = orderCount + pdvCount;
+                    var activeVars = p.Variations
+                        .Where(IsVariationSellable)
+                        .OrderBy(v => v.DisplayOrder)
+                        .ToList();
+                    var firstVar = activeVars.FirstOrDefault();
+                    var effectivePrice = p.PromotionalPrice?.Amount
+                        ?? firstVar?.Price.Amount
+                        ?? p.BasePrice.Amount;
+                    var internalCode = !string.IsNullOrWhiteSpace(p.Sku)
+                        ? p.Sku.Trim().ToUpperInvariant()
+                        : p.Id.ToString("N")[..6].ToUpperInvariant();
+                    var barcode = PdvSalesRankingHelper.ExtractBarcode(p.Sku, p.TagsCsv);
+                    var primaryImg = p.Images.FirstOrDefault(i => i.IsPrimary)?.ImageUrl
+                        ?? p.Images.OrderBy(i => i.DisplayOrder).FirstOrDefault()?.ImageUrl;
+
+                    return new
+                    {
+                        id = p.Id,
+                        name = p.Name,
+                        description = p.Description,
+                        sku = p.Sku,
+                        code = internalCode,
+                        barcode,
+                        basePrice = p.BasePrice.Amount,
+                        promotionalPrice = p.PromotionalPrice?.Amount,
+                        effectivePrice,
+                        primaryImageUrl = primaryImg,
+                        trackInventory = p.TrackInventory,
+                        stockQuantity = p.StockQuantity,
+                        salesCount = totalSales,
+                        isFeatured = p.IsFeatured,
+                        displayOrder = p.DisplayOrder,
+                        status = p.Status.ToString(),
+                        variations = activeVars.Select(v => new
+                        {
+                            v.Id,
+                            variationName = v.Name,
+                            price = v.Price.Amount,
+                            v.Sku,
+                            isActive = v.IsActive,
+                            v.TrackInventory,
+                            v.StockQuantity
+                        })
+                    };
+                })
+                .OrderByDescending(p => p.salesCount)
+                .ThenByDescending(p => p.isFeatured)
+                .ThenBy(p => p.displayOrder)
+                .ThenBy(p => p.name, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var bestSellers = sellable.Take(6).ToList();
+
+            return Results.Ok(new
+            {
+                bestSellers,
+                products = sellable
+            });
+        });
     }
+
+    internal static class PdvSalesRankingHelper
+    {
+        private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
+
+        public static string? ExtractBarcode(string? sku, string? tagsCsv)
+        {
+            if (!string.IsNullOrWhiteSpace(tagsCsv))
+            {
+                foreach (var token in tagsCsv.Split([',', ';', '|'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    var colonIdx = token.IndexOf(':');
+                    if (colonIdx > 0)
+                    {
+                        var prefix = token[..colonIdx].Trim().ToLowerInvariant();
+                        var val = token[(colonIdx + 1)..].Trim();
+                        if (prefix is "ean" or "bar" or "barcode" or "gtin" && val.Length >= 4)
+                            return val;
+                    }
+                    else if (Regex.IsMatch(token, @"^\d{8,14}$"))
+                    {
+                        return token;
+                    }
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(sku) && Regex.IsMatch(sku.Trim(), @"^\d{8,14}$"))
+                return sku.Trim();
+
+            return null;
+        }
+
+        public static async Task<Dictionary<Guid, int>> LoadCountsAsync(
+            IGlobalSettingRepository repo,
+            Guid tenantId,
+            CancellationToken ct)
+        {
+            var result = new Dictionary<Guid, int>();
+            if (tenantId == Guid.Empty) return result;
+
+            var row = await repo.FindByKeyAsync($"pdv_product_sales:{tenantId:N}", ct);
+            if (row is null || string.IsNullOrWhiteSpace(row.Value))
+                return result;
+
+            try
+            {
+                var parsed = JsonSerializer.Deserialize<Dictionary<string, int>>(row.Value, JsonOpts);
+                if (parsed is not null)
+                {
+                    foreach (var kv in parsed)
+                    {
+                        if (Guid.TryParse(kv.Key, out var pid) && kv.Value > 0)
+                            result[pid] = kv.Value;
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return result;
+        }
+
+        public static async Task IncrementCountsAsync(
+            IGlobalSettingRepository repo,
+            Guid tenantId,
+            IReadOnlyList<PdvSoldProductCountReq>? items,
+            DateTimeOffset utcNow,
+            CancellationToken ct)
+        {
+            if (tenantId == Guid.Empty || items is null || items.Count == 0)
+                return;
+
+            var counts = await LoadCountsAsync(repo, tenantId, ct);
+            var changed = false;
+            foreach (var it in items)
+            {
+                if (it.ProductId == Guid.Empty || it.Quantity <= 0)
+                    continue;
+                counts[it.ProductId] = (counts.TryGetValue(it.ProductId, out var cur) ? cur : 0) + it.Quantity;
+                changed = true;
+            }
+            if (!changed) return;
+
+            var rawMap = counts
+                .OrderByDescending(kv => kv.Value)
+                .Take(50)
+                .ToDictionary(kv => kv.Key.ToString("N"), kv => kv.Value);
+            var json = JsonSerializer.Serialize(rawMap, JsonOpts);
+            var key = $"pdv_product_sales:{tenantId:N}";
+            var existing = await repo.FindByKeyAsync(key, ct);
+            if (existing is null)
+            {
+                var created = new GlobalPlatformSetting(Guid.NewGuid(), key, json, $"Ranking vendas PDV {tenantId:N}", false);
+                created.SetCreatedAudit(utcNow);
+                await repo.AddAsync(created, ct);
+            }
+            else
+            {
+                existing.UpdateValue(json);
+                existing.SetUpdatedAudit(utcNow);
+            }
+            await repo.SaveChangesAsync(ct);
+        }
+    }
+
+    public sealed record PdvSoldProductCountReq(Guid ProductId, int Quantity);
 
     private static void MapOrdersPixAndDeliveryRouteEndpoints(RouteGroupBuilder v1)
     {

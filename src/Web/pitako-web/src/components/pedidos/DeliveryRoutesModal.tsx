@@ -29,7 +29,9 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ListPaginationBar } from "@/components/ListPaginationBar";
 import { apiFetch, loadSession, saveSession } from "@/lib/api";
+import { LIST_PAGE_SIZE, paginateItems } from "@/lib/pagination";
 import {
   assignExclusiveRouteColors,
   EXCLUSIVE_ROUTE_PALETTE,
@@ -366,6 +368,7 @@ export function DeliveryRoutesModal({
   const realtimeRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Courier CRUD modal/form state
+  const [courierHubPage, setCourierHubPage] = useState(1);
   const [courierFormOpen, setCourierFormOpen] = useState(false);
   const [courierQuickMode, setCourierQuickMode] = useState(true);
   const [editingCourierId, setEditingCourierId] = useState<string | null>(null);
@@ -1320,6 +1323,7 @@ export function DeliveryRoutesModal({
   const totalShiftRates = (hubOps?.shifts || []).filter((s) => s.active).reduce((sum, s) => sum + s.dailyRate, 0);
   const completedDeliveryCount = allDeliveryHistory.filter((o) => o.statusCode === 6).length;
   const openOccurrences = occurrences.filter((o) => o.resolutionStatus === "Pending");
+  const courierHubPagination = paginateItems(couriers, courierHubPage, LIST_PAGE_SIZE);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-2 backdrop-blur-sm sm:p-4">
@@ -2347,7 +2351,7 @@ export function DeliveryRoutesModal({
               </div>
 
               <div className="space-y-2">
-                {couriers.map((c) => {
+                {courierHubPagination.items.map((c) => {
                   const gps = gpsList.find((g) => g.courierId === c.id);
                   const activeFlag = c.isActive !== false;
                   return (
@@ -2469,6 +2473,18 @@ export function DeliveryRoutesModal({
                   );
                 })}
               </div>
+
+              <ListPaginationBar
+                currentPage={courierHubPagination.currentPage}
+                totalPages={courierHubPagination.totalPages}
+                totalItems={courierHubPagination.totalItems}
+                startIndex={courierHubPagination.startIndex}
+                endIndex={courierHubPagination.endIndex}
+                onPageChange={setCourierHubPage}
+                tone="dark"
+                itemLabel="motoboys"
+                testId="couriers-hub-pagination"
+              />
 
               {/* Escalas / Diárias */}
               <div className="border-t border-white/10 pt-3 space-y-2.5">

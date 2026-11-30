@@ -27,7 +27,7 @@ import {
 import QRCode from "qrcode";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { QrCodeMatrix } from "@/components/QrCodeMatrix";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, resolveMediaUrl } from "@/lib/api";
 import { usePitakoRealtime } from "@/lib/usePitakoRealtime";
 
 export interface ConversationMessageItemDto {
@@ -1227,7 +1227,14 @@ export function AdminWhatsAppBotPanel({
   const [newFaqAnswer, setNewFaqAnswer] = useState("");
   const [savingTraining, setSavingTraining] = useState(false);
   const [simQuestion, setSimQuestion] = useState("Quais tamanhos e sabores vocês têm?");
-  const [simResult, setSimResult] = useState<{ replyText: string; matchedFaqTitle?: string | null; usedTraining: boolean; usedExternalLlm?: boolean; aiEngineLabel?: string } | null>(null);
+  const [simResult, setSimResult] = useState<{
+    replyText: string;
+    matchedFaqTitle?: string | null;
+    usedTraining: boolean;
+    usedExternalLlm?: boolean;
+    aiEngineLabel?: string;
+    imageUrls?: string[];
+  } | null>(null);
   const [fbSearch, setFbSearch] = useState("");
   const [fbStatusFilter, setFbStatusFilter] = useState<"all" | "unresolved" | "Analyzing" | "Resolved">("all");
   const [fbPage, setFbPage] = useState(1);
@@ -1511,7 +1518,14 @@ export function AdminWhatsAppBotPanel({
     if (!simQuestion.trim()) return;
     setSimulatingBot(true);
     try {
-      const res = await apiFetch<{ replyText: string; matchedFaqTitle?: string | null; usedTraining: boolean; usedExternalLlm?: boolean; aiEngineLabel?: string }>(
+      const res = await apiFetch<{
+        replyText: string;
+        matchedFaqTitle?: string | null;
+        usedTraining: boolean;
+        usedExternalLlm?: boolean;
+        aiEngineLabel?: string;
+        imageUrls?: string[];
+      }>(
         "/api/v1/whatsapp/training/test",
         { method: "POST", body: JSON.stringify({ question: simQuestion.trim() }) },
         token
@@ -2105,7 +2119,23 @@ export function AdminWhatsAppBotPanel({
                       </span>
                     )}
                   </div>
-                  <p>{simResult.replyText}</p>
+                  <p className="whitespace-pre-line">{simResult.replyText}</p>
+                  {simResult.imageUrls && simResult.imageUrls.length > 0 && (
+                    <div className="mt-2.5 flex flex-wrap gap-2">
+                      {simResult.imageUrls.map((imgUrl, idx) => {
+                        const src = resolveMediaUrl(imgUrl);
+                        if (!src) return null;
+                        return (
+                          <img
+                            key={`${src}-${idx}`}
+                            src={src}
+                            alt="Cartão visual do menu WhatsApp"
+                            className="max-h-80 rounded-xl border border-slate-200 object-contain shadow-sm"
+                          />
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
             </form>
