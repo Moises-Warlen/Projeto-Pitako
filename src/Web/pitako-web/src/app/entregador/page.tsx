@@ -186,6 +186,12 @@ export default function EntregadorDashboardPage() {
   // Header dropdown / drawer / notifications
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+  const [seenState, setSeenState] = useState<{
+    seenChatIds: string[];
+    seenStopIds: string[];
+    seenOccIds: string[];
+  }>({ seenChatIds: [], seenStopIds: [], seenOccIds: [] });
   const { canPromptInstall, isInstalledStandalone, triggerInstall } = usePwaInstall();
 
   // GPS tracking state
@@ -550,6 +556,61 @@ export default function EntregadorDashboardPage() {
   }
 
   const activeRun = data?.activeRun ?? null;
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !data?.courier.id) return;
+    const key = `pitako_courier_seen_${data.courier.id}`;
+    try {
+      const raw = window.localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<typeof seenState>;
+        setSeenState({
+          seenChatIds: Array.isArray(parsed.seenChatIds) ? parsed.seenChatIds : [],
+          seenStopIds: Array.isArray(parsed.seenStopIds) ? parsed.seenStopIds : [],
+          seenOccIds: Array.isArray(parsed.seenOccIds) ? parsed.seenOccIds : []
+        });
+      }
+    } catch {
+      // ignore invalid stored state
+    }
+  }, [data?.courier.id]);
+
+  const persistSeenState = useCallback(
+    (next: { seenChatIds: string[]; seenStopIds: string[]; seenOccIds: string[] }) => {
+      setSeenState(next);
+      if (typeof window !== "undefined" && data?.courier.id) {
+        window.localStorage.setItem(
+          `pitako_courier_seen_${data.courier.id}`,
+          JSON.stringify({
+            seenChatIds: next.seenChatIds.slice(-120),
+            seenStopIds: next.seenStopIds.slice(-120),
+            seenOccIds: next.seenOccIds.slice(-120)
+          })
+        );
+      }
+    },
+    [data?.courier.id]
+  );
+
+  // Marca mensagens como visualizadas ao abrir a aba Conversas
+  useEffect(() => {
+    if (activeTab !== "chat" || !data?.chatMessages.length) return;
+    const allIds = data.chatMessages.map((m) => m.id);
+    const hasUnseen = allIds.some((id) => !seenState.seenChatIds.includes(id));
+    if (!hasUnseen) return;
+    const merged = Array.from(new Set([...seenState.seenChatIds, ...allIds]));
+    persistSeenState({ ...seenState, seenChatIds: merged });
+  }, [activeTab, data?.chatMessages, seenState, persistSeenState]);
+
+  // Marca ocorrências como visualizadas ao abrir a aba Ocorrências
+  useEffect(() => {
+    if (activeTab !== "occurrences" || !data?.occurrences.length) return;
+    const allOccIds = data.occurrences.map((o) => o.id);
+    const hasUnseen = allOccIds.some((id) => !seenState.seenOccIds.includes(id));
+    if (!hasUnseen) return;
+    const merged = Array.from(new Set([...seenState.seenOccIds, ...allOccIds]));
+    persistSeenState({ ...seenState, seenOccIds: merged });
+  }, [activeTab, data?.occurrences, seenState, persistSeenState]);
   const fullMapsUrl =
     activeRun && data
       ? `https://www.google.com/maps/dir/${data.originLatitude},${data.originLongitude}/${activeRun.stops
@@ -577,12 +638,42 @@ export default function EntregadorDashboardPage() {
     };
   }, [displayedHistoryRuns]);
 
-  const activeRoutesCount = activeRun ? 1 : 0;
-  const chatCount = data?.chatMessages.length ?? 0;
-  const historyCount = data?.recentRuns.length ?? 0;
-  const pendingAlertsCount =
-    (activeRun ? activeRun.stops.filter((s) => s.status === "Pending").length : 0) +
-    (data?.occurrences.filter((o) => o.status === "Pending").length ?? 0);
+  const unseenChatCount = useMemo(() => {
+    if (!data?.chatMessages.length) return 0;
+    return data.chatMessages.filter(
+      (m) => m.senderRole !== "Motoboy" && !seenState.seenChatIds.includes(m.id)
+    ).length;
+  }, [data?.chatMessages, seenState.seenChatIds]);
+
+  const unseenStopsCount = useMemo(() => {
+    if (!activeRun?.stops.length) return 0;
+    return activeRun.stops.filter(
+      (s) => s.status === "Pending" && !seenState.seenStopIds.includes(s.id)
+    ).length;
+  }, [activeRun?.stops, seenState.seenStopIds]);
+
+  const unseenOccCount = useMemo(() => {
+    if (!data?.occurrences.length) return 0;
+    return data.occurrences.filter(
+      (o) => o.status === "Pending" && !seenState.seenOccIds.includes(o.id)
+    ).length;
+  }, [data?.occurrences, seenState.seenOccIds]);
+
+  const unseenBellCount = unseenChatCount + unseenStopsCount + unseenOccCount;
+
+  function handleMarkAllNotificationsViewed() {
+    if (!data) return;
+    const nextChatIds = Array.from(new Set([...seenState.seenChatIds, ...data.chatMessages.map((m) => m.id)]));
+    const nextStopIds = Array.from(
+      new Set([...seenState.seenStopIds, ...(activeRun?.stops.map((s) => s.id) ?? [])])
+    );
+    const nextOccIds = Array.from(new Set([...seenState.seenOccIds, ...data.occurrences.map((o) => o.id)]));
+    persistSeenState({
+      seenChatIds: nextChatIds,
+      seenStopIds: nextStopIds,
+      seenOccIds: nextOccIds
+    });
+  }
 
   const isAvailable = data?.courier.status === "Available";
   const isOnRoute = data?.courier.status === "OnRoute";
@@ -594,20 +685,23 @@ export default function EntregadorDashboardPage() {
   return (
     <div className="min-h-screen bg-slate-100 pb-24 text-slate-900">
       {/* Header App Red Style */}
-      <header className="relative bg-gradient-to-b from-red-700 via-red-600 to-red-600 px-4 pb-5 pt-4 text-white shadow-md">
+      <header className="relative bg-gradient-to-b from-red-700 via-red-600 to-red-600 px-4 pb-4 pt-4 text-white shadow-md">
         <div className="mx-auto flex max-w-lg items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
-            {data?.storeLogoUrl ? (
-              <img
-                src={data.storeLogoUrl}
-                alt={data.storeName}
-                className="h-11 w-11 shrink-0 rounded-full border-2 border-white/80 bg-white object-cover shadow"
-              />
-            ) : (
-              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2 border-white/80 bg-red-900 text-sm font-black text-white shadow">
-                {(data?.storeName || "P").slice(0, 2).toUpperCase()}
-              </div>
-            )}
+            {/* Ícone fixo de motoqueiro no cabeçalho (sem depender de URL externa quebrada) */}
+            <div
+              className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2 border-white/90 bg-white text-red-600 shadow"
+              aria-hidden="true"
+            >
+              <svg viewBox="0 0 36 36" className="h-7 w-7">
+                <circle cx="10.5" cy="24.5" r="4.2" fill="none" stroke="currentColor" strokeWidth="2.4" />
+                <circle cx="25.5" cy="24.5" r="4.2" fill="none" stroke="currentColor" strokeWidth="2.4" />
+                <path d="M9 21h9l3.5-6.5H16l-2 3.5H10z" fill="currentColor" />
+                <rect x="6" y="13" width="7.5" height="5.5" rx="1.2" fill="currentColor" />
+                <circle cx="20.5" cy="9.5" r="2.8" fill="currentColor" />
+                <path d="M17.5 12.5l4.2 2.2 2.8 6.8" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </div>
             <div className="min-w-0">
               <h1 className="truncate text-base font-extrabold leading-tight">
                 {data?.storeName || "App do Entregador"}
@@ -622,7 +716,11 @@ export default function EntregadorDashboardPage() {
             {data && (
               <button
                 type="button"
-                onClick={() => setStatusMenuOpen((v) => !v)}
+                onClick={() => {
+                  setStatusMenuOpen((v) => !v);
+                  setNotificationsOpen(false);
+                  setDrawerOpen(false);
+                }}
                 className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-extrabold shadow ${
                   isAvailable
                     ? "bg-emerald-700 text-white"
@@ -643,26 +741,97 @@ export default function EntregadorDashboardPage() {
 
             <button
               type="button"
-              onClick={() => setActiveTab(data?.occurrences.length ? "occurrences" : "route")}
+              onClick={() => {
+                const opening = !notificationsOpen;
+                setNotificationsOpen(opening);
+                setStatusMenuOpen(false);
+                setDrawerOpen(false);
+                if (opening) handleMarkAllNotificationsViewed();
+              }}
               className="relative rounded-full p-1.5 text-white hover:bg-white/15"
-              aria-label="Notificações e Ocorrências"
+              aria-label="Notificações não visualizadas"
             >
               <Bell className="h-5 w-5" />
-              {(pendingAlertsCount > 0 || chatCount > 0) && (
-                <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-950 px-1 text-[10px] font-black text-white ring-2 ring-red-600">
-                  {pendingAlertsCount > 0 ? pendingAlertsCount : chatCount}
+              {unseenBellCount > 0 && (
+                <span
+                  data-unread-bell-badge
+                  className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-950 px-1 text-[10px] font-black text-white ring-2 ring-red-600"
+                >
+                  {unseenBellCount}
                 </span>
               )}
             </button>
 
             <button
               type="button"
-              onClick={() => setDrawerOpen((v) => !v)}
+              onClick={() => {
+                setDrawerOpen((v) => !v);
+                setNotificationsOpen(false);
+                setStatusMenuOpen(false);
+              }}
               className="rounded-full p-1.5 text-white hover:bg-white/15"
               aria-label="Menu do aplicativo"
             >
               <Menu className="h-5 w-5" />
             </button>
+
+            {notificationsOpen && (
+              <div className="absolute right-8 top-11 z-40 w-64 rounded-2xl border border-slate-200 bg-white p-3 text-xs text-slate-800 shadow-2xl">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                  <span className="font-extrabold text-slate-900">Notificações</span>
+                  <button type="button" onClick={() => setNotificationsOpen(false)} className="text-slate-400 hover:text-slate-700">
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="mt-2 space-y-1.5">
+                  {activeRun ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNotificationsOpen(false);
+                        setActiveTab("route");
+                      }}
+                      className="block w-full rounded-xl bg-slate-50 px-2.5 py-2 text-left hover:bg-slate-100"
+                    >
+                      <span className="font-extrabold text-slate-900">Rota ativa: {activeRun.runCode}</span>
+                      <span className="block text-[10px] text-slate-500">
+                        {activeRun.stops.filter((s) => s.status === "Pending").length} parada(s) pendente(s)
+                      </span>
+                    </button>
+                  ) : null}
+                  {(data?.chatMessages.length ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNotificationsOpen(false);
+                        setActiveTab("chat");
+                      }}
+                      className="block w-full rounded-xl bg-slate-50 px-2.5 py-2 text-left hover:bg-slate-100"
+                    >
+                      <span className="font-extrabold text-slate-900">Chat com a Loja</span>
+                      <span className="block text-[10px] text-slate-500">
+                        Última: {data?.chatMessages[data.chatMessages.length - 1]?.message}
+                      </span>
+                    </button>
+                  )}
+                  {(data?.occurrences.length ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNotificationsOpen(false);
+                        setActiveTab("occurrences");
+                      }}
+                      className="block w-full rounded-xl bg-slate-50 px-2.5 py-2 text-left hover:bg-slate-100"
+                    >
+                      <span className="font-extrabold text-slate-900">Ocorrências ({data?.occurrences.length})</span>
+                    </button>
+                  )}
+                  {!activeRun && !(data?.chatMessages.length) && !(data?.occurrences.length) && (
+                    <p className="py-2 text-center text-[11px] text-slate-500">Nenhuma notificação recente.</p>
+                  )}
+                </div>
+              </div>
+            )}
 
             {statusMenuOpen && data && (
               <div className="absolute right-12 top-11 z-40 w-44 rounded-xl border border-slate-200 bg-white p-1.5 text-xs text-slate-800 shadow-xl">
@@ -725,7 +894,7 @@ export default function EntregadorDashboardPage() {
         </div>
       </header>
 
-      <main className="mx-auto -mt-2 max-w-lg space-y-3 px-3">
+      <main className="mx-auto max-w-lg space-y-3 px-3 pt-3">
         {loading && (
           <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-sm font-semibold text-slate-500 shadow-sm">
             Carregando painel do entregador...
@@ -761,45 +930,6 @@ export default function EntregadorDashboardPage() {
 
         {data && (
           <>
-            {/* 3 Summary Metrics Card (Rotas / Conversas / Histórico) */}
-            <div className="grid grid-cols-3 divide-x divide-slate-200 rounded-2xl border border-slate-200 bg-white py-3 shadow-sm">
-              <button
-                type="button"
-                onClick={() => setActiveTab("route")}
-                className="flex items-center justify-center gap-2.5 px-2 text-left transition hover:bg-slate-50"
-              >
-                <Truck className="h-6 w-6 text-red-600" />
-                <div>
-                  <div className="text-lg font-black leading-none text-slate-900">{activeRoutesCount}</div>
-                  <div className="text-[11px] font-semibold text-slate-500">Rotas</div>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab("chat")}
-                className="flex items-center justify-center gap-2.5 px-2 text-left transition hover:bg-slate-50"
-              >
-                <MessageSquare className="h-6 w-6 text-blue-600" />
-                <div>
-                  <div className="text-lg font-black leading-none text-slate-900">{chatCount}</div>
-                  <div className="text-[11px] font-semibold text-slate-500">Conversas</div>
-                </div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab("history")}
-                className="flex items-center justify-center gap-2.5 px-2 text-left transition hover:bg-slate-50"
-              >
-                <History className="h-6 w-6 text-blue-700" />
-                <div>
-                  <div className="text-lg font-black leading-none text-slate-900">{historyCount}</div>
-                  <div className="text-[11px] font-semibold text-slate-500">Histórico</div>
-                </div>
-              </button>
-            </div>
-
             {/* GPS Status Bar */}
             <div
               className={`flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 shadow-sm ${
@@ -1317,9 +1447,9 @@ export default function EntregadorDashboardPage() {
           >
             <MessageSquare className="h-5 w-5" />
             <span>Conversas</span>
-            {chatCount > 0 && activeTab !== "chat" && (
+            {unseenChatCount > 0 && activeTab !== "chat" && (
               <span className="absolute right-5 top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-600 px-1 text-[9px] font-black text-white">
-                {chatCount}
+                {unseenChatCount}
               </span>
             )}
           </button>

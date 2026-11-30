@@ -114,6 +114,7 @@ export function AdminTechSheetPdfModal({
       {
         method: "PUT",
         body: JSON.stringify({
+          productId: sheet.productId ?? null,
           name: sheet.name,
           yieldQuantity: sheet.yieldQuantity,
           yieldUnitCode: sheet.yieldUnitCode,

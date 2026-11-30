@@ -262,6 +262,36 @@ export function AdminCatalogTab({
     } else onNotify(res.errorMessage || "Erro ao salvar categoria.");
   }
 
+  function buildOrResolveTechSheet(p: AdminProductDto, matched?: TechnicalSheetSummaryItem): TechnicalSheetSummaryItem {
+    if (matched) return matched;
+    const minVarPrice = p.variations.length > 0
+      ? Math.min(...p.variations.map((v) => v.price))
+      : p.basePrice;
+    const sellingPrice = minVarPrice || 0;
+    return {
+      id: "00000000-0000-0000-0000-000000000000",
+      productId: p.id,
+      productName: p.name,
+      productSellingPrice: sellingPrice,
+      name: `Receita ${p.name}`,
+      yieldQuantity: 1,
+      yieldUnitCode: "un",
+      ingredientsTotalCost: 0,
+      packagingsTotalCost: 0,
+      totalCost: 0,
+      costPerPortion: 0,
+      profitPerUnit: sellingPrice,
+      marginPercent: sellingPrice > 0 ? 100 : 0,
+      cmvPercent: 0,
+      isLossAlert: false,
+      isLowMarginAlert: false,
+      notes: "",
+      version: 1,
+      ingredients: [],
+      packagings: []
+    };
+  }
+
   async function dropCategoryOn(targetCatId: string) {
     if (!draggingCatId || draggingCatId === targetCatId) {
       setDraggingCatId(null);
@@ -864,10 +894,10 @@ export function AdminCatalogTab({
                               >
                                 <Star className="inline h-3 w-3" /> {p.isFeatured ? "No Topo" : "+ Mais Vendido"}
                               </button>
-                              {matchedSheet && onOpenTechSheetPdf && (
+                              {onOpenTechSheetPdf && (
                                 <button
                                   type="button"
-                                  onClick={() => onOpenTechSheetPdf(matchedSheet)}
+                                  onClick={() => onOpenTechSheetPdf(buildOrResolveTechSheet(p, matchedSheet))}
                                   className="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-bold text-indigo-800"
                                 >
                                   Receita &amp; PDF
@@ -1000,10 +1030,10 @@ export function AdminCatalogTab({
                         >
                           <Star className="h-3.5 w-3.5" /> {p.isFeatured ? "No Topo" : "+ Topo"}
                         </button>
-                        {matchedSheet && onOpenTechSheetPdf && (
+                        {onOpenTechSheetPdf && (
                           <button
                             type="button"
-                            onClick={() => onOpenTechSheetPdf(matchedSheet)}
+                            onClick={() => onOpenTechSheetPdf(buildOrResolveTechSheet(p, matchedSheet))}
                             className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-800 hover:bg-indigo-100"
                           >
                             <FileText className="h-3.5 w-3.5" /> Receita & FT PDF

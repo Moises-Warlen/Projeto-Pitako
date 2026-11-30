@@ -44,7 +44,7 @@ export function StoreBrandShell({
   activeSection,
   hideOpsNav = false,
   hideTopHeader = false,
-  hideCnpjInHeader = false,
+  hideCnpjInHeader = true,
   onStoreStatusChanged,
   children
 }: {

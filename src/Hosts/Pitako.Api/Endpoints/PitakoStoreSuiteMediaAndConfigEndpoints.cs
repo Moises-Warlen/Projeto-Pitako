@@ -403,9 +403,20 @@ public static partial class PitakoStoreSuiteEndpoints
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Inventory, ct);
             if (err is not null) return err;
 
-            var sheet = await sheetRepo.FindByIdAsync(id, ct);
-            if (sheet is null || sheet.TenantId != user!.TenantId)
+            var sheet = id != Guid.Empty ? await sheetRepo.FindByIdAsync(id, ct) : null;
+            if (sheet is not null && sheet.TenantId != user!.TenantId)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("TechnicalSheet.NotFound", "Ficha técnica não encontrada."));
+
+            if (sheet is null && id != Guid.Empty)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("TechnicalSheet.NotFound", "Ficha técnica não encontrada."));
+
+            if (sheet is null)
+            {
+                if (!req.ProductId.HasValue || req.ProductId.Value == Guid.Empty)
+                    return ApiSecurityGuard.ProblemFromError(Error.Validation("TechnicalSheet.ProductRequired", "Informe o produto para criar a ficha técnica."));
+
+                sheet = (await sheetRepo.ListAllAsync(ct)).FirstOrDefault(s => s.ProductId == req.ProductId.Value);
+            }
 
             var ingInputs = new List<IngredientInput>();
             foreach (var row in req.Ingredients)
@@ -456,21 +467,42 @@ public static partial class PitakoStoreSuiteEndpoints
             var pkgInputs = req.Packagings.Select(p =>
                 new PackagingInput(p.SupplyItemId, p.Description, Math.Max(1m, p.Quantity), p.UnitCode, Math.Max(0m, p.CostAmount))).ToList();
 
+            if (sheet is null)
+            {
+                if (ingInputs.Count == 0 && pkgInputs.Count == 0)
+                    return ApiSecurityGuard.ProblemFromError(Error.Validation("TechnicalSheet.Empty", "Adicione ao menos 1 ingrediente antes de salvar a ficha técnica."));
+
+                var createRes = await invSvc.CreateTechnicalSheetAsync(
+                    user!,
+                    string.IsNullOrWhiteSpace(req.Name) ? "Receita" : req.Name.Trim(),
+                    Math.Max(0.01m, req.YieldQuantity ?? 1m),
+                    string.IsNullOrWhiteSpace(req.YieldUnitCode) ? "un" : req.YieldUnitCode,
+                    ingInputs,
+                    pkgInputs,
+                    req.ProductId,
+                    req.Notes,
+                    ct);
+
+                return createRes.IsFailure
+                    ? ApiSecurityGuard.ProblemFromError(createRes.Error)
+                    : Results.Ok(new { saved = true, sheetId = createRes.Value.Id, costPerPortion = createRes.Value.CostPerPortion, totalCost = createRes.Value.TotalCost });
+            }
+
             var updRes = await invSvc.UpdateTechnicalSheetAsync(
-                user,
-                id,
+                user!,
+                sheet.Id,
                 string.IsNullOrWhiteSpace(req.Name) ? sheet.Name : req.Name.Trim(),
                 Math.Max(0.01m, req.YieldQuantity ?? sheet.YieldQuantity),
                 string.IsNullOrWhiteSpace(req.YieldUnitCode) ? sheet.YieldUnitCode : req.YieldUnitCode,
                 ingInputs,
                 pkgInputs,
-                sheet.ProductId,
+                sheet.ProductId ?? req.ProductId,
                 req.Notes ?? sheet.Notes,
                 ct);
 
             return updRes.IsFailure
                 ? ApiSecurityGuard.ProblemFromError(updRes.Error)
-                : Results.Ok(new { saved = true, costPerPortion = updRes.Value.CostPerPortion, totalCost = updRes.Value.TotalCost });
+                : Results.Ok(new { saved = true, sheetId = sheet.Id, costPerPortion = updRes.Value.CostPerPortion, totalCost = updRes.Value.TotalCost });
         });
 
         v1.MapPost("/public/qr/{slug}/{token}/pay", async (
@@ -867,6 +899,6 @@ public static partial class PitakoStoreSuiteEndpoints
         string? AvailabilityScheduleJson = null);
     public sealed record QuickTechIngDto(Guid? SupplyItemId, string? NewSupplyName, decimal Quantity, string UnitCode, decimal? UnitPriceAmount, decimal LossPercent = 0m);
     public sealed record QuickTechPkgDto(Guid? SupplyItemId, string Description, decimal Quantity, string UnitCode, decimal CostAmount);
-    public sealed record QuickTechSheetReq(string? Name, decimal? YieldQuantity, string? YieldUnitCode, string? Notes, IReadOnlyList<QuickTechIngDto> Ingredients, IReadOnlyList<QuickTechPkgDto> Packagings);
+    public sealed record QuickTechSheetReq(string? Name, decimal? YieldQuantity, string? YieldUnitCode, string? Notes, IReadOnlyList<QuickTechIngDto> Ingredients, IReadOnlyList<QuickTechPkgDto> Packagings, Guid? ProductId = null);
     public sealed record QrPayTableReq(string PaymentMethod, int? SplitCount = null, bool ConfirmImmediatePayment = false);
 }

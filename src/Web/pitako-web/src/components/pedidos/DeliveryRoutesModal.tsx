@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowUpDown,
   CheckCircle2,
+  ChevronDown,
   Clock,
   Copy,
   Edit2,
@@ -342,6 +343,7 @@ export function DeliveryRoutesModal({
   const [filterMode, setFilterMode] = useState<"ACTIVE" | "READY" | "DISPATCHED">("ACTIVE");
   const [motoboyCount, setMotoboyCount] = useState(1);
   const [selectedCourierIds, setSelectedCourierIds] = useState<string[]>([]);
+  const [courierDropdownOpen, setCourierDropdownOpen] = useState(false);
   const [zoom, setZoom] = useState(14);
   const [excludedOrderIds, setExcludedOrderIds] = useState<string[]>([]);
   const [generating, setGenerating] = useState(false);
@@ -467,6 +469,23 @@ export function DeliveryRoutesModal({
     () => couriers.filter((c) => c.isActive !== false && c.status !== "Suspended" && c.status !== "Offline"),
     [couriers]
   );
+
+  const availableCouriers = useMemo(
+    () => couriers.filter((c) => c.isActive !== false && c.status === "Available"),
+    [couriers]
+  );
+
+  const todayRuns = useMemo(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = now.getMonth();
+    const d = now.getDate();
+    return recentRuns.filter((run) => {
+      if (!run.assignedAtUtc) return false;
+      const dt = new Date(run.assignedAtUtc);
+      return dt.getFullYear() === y && dt.getMonth() === m && dt.getDate() === d;
+    });
+  }, [recentRuns]);
 
   // Apenas pedidos ativos no mapa (concluídos/cancelados ficam só no histórico)
   const deliveryOrders = useMemo(() => {
@@ -1118,9 +1137,12 @@ export function DeliveryRoutesModal({
       return;
     }
 
-    const pool = selectedCourierIds.length > 0
-      ? activeEligibleCouriers.filter((c) => selectedCourierIds.includes(c.id))
-      : activeEligibleCouriers;
+    const activeSelectedIds = selectedCourierIds.filter((id) =>
+      availableCouriers.some((c) => c.id === id)
+    );
+    const pool = activeSelectedIds.length > 0
+      ? availableCouriers.filter((c) => activeSelectedIds.includes(c.id))
+      : availableCouriers;
 
     if (pool.length === 0) {
       setStatusMsg("Nenhum motoboy próprio ativo e disponível! Cadastre ou ative um motoboy em '+ Motoboy'.");
@@ -1882,7 +1904,7 @@ export function DeliveryRoutesModal({
               <div className="rounded-xl border border-white/10 bg-white/5 p-3 space-y-2.5">
                 <div className="flex items-center justify-between">
                   <div>
-                    <div className="text-xs font-bold text-white">Motoboys Disponíveis ({activeEligibleCouriers.length})</div>
+                    <div className="text-xs font-bold text-white">Motoboys Disponíveis ({availableCouriers.length})</div>
                     <div className="text-[11px] text-slate-300">Quantos entregadores ou seleção manual</div>
                   </div>
                   <label className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
@@ -1895,36 +1917,91 @@ export function DeliveryRoutesModal({
                   </label>
                 </div>
 
-                {activeEligibleCouriers.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5">
-                    {activeEligibleCouriers.map((c) => {
-                      const picked = selectedCourierIds.includes(c.id);
-                      return (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onClick={() =>
-                            setSelectedCourierIds((prev) =>
-                              prev.includes(c.id) ? prev.filter((x) => x !== c.id) : [...prev, c.id]
-                            )
-                          }
-                          className={`rounded-full border px-2 py-0.5 text-[10px] font-bold transition ${
-                            picked
-                              ? "border-emerald-400 bg-emerald-500/25 text-emerald-200"
-                              : "border-white/15 bg-white/5 text-slate-300 hover:bg-white/10"
-                          }`}
-                        >
-                          {picked ? "✓ " : ""}{c.fullName.split(" ")[0]} ({c.status === "Available" ? "Livre" : c.status})
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
+                {(() => {
+                  const selectedAvailable = availableCouriers.filter((c) => selectedCourierIds.includes(c.id));
+                  const dropdownLabel =
+                    availableCouriers.length === 0
+                      ? "Nenhum motoboy disponível no momento"
+                      : selectedAvailable.length === 0
+                        ? `Automático (distribuir entre ${availableCouriers.length} disponível(is))`
+                        : selectedAvailable.length === 1
+                          ? `${selectedAvailable[0].fullName} (Livre)`
+                          : `${selectedAvailable.length} motoboy(s) selecionado(s)`;
+
+                  return (
+                    <div className="relative">
+                      <button
+                        type="button"
+                        data-courier-dropdown
+                        disabled={availableCouriers.length === 0}
+                        onClick={() => setCourierDropdownOpen((v) => !v)}
+                        className="flex w-full items-center justify-between gap-2 rounded-xl border border-white/15 bg-[#1b1330] px-3 py-2 text-left text-xs font-semibold text-white hover:border-amber-400/50 disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        <span className="truncate">{dropdownLabel}</span>
+                        <ChevronDown className={`h-4 w-4 shrink-0 text-slate-300 transition ${courierDropdownOpen ? "rotate-180" : ""}`} />
+                      </button>
+
+                      {courierDropdownOpen && availableCouriers.length > 0 && (
+                        <div className="absolute left-0 right-0 z-30 mt-1.5 max-h-52 space-y-1 overflow-y-auto rounded-xl border border-white/15 bg-[#18102b] p-2 text-xs shadow-2xl">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedCourierIds([]);
+                              setCourierDropdownOpen(false);
+                            }}
+                            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] font-bold transition ${
+                              selectedAvailable.length === 0
+                                ? "bg-violet-600/35 text-violet-200"
+                                : "text-slate-300 hover:bg-white/10"
+                            }`}
+                          >
+                            <span>Automático (usar quantidade abaixo)</span>
+                            {selectedAvailable.length === 0 && <span>✓</span>}
+                          </button>
+                          {availableCouriers.map((c) => {
+                            const picked = selectedCourierIds.includes(c.id);
+                            return (
+                              <label
+                                key={c.id}
+                                className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11px] font-bold transition ${
+                                  picked
+                                    ? "bg-emerald-500/25 text-emerald-200"
+                                    : "text-slate-200 hover:bg-white/10"
+                                }`}
+                              >
+                                <span className="flex items-center gap-2">
+                                  <input
+                                    type="checkbox"
+                                    checked={picked}
+                                    onChange={() =>
+                                      setSelectedCourierIds((prev) =>
+                                        prev.includes(c.id) ? prev.filter((x) => x !== c.id) : [...prev, c.id]
+                                      )
+                                    }
+                                    className="h-3.5 w-3.5 rounded accent-emerald-500"
+                                  />
+                                  {c.fullName}
+                                </span>
+                                <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[9px] text-emerald-300">
+                                  Disponível
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="flex items-center overflow-hidden rounded-lg border border-white/15 bg-[#1b1330]">
                     <button type="button" onClick={() => setMotoboyCount((c) => Math.max(1, c - 1))} className="px-3 py-1.5 text-sm font-bold hover:bg-white/10">-</button>
-                    <span className="w-8 text-center font-mono text-sm font-bold">{selectedCourierIds.length > 0 ? selectedCourierIds.length : motoboyCount}</span>
+                    <span className="w-8 text-center font-mono text-sm font-bold">
+                      {availableCouriers.filter((c) => selectedCourierIds.includes(c.id)).length > 0
+                        ? availableCouriers.filter((c) => selectedCourierIds.includes(c.id)).length
+                        : motoboyCount}
+                    </span>
                     <button type="button" onClick={() => setMotoboyCount((c) => Math.min(8, c + 1))} className="px-3 py-1.5 text-sm font-bold hover:bg-white/10">+</button>
                   </div>
                   <button
@@ -2012,11 +2089,18 @@ export function DeliveryRoutesModal({
                 </div>
               )}
 
-              {recentRuns.length > 0 && (
-                <div className="space-y-2 border-t border-white/10 pt-3">
-                  <div className="text-xs font-bold text-white">Romaneios, Reordenação & Transferências ({recentRuns.length})</div>
+              <div className="space-y-2 border-t border-white/10 pt-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-white">Romaneios, Reordenação & Transferências ({todayRuns.length})</div>
+                  <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-slate-300">Hoje</span>
+                </div>
+                {todayRuns.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-white/15 p-3 text-center text-[11px] text-slate-400">
+                    Nenhum romaneio registrado hoje.
+                  </div>
+                ) : (
                   <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
-                    {recentRuns.map((run) => {
+                    {todayRuns.map((run) => {
                       const courierObj = couriers.find((c) => c.id === run.courierId);
                       const courierName = courierObj?.fullName || "Motoboy";
                       const isCancelled = run.status === "Cancelled";
@@ -2103,8 +2187,8 @@ export function DeliveryRoutesModal({
                       );
                     })}
                   </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
           </div>
         )}
