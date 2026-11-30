@@ -136,8 +136,33 @@ public sealed class WhatsAppConversation : TenantScopedAggregateRoot
     public DateTimeOffset StartedAtUtc { get; private set; }
     public DateTimeOffset LastInteractionAtUtc { get; private set; }
     public DateTimeOffset? ResolvedAtUtc { get; private set; }
+    public Guid? ResolvedByUserId { get; private set; }
+    public string? ResolvedByUserName { get; private set; }
+    public bool IsArchived { get; private set; }
+    public DateTimeOffset? ArchivedAtUtc { get; private set; }
+    public DateTimeOffset? ReopenedAtUtc { get; private set; }
+    public Guid? ReopenedByUserId { get; private set; }
+    public string? SubjectKey { get; private set; }
+    public bool IsDeleted { get; private set; }
+    public DateTimeOffset? DeletedAtUtc { get; private set; }
+    public Guid? DeletedByUserId { get; private set; }
+    public string? DeletionReason { get; private set; }
+    public bool LegalRetentionHold { get; private set; }
 
     public IReadOnlyCollection<WhatsAppMessage> Messages => _messages.AsReadOnly();
+
+    public static string? ExtractSubjectKey(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return null;
+        var match = Regex.Match(text, @"#(\d{3,6})");
+        if (match.Success)
+            return $"order:{match.Groups[1].Value}";
+        var lower = text.ToLowerInvariant();
+        if (lower.Contains("reclam") || lower.Contains("faltou") || lower.Contains("atras"))
+            return "topic:support";
+        return null;
+    }
 
     public bool HasExternalMessage(string externalMessageId)
     {
@@ -194,10 +219,27 @@ public sealed class WhatsAppConversation : TenantScopedAggregateRoot
         if (existing is not null)
             return Result.Success(existing);
 
-        if (Status == WhatsAppConversationStatus.Resolved)
-            Status = WhatsAppConversationStatus.OpenBot;
-
         var trimmed = text.Trim();
+        var extractedSubject = ExtractSubjectKey(trimmed);
+        if (!string.IsNullOrWhiteSpace(extractedSubject) && string.IsNullOrWhiteSpace(SubjectKey))
+            SubjectKey = extractedSubject;
+
+        if (IsDeleted)
+        {
+            // Mantém imutabilidade de conversa excluída logicamente; caso receba nova msg sem existir ativa, não revive registro excluído sem reabertura explícita.
+            return Result.Failure<WhatsAppMessage>(Error.Conflict("WhatsApp.ConversationDeleted", "Conversa foi excluída."));
+        }
+
+        if (IsArchived || Status == WhatsAppConversationStatus.Resolved)
+        {
+            IsArchived = false;
+            ArchivedAtUtc = null;
+            Status = WhatsAppConversationStatus.WaitingHuman;
+            ReopenedAtUtc = utcNow;
+            if (string.IsNullOrWhiteSpace(HumanHandoffReason))
+                HumanHandoffReason = "Conversa reaberta automaticamente por nova mensagem do cliente.";
+        }
+
         var msg = new WhatsAppMessage(
             Guid.NewGuid(),
             TenantId,
@@ -254,6 +296,8 @@ public sealed class WhatsAppConversation : TenantScopedAggregateRoot
         {
             AssignedAgentUserId = senderUserId;
             Status = WhatsAppConversationStatus.AssignedHuman;
+            IsArchived = false;
+            ArchivedAtUtc = null;
             UnreadCount = 0;
         }
 
@@ -278,11 +322,81 @@ public sealed class WhatsAppConversation : TenantScopedAggregateRoot
         LastInteractionAtUtc = utcNow;
     }
 
-    public void Resolve(DateTimeOffset utcNow)
+    public void Resolve(
+        DateTimeOffset utcNow,
+        Guid? resolvedByUserId = null,
+        string? resolvedByUserName = null,
+        bool autoArchive = true)
     {
         Status = WhatsAppConversationStatus.Resolved;
         ResolvedAtUtc = utcNow;
+        if (resolvedByUserId.HasValue && resolvedByUserId.Value != Guid.Empty)
+            ResolvedByUserId = resolvedByUserId.Value;
+        if (!string.IsNullOrWhiteSpace(resolvedByUserName))
+            ResolvedByUserName = resolvedByUserName.Trim();
         UnreadCount = 0;
+
+        if (autoArchive)
+        {
+            IsArchived = true;
+            ArchivedAtUtc = utcNow;
+        }
+    }
+
+    public void Archive(DateTimeOffset utcNow)
+    {
+        IsArchived = true;
+        ArchivedAtUtc = utcNow;
+        UnreadCount = 0;
+    }
+
+    public void Reopen(
+        DateTimeOffset utcNow,
+        Guid? reopenedByUserId = null,
+        string? handoffReason = null)
+    {
+        IsArchived = false;
+        ArchivedAtUtc = null;
+        Status = WhatsAppConversationStatus.WaitingHuman;
+        ReopenedAtUtc = utcNow;
+        if (reopenedByUserId.HasValue && reopenedByUserId.Value != Guid.Empty)
+            ReopenedByUserId = reopenedByUserId.Value;
+        if (!string.IsNullOrWhiteSpace(handoffReason))
+            HumanHandoffReason = handoffReason.Trim();
+        LastInteractionAtUtc = utcNow;
+    }
+
+    public void UpdateCustomerNameIfPlaceholder(string? customerName)
+    {
+        if (string.IsNullOrWhiteSpace(customerName))
+            return;
+        var trimmed = customerName.Trim();
+        if (string.IsNullOrWhiteSpace(CustomerName) ||
+            CustomerName.StartsWith("WhatsApp ", StringComparison.OrdinalIgnoreCase) ||
+            CustomerName == CustomerPhone)
+        {
+            CustomerName = trimmed;
+        }
+    }
+
+    public void SetSubjectKey(string? subjectKey) =>
+        SubjectKey = string.IsNullOrWhiteSpace(subjectKey) ? null : subjectKey.Trim();
+
+    public void SetLegalRetentionHold(bool hold) => LegalRetentionHold = hold;
+
+    public Result SoftDelete(DateTimeOffset utcNow, Guid deletedByUserId, string? reason = null)
+    {
+        if (LegalRetentionHold)
+            return Result.Failure(Error.Conflict("WhatsApp.RetentionHold", "Conversa protegida por regra de retenção legal e não pode ser excluída."));
+        if (deletedByUserId == Guid.Empty)
+            return Result.Failure(Error.Validation("WhatsApp.ActorRequired", "Usuário responsável obrigatório para exclusão."));
+
+        IsDeleted = true;
+        DeletedAtUtc = utcNow;
+        DeletedByUserId = deletedByUserId;
+        DeletionReason = string.IsNullOrWhiteSpace(reason) ? "Exclusão solicitada no painel de atendimento." : reason.Trim();
+        UnreadCount = 0;
+        return Result.Success();
     }
 }
 

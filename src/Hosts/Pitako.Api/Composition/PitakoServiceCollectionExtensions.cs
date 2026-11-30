@@ -582,6 +582,25 @@ public static class PitakoServiceCollectionExtensions
                 await EnsureSqliteColumnAsync(conn, "orders", "delivery_pin_locked_until_utc", "TEXT NULL", ct);
                 await EnsureSqliteColumnAsync(conn, "orders", "delivery_pin_consumed_at_utc", "TEXT NULL", ct);
             }
+            else if (db is WhatsAppDbContext)
+            {
+                await EnsureSqliteColumnAsync(conn, "conversations", "resolved_by_user_id", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "conversations", "resolved_by_user_name", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "conversations", "is_archived", "INTEGER NOT NULL DEFAULT 0", ct);
+                await EnsureSqliteColumnAsync(conn, "conversations", "archived_at_utc", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "conversations", "reopened_at_utc", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "conversations", "reopened_by_user_id", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "conversations", "subject_key", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "conversations", "is_deleted", "INTEGER NOT NULL DEFAULT 0", ct);
+                await EnsureSqliteColumnAsync(conn, "conversations", "deleted_at_utc", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "conversations", "deleted_by_user_id", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "conversations", "deletion_reason", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "conversations", "legal_retention_hold", "INTEGER NOT NULL DEFAULT 0", ct);
+
+                await using var dropIdx = conn.CreateCommand();
+                dropIdx.CommandText = """DROP INDEX IF EXISTS "IX_conversations_tenant_id_channel_config_id_customer_phone";""";
+                await dropIdx.ExecuteNonQueryAsync(ct);
+            }
             else if (db is DeliveryLogisticsDbContext)
             {
                 await EnsureSqliteColumnAsync(conn, "delivery_couriers", "document_number", "TEXT NULL", ct);

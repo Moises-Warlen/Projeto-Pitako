@@ -20,7 +20,8 @@ public enum SecurityEventType
     PermissionsUpdated = 11,
     CrossTenantAttemptBlocked = 12,
     UnauthorizedMasterAccessAttempt = 13,
-    LogisticsOperation = 14
+    LogisticsOperation = 14,
+    WhatsAppConversationOperation = 15
 }
 
 /// <summary>

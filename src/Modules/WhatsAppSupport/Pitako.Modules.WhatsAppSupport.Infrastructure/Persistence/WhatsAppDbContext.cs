@@ -109,13 +109,26 @@ internal sealed class WhatsAppConversationConfiguration : IEntityTypeConfigurati
         builder.Property(x => x.StartedAtUtc).HasColumnName("started_at_utc").IsRequired();
         builder.Property(x => x.LastInteractionAtUtc).HasColumnName("last_interaction_at_utc").IsRequired();
         builder.Property(x => x.ResolvedAtUtc).HasColumnName("resolved_at_utc");
+        builder.Property(x => x.ResolvedByUserId).HasColumnName("resolved_by_user_id");
+        builder.Property(x => x.ResolvedByUserName).HasColumnName("resolved_by_user_name").HasMaxLength(160);
+        builder.Property(x => x.IsArchived).HasColumnName("is_archived").HasDefaultValue(false).IsRequired();
+        builder.Property(x => x.ArchivedAtUtc).HasColumnName("archived_at_utc");
+        builder.Property(x => x.ReopenedAtUtc).HasColumnName("reopened_at_utc");
+        builder.Property(x => x.ReopenedByUserId).HasColumnName("reopened_by_user_id");
+        builder.Property(x => x.SubjectKey).HasColumnName("subject_key").HasMaxLength(120);
+        builder.Property(x => x.IsDeleted).HasColumnName("is_deleted").HasDefaultValue(false).IsRequired();
+        builder.Property(x => x.DeletedAtUtc).HasColumnName("deleted_at_utc");
+        builder.Property(x => x.DeletedByUserId).HasColumnName("deleted_by_user_id");
+        builder.Property(x => x.DeletionReason).HasColumnName("deletion_reason").HasMaxLength(300);
+        builder.Property(x => x.LegalRetentionHold).HasColumnName("legal_retention_hold").HasDefaultValue(false).IsRequired();
         builder.Property(x => x.CreatedAtUtc).HasColumnName("created_at_utc").IsRequired();
         builder.Property(x => x.UpdatedAtUtc).HasColumnName("updated_at_utc");
 
         builder.HasMany(x => x.Messages).WithOne().HasForeignKey(m => m.ConversationId).OnDelete(DeleteBehavior.Cascade);
         builder.Navigation(x => x.Messages).UsePropertyAccessMode(PropertyAccessMode.Field);
 
-        builder.HasIndex(x => new { x.TenantId, x.ChannelConfigId, x.CustomerPhone }).IsUnique();
+        builder.HasIndex(x => new { x.TenantId, x.ChannelConfigId, x.CustomerPhone, x.IsDeleted });
+        builder.HasIndex(x => new { x.TenantId, x.IsDeleted, x.IsArchived, x.Status, x.LastInteractionAtUtc });
     }
 }
 

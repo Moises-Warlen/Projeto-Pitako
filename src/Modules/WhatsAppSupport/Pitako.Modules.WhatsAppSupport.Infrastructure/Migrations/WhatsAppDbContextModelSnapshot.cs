@@ -185,6 +185,10 @@ namespace Pitako.Modules.WhatsAppSupport.Infrastructure.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<DateTimeOffset?>("ArchivedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("archived_at_utc");
+
                     b.Property<Guid?>("AssignedAgentUserId")
                         .HasColumnType("uuid")
                         .HasColumnName("assigned_agent_user_id");
@@ -209,10 +213,35 @@ namespace Pitako.Modules.WhatsAppSupport.Infrastructure.Migrations
                         .HasColumnType("character varying(40)")
                         .HasColumnName("customer_phone");
 
+                    b.Property<DateTimeOffset?>("DeletedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at_utc");
+
+                    b.Property<Guid?>("DeletedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("deleted_by_user_id");
+
+                    b.Property<string>("DeletionReason")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)")
+                        .HasColumnName("deletion_reason");
+
                     b.Property<string>("HumanHandoffReason")
                         .HasMaxLength(300)
                         .HasColumnType("character varying(300)")
                         .HasColumnName("human_handoff_reason");
+
+                    b.Property<bool>("IsArchived")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_archived");
+
+                    b.Property<bool>("IsDeleted")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_deleted");
 
                     b.Property<DateTimeOffset>("LastInteractionAtUtc")
                         .HasColumnType("timestamp with time zone")
@@ -224,9 +253,32 @@ namespace Pitako.Modules.WhatsAppSupport.Infrastructure.Migrations
                         .HasColumnType("character varying(160)")
                         .HasColumnName("last_message_preview");
 
+                    b.Property<bool>("LegalRetentionHold")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("legal_retention_hold");
+
+                    b.Property<DateTimeOffset?>("ReopenedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("reopened_at_utc");
+
+                    b.Property<Guid?>("ReopenedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("reopened_by_user_id");
+
                     b.Property<DateTimeOffset?>("ResolvedAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("resolved_at_utc");
+
+                    b.Property<Guid?>("ResolvedByUserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("resolved_by_user_id");
+
+                    b.Property<string>("ResolvedByUserName")
+                        .HasMaxLength(160)
+                        .HasColumnType("character varying(160)")
+                        .HasColumnName("resolved_by_user_name");
 
                     b.Property<DateTimeOffset>("StartedAtUtc")
                         .HasColumnType("timestamp with time zone")
@@ -235,6 +287,11 @@ namespace Pitako.Modules.WhatsAppSupport.Infrastructure.Migrations
                     b.Property<int>("Status")
                         .HasColumnType("integer")
                         .HasColumnName("status");
+
+                    b.Property<string>("SubjectKey")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)")
+                        .HasColumnName("subject_key");
 
                     b.Property<Guid>("TenantId")
                         .HasColumnType("uuid")
@@ -250,8 +307,9 @@ namespace Pitako.Modules.WhatsAppSupport.Infrastructure.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("TenantId", "ChannelConfigId", "CustomerPhone")
-                        .IsUnique();
+                    b.HasIndex("TenantId", "ChannelConfigId", "CustomerPhone", "IsDeleted");
+
+                    b.HasIndex("TenantId", "IsDeleted", "IsArchived", "Status", "LastInteractionAtUtc");
 
                     b.ToTable("conversations", "whatsapp");
                 });

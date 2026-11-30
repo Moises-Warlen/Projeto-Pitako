@@ -165,7 +165,7 @@ public sealed class WhatsAppSupportService
         }
 
         var normalizedPhone = new string(customerPhone.Where(char.IsDigit).ToArray());
-        var existingConv = await _convRepo.FindByCustomerPhoneAsync(channel.Id, normalizedPhone, cancellationToken);
+        var existingConv = await _convRepo.FindMatchingForInboundAsync(channel.Id, normalizedPhone, messageText, cancellationToken);
 
         // Idempotência explícita de webhook
         if (await _convRepo.ExistsExternalMessageIdAsync(externalMessageId.Trim(), cancellationToken) && existingConv is not null)
@@ -191,6 +191,7 @@ public sealed class WhatsAppSupportService
         {
             TenantGuard.EnsureOwnership(_tenantContext, existingConv);
             conv = existingConv;
+            conv.UpdateCustomerNameIfPlaceholder(customerName);
         }
 
         var recInRes = conv.RecordInbound(externalMessageId, messageText, utcNow);
@@ -259,6 +260,29 @@ public sealed class WhatsAppSupportService
     public async Task<Result<WhatsAppConversation>> ResolveConversationAsync(
         User staffActor,
         Guid conversationId,
+        CancellationToken cancellationToken = default,
+        bool autoArchive = true)
+    {
+        var guard = ValidateActor(staffActor, PermissionAction.Create);
+        if (guard.IsFailure)
+            return Result.Failure<WhatsAppConversation>(guard.Error);
+
+        var conv = await _convRepo.FindByIdAsync(conversationId, cancellationToken);
+        if (conv is null)
+            return Result.Failure<WhatsAppConversation>(Error.NotFound("WhatsApp.ConversationNotFound", "Conversa não encontrada."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, conv);
+        var utcNow = _clock.UtcNow;
+        conv.Resolve(utcNow, staffActor.Id, staffActor.FullName, autoArchive);
+        await _convRepo.SaveChangesAsync(cancellationToken);
+        await _inboxNotifier.NotifyAsync(new InboxRealtimeNotification(
+            conv.TenantId, conv.Id, conv.CustomerPhone, conv.Status, conv.LastMessagePreview, utcNow), cancellationToken);
+        return Result.Success(conv);
+    }
+
+    public async Task<Result<WhatsAppConversation>> ArchiveConversationAsync(
+        User staffActor,
+        Guid conversationId,
         CancellationToken cancellationToken = default)
     {
         var guard = ValidateActor(staffActor, PermissionAction.Create);
@@ -270,9 +294,143 @@ public sealed class WhatsAppSupportService
             return Result.Failure<WhatsAppConversation>(Error.NotFound("WhatsApp.ConversationNotFound", "Conversa não encontrada."));
 
         TenantGuard.EnsureOwnership(_tenantContext, conv);
-        conv.Resolve(_clock.UtcNow);
+        var utcNow = _clock.UtcNow;
+        conv.Archive(utcNow);
         await _convRepo.SaveChangesAsync(cancellationToken);
+        await _inboxNotifier.NotifyAsync(new InboxRealtimeNotification(
+            conv.TenantId, conv.Id, conv.CustomerPhone, conv.Status, conv.LastMessagePreview, utcNow), cancellationToken);
         return Result.Success(conv);
+    }
+
+    public async Task<Result<WhatsAppConversation>> ReopenConversationAsync(
+        User staffActor,
+        Guid conversationId,
+        string? reason = null,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = ValidateActor(staffActor, PermissionAction.Create);
+        if (guard.IsFailure)
+            return Result.Failure<WhatsAppConversation>(guard.Error);
+
+        var conv = await _convRepo.FindByIdAsync(conversationId, cancellationToken);
+        if (conv is null)
+            return Result.Failure<WhatsAppConversation>(Error.NotFound("WhatsApp.ConversationNotFound", "Conversa não encontrada."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, conv);
+        var utcNow = _clock.UtcNow;
+        conv.Reopen(utcNow, staffActor.Id, reason ?? $"Conversa reaberta por {staffActor.FullName}.");
+        await _convRepo.SaveChangesAsync(cancellationToken);
+        await _inboxNotifier.NotifyAsync(new InboxRealtimeNotification(
+            conv.TenantId, conv.Id, conv.CustomerPhone, conv.Status, conv.LastMessagePreview, utcNow), cancellationToken);
+        return Result.Success(conv);
+    }
+
+    public async Task<Result<WhatsAppConversation>> SoftDeleteConversationAsync(
+        User staffActor,
+        Guid conversationId,
+        string? reason = null,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = ValidateActor(staffActor, PermissionAction.Delete);
+        if (guard.IsFailure)
+            return Result.Failure<WhatsAppConversation>(guard.Error);
+
+        var conv = await _convRepo.FindByIdAsync(conversationId, cancellationToken);
+        if (conv is null)
+            return Result.Failure<WhatsAppConversation>(Error.NotFound("WhatsApp.ConversationNotFound", "Conversa não encontrada."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, conv);
+        var utcNow = _clock.UtcNow;
+        var delRes = conv.SoftDelete(utcNow, staffActor.Id, reason);
+        if (delRes.IsFailure)
+            return Result.Failure<WhatsAppConversation>(delRes.Error);
+
+        await _convRepo.SaveChangesAsync(cancellationToken);
+        await _inboxNotifier.NotifyAsync(new InboxRealtimeNotification(
+            conv.TenantId, conv.Id, conv.CustomerPhone, conv.Status, conv.LastMessagePreview, utcNow), cancellationToken);
+        return Result.Success(conv);
+    }
+
+    public async Task<Result<ConversationCleanupSummary>> CleanupConversationsAsync(
+        User staffActor,
+        IReadOnlyList<Guid> conversationIds,
+        string? reason = null,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = ValidateActor(staffActor, PermissionAction.Delete);
+        if (guard.IsFailure)
+            return Result.Failure<ConversationCleanupSummary>(guard.Error);
+
+        if (conversationIds is null || conversationIds.Count == 0)
+            return Result.Failure<ConversationCleanupSummary>(Error.Validation("WhatsApp.SelectionRequired", "Selecione ao menos uma conversa resolvida ou arquivada para limpar."));
+
+        var distinctIds = conversationIds.Where(id => id != Guid.Empty).Distinct().ToList();
+        var targets = await _convRepo.ListByIdsAsync(distinctIds, cancellationToken);
+
+        var utcNow = _clock.UtcNow;
+        var deletedIds = new List<Guid>();
+        var skippedOpen = 0;
+        var skippedRetention = 0;
+
+        foreach (var conv in targets)
+        {
+            TenantGuard.EnsureOwnership(_tenantContext, conv);
+
+            // Nunca apaga conversas abertas automaticamente
+            if (!conv.IsArchived && conv.Status != WhatsAppConversationStatus.Resolved)
+            {
+                skippedOpen++;
+                continue;
+            }
+
+            var delRes = conv.SoftDelete(utcNow, staffActor.Id, reason ?? "Limpeza em lote de conversas arquivadas/resolvidas.");
+            if (delRes.IsFailure)
+            {
+                skippedRetention++;
+                continue;
+            }
+
+            deletedIds.Add(conv.Id);
+        }
+
+        if (deletedIds.Count > 0)
+        {
+            await _convRepo.SaveChangesAsync(cancellationToken);
+            await _inboxNotifier.NotifyAsync(new InboxRealtimeNotification(
+                guard.Value, deletedIds[0], string.Empty, WhatsAppConversationStatus.Resolved, "Limpeza concluída", utcNow), cancellationToken);
+        }
+
+        return Result.Success(new ConversationCleanupSummary(deletedIds.Count, skippedOpen, skippedRetention, deletedIds));
+    }
+
+    public async Task<Result<WhatsAppConversation>> GetConversationByIdAsync(
+        User staffActor,
+        Guid conversationId,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = ValidateActor(staffActor, PermissionAction.View);
+        if (guard.IsFailure)
+            return Result.Failure<WhatsAppConversation>(guard.Error);
+
+        var conv = await _convRepo.FindByIdAsync(conversationId, cancellationToken);
+        if (conv is null)
+            return Result.Failure<WhatsAppConversation>(Error.NotFound("WhatsApp.ConversationNotFound", "Conversa não encontrada."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, conv);
+        return Result.Success(conv);
+    }
+
+    public async Task<Result<ConversationPageResult>> QueryPaginatedInboxAsync(
+        User staffActor,
+        ConversationPageQuery query,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = ValidateActor(staffActor, PermissionAction.View);
+        if (guard.IsFailure)
+            return Result.Failure<ConversationPageResult>(guard.Error);
+
+        var res = await _convRepo.QueryPaginatedAsync(query, cancellationToken);
+        return Result.Success(res);
     }
 
     public async Task<Result<IReadOnlyList<WhatsAppConversation>>> ListInboxAsync(

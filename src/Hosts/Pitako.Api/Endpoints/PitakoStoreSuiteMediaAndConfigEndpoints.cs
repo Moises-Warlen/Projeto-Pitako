@@ -587,18 +587,19 @@ public static partial class PitakoStoreSuiteEndpoints
                 .ToList();
             var newestOrder = recentOrders.OrderByDescending(o => o.PlacedAtUtc).FirstOrDefault();
 
-            var convs = await convRepo.ListInboxAsync(ct);
-            var inboundMessages = convs
+            var allConvs = await convRepo.ListInboxAsync(ct);
+            var activeConvs = allConvs.Where(c => !c.IsArchived && c.Status != WhatsAppConversationStatus.Resolved).ToList();
+            var inboundMessages = allConvs
                 .SelectMany(c => c.Messages.Where(m => m.Direction == WhatsAppMessageDirection.Inbound)
                     .Select(m => new { Conv = c, Msg = m }))
                 .OrderByDescending(x => x.Msg.SentAtUtc)
                 .ToList();
             var newestInbound = inboundMessages.FirstOrDefault();
-            var unreadChatCount = convs.Sum(c =>
+            var unreadChatCount = activeConvs.Sum(c =>
                 c.UnreadCount > 0
                     ? c.UnreadCount
                     : (c.Status == WhatsAppConversationStatus.WaitingHuman ? 1 : 0));
-            var unreadConversations = convs
+            var unreadConversations = activeConvs
                 .OrderByDescending(c => c.UnreadCount > 0 || c.Status == WhatsAppConversationStatus.WaitingHuman ? 1 : 0)
                 .ThenByDescending(c => c.LastInteractionAtUtc)
                 .Take(8)

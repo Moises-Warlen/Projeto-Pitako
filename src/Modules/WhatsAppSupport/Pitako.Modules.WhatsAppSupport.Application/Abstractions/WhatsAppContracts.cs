@@ -19,12 +19,52 @@ public interface ITraditionalMenuBotRuleRepository
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
 }
 
+public enum ConversationPageTab
+{
+    AllOpen = 1,
+    Waiting = 2,
+    InService = 3,
+    Archived = 4
+}
+
+public sealed record ConversationPageQuery(
+    ConversationPageTab Tab = ConversationPageTab.AllOpen,
+    string? Search = null,
+    Guid? AgentUserId = null,
+    DateTimeOffset? DateFromUtc = null,
+    DateTimeOffset? DateToUtc = null,
+    int Page = 1,
+    int PageSize = 5);
+
+public sealed record ConversationTabCounts(
+    int AllOpen,
+    int Waiting,
+    int InService,
+    int Archived);
+
+public sealed record ConversationPageResult(
+    IReadOnlyList<WhatsAppConversation> Items,
+    int TotalCount,
+    int Page,
+    int PageSize,
+    int TotalPages,
+    ConversationTabCounts Counts);
+
+public sealed record ConversationCleanupSummary(
+    int DeletedCount,
+    int SkippedOpenCount,
+    int SkippedRetentionCount,
+    IReadOnlyList<Guid> DeletedIds);
+
 public interface IWhatsAppConversationRepository
 {
     Task<WhatsAppConversation?> FindByIdAsync(Guid id, CancellationToken cancellationToken = default);
     Task<WhatsAppConversation?> FindByCustomerPhoneAsync(Guid channelConfigId, string customerPhone, CancellationToken cancellationToken = default);
+    Task<WhatsAppConversation?> FindMatchingForInboundAsync(Guid channelConfigId, string customerPhone, string? incomingText, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<WhatsAppConversation>> ListByIdsAsync(IReadOnlyList<Guid> ids, CancellationToken cancellationToken = default);
     Task<bool> ExistsExternalMessageIdAsync(string externalMessageId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<WhatsAppConversation>> ListInboxAsync(CancellationToken cancellationToken = default);
+    Task<ConversationPageResult> QueryPaginatedAsync(ConversationPageQuery query, CancellationToken cancellationToken = default);
     Task AddAsync(WhatsAppConversation conversation, CancellationToken cancellationToken = default);
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
 }

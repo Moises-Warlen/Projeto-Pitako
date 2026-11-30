@@ -1,10 +1,98 @@
 "use client";
 
-import { Bot, Brain, Check, Clock3, Copy, Megaphone, MessageCircle, Plus, Power, QrCode, RefreshCw, Search, Send, Sparkles, Trash2 } from "lucide-react";
+import {
+  Archive,
+  Bot,
+  Brain,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Clock3,
+  Copy,
+  Filter,
+  Megaphone,
+  MessageCircle,
+  MoreVertical,
+  Plus,
+  Power,
+  QrCode,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Send,
+  Sparkles,
+  Trash2,
+  X
+} from "lucide-react";
 import QRCode from "qrcode";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { QrCodeMatrix } from "@/components/QrCodeMatrix";
 import { apiFetch } from "@/lib/api";
+import { usePitakoRealtime } from "@/lib/usePitakoRealtime";
+
+export interface ConversationMessageItemDto {
+  id: string;
+  direction: string;
+  contentText: string;
+  deliveryStatus: string;
+  deliveryError?: string | null;
+  groundedByFacts: boolean;
+  sentAtUtc: string;
+}
+
+export interface ChatConversationDto {
+  id: string;
+  customerName: string;
+  customerPhone: string;
+  status: string;
+  humanHandoffReason?: string | null;
+  lastMessagePreview: string;
+  unreadCount: number;
+  startedAtUtc: string;
+  lastInteractionAtUtc: string;
+  resolvedAtUtc?: string | null;
+  resolvedByUserId?: string | null;
+  resolvedByUserName?: string | null;
+  isArchived?: boolean;
+  archivedAtUtc?: string | null;
+  reopenedAtUtc?: string | null;
+  assignedAgentUserId?: string | null;
+  assignedAgentName?: string | null;
+  subjectKey?: string | null;
+  legalRetentionHold?: boolean;
+  messages: ConversationMessageItemDto[];
+}
+
+export interface ChatPaginationMeta {
+  totalCount: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
+export interface ChatTabCounts {
+  allOpen: number;
+  waiting: number;
+  inService: number;
+  archived: number;
+}
+
+export interface ChatAgentOption {
+  id: string;
+  fullName: string;
+  email: string;
+}
+
+export interface ConversationsPageResponseDto {
+  items: ChatConversationDto[];
+  totalCount: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  tabCounts: ChatTabCounts;
+  canDeleteConversations: boolean;
+  agents: ChatAgentOption[];
+}
 
 export interface WhatsAppDashboardDto {
   channel: {
@@ -25,6 +113,10 @@ export interface WhatsAppDashboardDto {
   hasGeminiApiKey: boolean;
   hasGlobalAiKey?: boolean;
   geminiApiKeyMasked?: string | null;
+  canDeleteConversations?: boolean;
+  agents?: ChatAgentOption[];
+  pagination?: ChatPaginationMeta;
+  tabCounts?: ChatTabCounts;
   metrics: {
     messagesReceived: number;
     aiReplies: number;
@@ -35,26 +127,7 @@ export interface WhatsAppDashboardDto {
     customersInBase: number;
     optOuts: number;
   };
-  conversations: Array<{
-    id: string;
-    customerName: string;
-    customerPhone: string;
-    status: string;
-    humanHandoffReason?: string | null;
-    lastMessagePreview: string;
-    unreadCount: number;
-    startedAtUtc: string;
-    lastInteractionAtUtc: string;
-    messages: Array<{
-      id: string;
-      direction: string;
-      contentText: string;
-      deliveryStatus: string;
-      deliveryError?: string | null;
-      groundedByFacts: boolean;
-      sentAtUtc: string;
-    }>;
-  }>;
+  conversations: ChatConversationDto[];
   campaigns: Array<{
     id: string;
     title: string;
@@ -137,6 +210,26 @@ const CHAT_SHORTCUTS = [
   { label: "⭐ Agradecimento", text: "Agradecemos pelo seu pedido! Esperamos que goste muito. Qualquer dúvida, estamos por aqui." }
 ];
 
+type ChatTabKey = "all_open" | "waiting" | "in_service" | "archived";
+
+const CHAT_PAGE_SIZE = 5;
+
+function statusMeta(status: string, isArchived?: boolean): { label: string; cls: string; darkCls: string } {
+  if (isArchived && status !== "Resolved") {
+    return { label: "Arquivada", cls: "bg-slate-200 text-slate-700", darkCls: "bg-white/20 text-white" };
+  }
+  switch (status) {
+    case "WaitingHuman":
+      return { label: "Aguardando", cls: "bg-amber-100 text-amber-800", darkCls: "bg-amber-400/25 text-amber-200" };
+    case "AssignedHuman":
+      return { label: "Em atendimento", cls: "bg-emerald-100 text-emerald-800", darkCls: "bg-emerald-400/25 text-emerald-200" };
+    case "Resolved":
+      return { label: "Resolvido", cls: "bg-slate-200 text-slate-700", darkCls: "bg-white/20 text-slate-200" };
+    default:
+      return { label: "Bot / Automático", cls: "bg-sky-100 text-sky-800", darkCls: "bg-sky-400/25 text-sky-200" };
+  }
+}
+
 export function AdminCustomerChatPanel({
   token,
   storeTradeName,
@@ -150,12 +243,45 @@ export function AdminCustomerChatPanel({
   initialConversationId?: string | null;
   onNotify: (msg: string) => void;
 }) {
-  const [data, setData] = useState<WhatsAppDashboardDto | null>(null);
+  const [metaData, setMetaData] = useState<WhatsAppDashboardDto | null>(null);
+  const [pageData, setPageData] = useState<ConversationsPageResponseDto | null>(null);
+  const [activeConvDetail, setActiveConvDetail] = useState<ChatConversationDto | null>(null);
   const [selectedId, setSelectedId] = useState<string>(initialConversationId || "");
+  const selectedIdRef = useRef<string>(initialConversationId || "");
+  selectedIdRef.current = selectedId;
+
+  function clearSelectedConversation() {
+    selectedIdRef.current = "";
+    setSelectedId("");
+    setActiveConvDetail(null);
+  }
+
+  const [tab, setTab] = useState<ChatTabKey>("all_open");
+  const [page, setPage] = useState<number>(1);
+  const [searchTerm, setSearchTerm] = useState<string>("");
+  const [agentFilterId, setAgentFilterId] = useState<string>("");
+  const [dateFrom, setDateFrom] = useState<string>("");
+  const [dateTo, setDateTo] = useState<string>("");
+  const [showFilters, setShowFilters] = useState<boolean>(false);
+
   const [agentName, setAgentName] = useState(storeTradeName);
   const [replyText, setReplyText] = useState(prefillMessage || "");
   const [sending, setSending] = useState(false);
+  const [busyActionId, setBusyActionId] = useState<string | null>(null);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
   const [loadErr, setLoadErr] = useState<string | null>(null);
+
+  // Modais de gerenciamento (Excluir individual & Limpar conversas)
+  const [deleteTarget, setDeleteTarget] = useState<ChatConversationDto | null>(null);
+  const [deleteReason, setDeleteReason] = useState<string>("");
+  const [deleting, setDeleting] = useState<boolean>(false);
+
+  const [cleanupOpen, setCleanupOpen] = useState<boolean>(false);
+  const [cleanupEligible, setCleanupEligible] = useState<ChatConversationDto[]>([]);
+  const [cleanupSelectedIds, setCleanupSelectedIds] = useState<string[]>([]);
+  const [cleanupReason, setCleanupReason] = useState<string>("");
+  const [cleanupLoading, setCleanupLoading] = useState<boolean>(false);
+  const [cleanupBusy, setCleanupBusy] = useState<boolean>(false);
 
   useEffect(() => {
     if (prefillMessage) setReplyText(prefillMessage);
@@ -165,30 +291,124 @@ export function AdminCustomerChatPanel({
     if (initialConversationId) setSelectedId(initialConversationId);
   }, [initialConversationId]);
 
-  const loadData = useCallback(async () => {
-    if (!token) return;
-    const res = await apiFetch<WhatsAppDashboardDto>("/api/v1/whatsapp/dashboard", {}, token);
-    if (res.ok && res.data) {
-      setLoadErr(null);
-      setData(res.data);
-      if (res.data.chatAgentName) setAgentName(res.data.chatAgentName);
-      if (!selectedId && res.data.conversations.length > 0) {
-        setSelectedId(res.data.conversations[0].id);
+  useEffect(() => {
+    if (!openMenuId) return;
+    const close = () => setOpenMenuId(null);
+    document.addEventListener("click", close);
+    return () => document.removeEventListener("click", close);
+  }, [openMenuId]);
+
+  const buildQueryString = useCallback(
+    (targetPage: number, targetTab: ChatTabKey, targetPageSize = CHAT_PAGE_SIZE) => {
+      const qs = new URLSearchParams();
+      qs.set("tab", targetTab);
+      qs.set("page", String(targetPage));
+      qs.set("pageSize", String(targetPageSize));
+      if (searchTerm.trim()) qs.set("search", searchTerm.trim());
+      if (agentFilterId) qs.set("agentId", agentFilterId);
+      if (dateFrom) qs.set("fromUtc", new Date(`${dateFrom}T00:00:00`).toISOString());
+      if (dateTo) qs.set("toUtc", new Date(`${dateTo}T23:59:59`).toISOString());
+      return qs.toString();
+    },
+    [searchTerm, agentFilterId, dateFrom, dateTo]
+  );
+
+  const loadData = useCallback(
+    async (explicitPage?: number, explicitTab?: ChatTabKey) => {
+      if (!token) return;
+      const targetTab = explicitTab ?? tab;
+      const targetPage = explicitPage ?? page;
+      const qs = buildQueryString(targetPage, targetTab, CHAT_PAGE_SIZE);
+
+      const [convRes, dashRes] = await Promise.all([
+        apiFetch<ConversationsPageResponseDto>(`/api/v1/whatsapp/conversations?${qs}`, {}, token),
+        !metaData
+          ? apiFetch<WhatsAppDashboardDto>(`/api/v1/whatsapp/dashboard?${qs}`, {}, token)
+          : Promise.resolve({ ok: true, status: 200, data: undefined as WhatsAppDashboardDto | undefined })
+      ]);
+
+      if (dashRes.ok && dashRes.data) {
+        setMetaData(dashRes.data);
+        if (dashRes.data.chatAgentName) setAgentName(dashRes.data.chatAgentName);
       }
-    } else if (!res.ok) {
-      setLoadErr(res.errorMessage || "Erro ao carregar conversas.");
-    }
-  }, [selectedId, token]);
+
+      if (convRes.ok && convRes.data) {
+        setLoadErr(null);
+        setPageData(convRes.data);
+        if (convRes.data.page !== page) setPage(convRes.data.page);
+
+        const items = convRes.data.items;
+        const currentSelectedId = selectedIdRef.current;
+        if (currentSelectedId) {
+          const foundInPage = items.find((c) => c.id === currentSelectedId);
+          if (foundInPage) {
+            setActiveConvDetail(foundInPage);
+          } else {
+            const singleRes = await apiFetch<ChatConversationDto>(`/api/v1/whatsapp/conversations/${currentSelectedId}`, {}, token);
+            if (singleRes.ok && singleRes.data) {
+              setActiveConvDetail(singleRes.data);
+            } else {
+              const nextId = items[0]?.id || "";
+              selectedIdRef.current = nextId;
+              setSelectedId(nextId);
+              setActiveConvDetail(items[0] || null);
+            }
+          }
+        } else if (items.length > 0) {
+          selectedIdRef.current = items[0].id;
+          setSelectedId(items[0].id);
+          setActiveConvDetail(items[0]);
+        } else {
+          setActiveConvDetail(null);
+        }
+      } else if (!convRes.ok) {
+        setLoadErr(convRes.errorMessage || "Erro ao carregar conversas.");
+      }
+    },
+    [token, tab, page, buildQueryString, metaData]
+  );
 
   useEffect(() => {
     void loadData();
     const timer = setInterval(() => {
       void loadData();
-    }, 4500);
+    }, 5000);
     return () => clearInterval(timer);
   }, [loadData]);
 
-  const activeConv = data?.conversations.find((c) => c.id === selectedId) || data?.conversations[0] || null;
+  usePitakoRealtime(token, {
+    onWhatsappInboxUpdated: () => {
+      void loadData();
+    }
+  });
+
+  const conversationsList = pageData?.items ?? [];
+  const tabCounts: ChatTabCounts = pageData?.tabCounts ??
+    metaData?.tabCounts ?? { allOpen: 0, waiting: 0, inService: 0, archived: 0 };
+  const pagination: ChatPaginationMeta = pageData
+    ? {
+        totalCount: pageData.totalCount,
+        page: pageData.page,
+        pageSize: pageData.pageSize,
+        totalPages: pageData.totalPages
+      }
+    : metaData?.pagination ?? { totalCount: 0, page: 1, pageSize: CHAT_PAGE_SIZE, totalPages: 1 };
+  const agents = pageData?.agents ?? metaData?.agents ?? [];
+  const canDelete = Boolean(pageData?.canDeleteConversations ?? metaData?.canDeleteConversations);
+
+  const activeConv =
+    conversationsList.find((c) => c.id === selectedId) ||
+    (activeConvDetail && activeConvDetail.id === selectedId ? activeConvDetail : null) ||
+    conversationsList[0] ||
+    null;
+
+  async function selectConversation(conv: ChatConversationDto) {
+    setSelectedId(conv.id);
+    setActiveConvDetail(conv);
+    setOpenMenuId(null);
+    const res = await apiFetch<ChatConversationDto>(`/api/v1/whatsapp/conversations/${conv.id}`, {}, token);
+    if (res.ok && res.data) setActiveConvDetail(res.data);
+  }
 
   async function saveAgentName() {
     const res = await apiFetch(
@@ -196,9 +416,9 @@ export function AdminCustomerChatPanel({
       {
         method: "PUT",
         body: JSON.stringify({
-          displayPhoneNumber: data?.channel?.displayPhoneNumber,
-          isActive: data?.channel?.isActive ?? true,
-          aiEnabled: data?.aiEnabled ?? true,
+          displayPhoneNumber: metaData?.channel?.displayPhoneNumber,
+          isActive: metaData?.channel?.isActive ?? true,
+          aiEnabled: metaData?.aiEnabled ?? true,
           chatAgentName: agentName
         })
       },
@@ -228,187 +448,736 @@ export function AdminCustomerChatPanel({
   }
 
   async function resolveConv(id: string) {
+    setBusyActionId(id);
+    setOpenMenuId(null);
     const res = await apiFetch(`/api/v1/whatsapp/conversations/${id}/resolve`, { method: "POST" }, token);
+    setBusyActionId(null);
     if (res.ok) {
-      onNotify("Conversa marcada como resolvida.");
+      onNotify("Conversa resolvida e arquivada automaticamente.");
+      if (selectedIdRef.current === id && tab !== "archived") {
+        clearSelectedConversation();
+      }
       await loadData();
+    } else {
+      onNotify(res.errorMessage || "Não foi possível resolver a conversa.");
     }
   }
 
+  async function archiveConv(id: string) {
+    setBusyActionId(id);
+    setOpenMenuId(null);
+    const res = await apiFetch(`/api/v1/whatsapp/conversations/${id}/archive`, { method: "POST" }, token);
+    setBusyActionId(null);
+    if (res.ok) {
+      onNotify("Conversa arquivada com sucesso.");
+      if (selectedIdRef.current === id && tab !== "archived") {
+        clearSelectedConversation();
+      }
+      await loadData();
+    } else {
+      onNotify(res.errorMessage || "Erro ao arquivar conversa.");
+    }
+  }
+
+  async function reopenConv(id: string) {
+    setBusyActionId(id);
+    setOpenMenuId(null);
+    const res = await apiFetch(
+      `/api/v1/whatsapp/conversations/${id}/reopen`,
+      { method: "POST", body: JSON.stringify({ reason: "Reaberta manualmente no painel" }) },
+      token
+    );
+    setBusyActionId(null);
+    if (res.ok) {
+      onNotify("Conversa reaberta para Aguardando Atendimento!");
+      if (tab === "archived" && selectedIdRef.current === id) {
+        clearSelectedConversation();
+      }
+      await loadData();
+    } else {
+      onNotify(res.errorMessage || "Erro ao reabrir conversa.");
+    }
+  }
+
+  async function confirmDeleteIndividual() {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    const qs = deleteReason.trim() ? `?reason=${encodeURIComponent(deleteReason.trim())}` : "";
+    const res = await apiFetch(`/api/v1/whatsapp/conversations/${deleteTarget.id}${qs}`, { method: "DELETE" }, token);
+    setDeleting(false);
+    if (res.ok) {
+      onNotify(`Conversa de ${deleteTarget.customerName} excluída com segurança.`);
+      if (selectedIdRef.current === deleteTarget.id) {
+        clearSelectedConversation();
+      }
+      setDeleteTarget(null);
+      setDeleteReason("");
+      await loadData();
+    } else {
+      onNotify(res.errorMessage || "Sem permissão ou conversa protegida contra exclusão.");
+    }
+  }
+
+  async function openCleanupModal() {
+    setCleanupOpen(true);
+    setCleanupLoading(true);
+    setCleanupSelectedIds([]);
+    setCleanupReason("");
+    const res = await apiFetch<ConversationsPageResponseDto>(
+      "/api/v1/whatsapp/conversations?tab=archived&page=1&pageSize=50",
+      {},
+      token
+    );
+    setCleanupLoading(false);
+    if (res.ok && res.data) {
+      const eligible = res.data.items.filter((c) => (c.isArchived || c.status === "Resolved") && !c.legalRetentionHold);
+      setCleanupEligible(eligible);
+    } else {
+      setCleanupEligible([]);
+    }
+  }
+
+  async function executeCleanup() {
+    if (cleanupSelectedIds.length === 0) return;
+    setCleanupBusy(true);
+    const res = await apiFetch<{ deletedCount: number; skippedOpenCount: number; skippedRetentionCount: number }>(
+      "/api/v1/whatsapp/conversations/cleanup",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          conversationIds: cleanupSelectedIds,
+          reason: cleanupReason.trim() || "Limpeza de conversas arquivadas/resolvidas"
+        })
+      },
+      token
+    );
+    setCleanupBusy(false);
+    if (res.ok && res.data) {
+      onNotify(`${res.data.deletedCount} conversa(s) arquivada(s)/resolvida(s) removida(s) na limpeza.`);
+      setCleanupOpen(false);
+      if (cleanupSelectedIds.includes(selectedIdRef.current)) {
+        clearSelectedConversation();
+      }
+      await loadData();
+    } else {
+      onNotify(res.errorMessage || "Não foi possível executar a limpeza.");
+    }
+  }
+
+  const pageNumbers = Array.from({ length: Math.max(1, pagination.totalPages) }, (_, idx) => idx + 1);
+
   return (
-    <div className="grid gap-4 lg:grid-cols-3">
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-        <div className="mb-3 flex items-center justify-between">
-          <h3 className="text-sm font-extrabold text-slate-900">Conversas com Clientes</h3>
-          <button
-            type="button"
-            onClick={() => void loadData()}
-            className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-bold text-slate-600 hover:bg-slate-50"
-          >
-            Atualizar
-          </button>
-        </div>
-
-        {loadErr && (
-          <div className="mb-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-bold text-rose-800">
-            {loadErr}
-          </div>
-        )}
-
-        {(!data || data.conversations.length === 0) ? (
-          <div className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
-            Nenhuma conversa recente ainda. As mensagens enviadas pelo Chat da Vitrine ou Bot WhatsApp aparecem aqui em tempo real.
-          </div>
-        ) : (
-          <div className="space-y-2">
-            {data.conversations.map((c) => {
-              const selected = activeConv?.id === c.id;
-              return (
-                <button
-                  key={c.id}
-                  type="button"
-                  onClick={() => setSelectedId(c.id)}
-                  className={`w-full rounded-xl border p-3 text-left transition ${
-                    selected ? "border-slate-900 bg-slate-900 text-white" : "border-slate-200 bg-slate-50 hover:bg-slate-100"
+    <div className="space-y-4">
+      {/* Barra superior de Abas, Pesquisa, Filtros e Limpeza */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { key: "all_open" as const, label: "Todas/Abertas", count: tabCounts.allOpen },
+              { key: "waiting" as const, label: "Aguardando", count: tabCounts.waiting },
+              { key: "in_service" as const, label: "Em atendimento", count: tabCounts.inService },
+              { key: "archived" as const, label: "Arquivadas", count: tabCounts.archived }
+            ].map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                onClick={() => {
+                  setTab(t.key);
+                  setPage(1);
+                  setSelectedId("");
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-extrabold transition ${
+                  tab === t.key ? "bg-slate-900 text-white shadow-sm" : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                }`}
+              >
+                <span>{t.label}</span>
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                    tab === t.key ? "bg-white/20 text-white" : "bg-white text-slate-700"
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-xs font-extrabold">{c.customerName}</span>
-                    <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${selected ? "bg-white/20 text-white" : "bg-white text-slate-700"}`}>
-                      {c.status}
-                    </span>
-                  </div>
-                  <p className={`mt-1 text-[11px] ${selected ? "text-slate-300" : "text-slate-500"}`}>{c.customerPhone}</p>
-                  <p className={`mt-1 line-clamp-1 text-xs ${selected ? "text-slate-200" : "text-slate-700"}`}>{c.lastMessagePreview}</p>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      <div className="flex flex-col rounded-2xl border border-slate-200 bg-white shadow-sm lg:col-span-2">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
-          <div>
-            <p className="text-sm font-extrabold text-slate-900">
-              {activeConv ? `${activeConv.customerName} (${activeConv.customerPhone})` : "Selecione uma conversa"}
-            </p>
-            {activeConv?.humanHandoffReason && (
-              <p className="text-[11px] font-semibold text-amber-700">Motivo transbordo: {activeConv.humanHandoffReason}</p>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="text-[11px] font-semibold text-slate-500">Atendente:</span>
-            <input
-              value={agentName}
-              onChange={(e) => setAgentName(e.target.value)}
-              className="w-32 rounded-lg border border-slate-200 px-2.5 py-1 text-xs"
-            />
-            <button
-              type="button"
-              onClick={() => void saveAgentName()}
-              className="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-emerald-700"
-            >
-              Salvar
-            </button>
-            {activeConv && activeConv.status !== "Resolved" && (
-              <button
-                type="button"
-                onClick={() => void resolveConv(activeConv.id)}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-slate-50"
-              >
-                <Check className="h-3.5 w-3.5" /> Encerrar
-              </button>
-            )}
-          </div>
-        </div>
-
-        <div className="min-h-[270px] flex-1 space-y-2.5 overflow-y-auto bg-slate-50 p-4 text-xs">
-          {!activeConv ? (
-            <div className="flex h-56 items-center justify-center text-slate-400">
-              Selecione uma conversa ao lado para responder o cliente.
-            </div>
-          ) : (
-            activeConv.messages.map((m) => {
-              const isCustomer = m.direction === "Inbound";
-              return (
-                <div key={m.id} className={`flex ${isCustomer ? "justify-start" : "justify-end"}`}>
-                  <div
-                    className={`max-w-[80%] rounded-2xl px-3.5 py-2.5 shadow-sm ${
-                      isCustomer ? "border border-slate-200 bg-white text-slate-900" : "bg-slate-900 text-white"
-                    }`}
-                  >
-                    <p className="text-[10px] font-bold opacity-75">
-                      {isCustomer ? activeConv.customerName : m.direction === "OutboundAiGrounded" ? storeTradeName : agentName}
-                    </p>
-                    <p className="mt-0.5 whitespace-pre-wrap leading-relaxed">{m.contentText}</p>
-                    <p className="mt-1 text-[10px] opacity-70">
-                      {new Date(m.sentAtUtc).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}
-                    </p>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-
-        <div className="border-t border-slate-200 bg-white p-3">
-          <div className="mb-2 flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] font-bold text-slate-500">⚡ Atalhos:</span>
-            <button
-              type="button"
-              onClick={() => {
-                const url = data?.publicMenuUrl || (data?.storeSlug ? `${window.location.origin}/loja/${data.storeSlug}` : "");
-                setReplyText(
-                  url
-                    ? `Aqui está o link oficial do nosso cardápio digital para montar e finalizar seu pedido: ${url}?origem=whatsapp`
-                    : "Você pode fazer seu pedido direto pelo nosso cardápio digital ou enviar os itens, endereço e forma de pagamento por aqui!"
-                );
-              }}
-              className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100"
-            >
-              📲 Link Cardápio
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                setReplyText(
-                  "Para fechar seu pedido aqui mesmo pelo WhatsApp, me envie: 1) Itens e tamanhos; 2) Endereço completo (ou Retirada); 3) Forma de pagamento (PIX, Cartão ou Dinheiro com troco)."
-                )
-              }
-              className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
-            >
-              🧾 Fechar no Zap
-            </button>
-            {CHAT_SHORTCUTS.map((sc) => (
-              <button
-                key={sc.label}
-                type="button"
-                onClick={() => setReplyText(sc.text)}
-                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
-              >
-                {sc.label}
+                  {t.count}
+                </span>
               </button>
             ))}
           </div>
 
-          <form onSubmit={sendReply} className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowFilters((s) => !s)}
+              className={`inline-flex items-center gap-1 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                showFilters || agentFilterId || dateFrom || dateTo
+                  ? "border-indigo-300 bg-indigo-50 text-indigo-800"
+                  : "border-slate-200 text-slate-700 hover:bg-slate-50"
+              }`}
+            >
+              <Filter className="h-3.5 w-3.5" /> Filtros
+            </button>
+            <button
+              type="button"
+              onClick={() => void loadData()}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Atualizar
+            </button>
+            {canDelete && (
+              <button
+                type="button"
+                onClick={() => void openCleanupModal()}
+                className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-extrabold text-rose-700 hover:bg-rose-100"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> Limpar Conversas
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[220px] flex-1">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
             <input
-              value={replyText}
-              onChange={(e) => setReplyText(e.target.value)}
-              placeholder="Digite sua resposta ou use um atalho rápido..."
-              className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-slate-400"
+              value={searchTerm}
+              onChange={(e) => {
+                setSearchTerm(e.target.value);
+                setPage(1);
+              }}
+              placeholder="Pesquisar por nome, telefone ou mensagem..."
+              className="w-full rounded-xl border border-slate-200 py-2 pl-8 pr-3 text-xs outline-none focus:border-slate-400"
+            />
+          </div>
+          <span className="text-[11px] font-bold text-slate-500">
+            Total exibido: {pagination.totalCount} conversa(s)
+          </span>
+        </div>
+
+        {showFilters && (
+          <div className="grid gap-2 border-t border-slate-100 pt-2.5 sm:grid-cols-4">
+            <select
+              value={agentFilterId}
+              onChange={(e) => {
+                setAgentFilterId(e.target.value);
+                setPage(1);
+              }}
+              className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700"
+            >
+              <option value="">Todos os atendentes</option>
+              {agents.map((ag) => (
+                <option key={ag.id} value={ag.id}>
+                  {ag.fullName}
+                </option>
+              ))}
+            </select>
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => {
+                setDateFrom(e.target.value);
+                setPage(1);
+              }}
+              title="Data inicial"
+              className="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700"
+            />
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => {
+                setDateTo(e.target.value);
+                setPage(1);
+              }}
+              title="Data final"
+              className="rounded-xl border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700"
             />
             <button
-              type="submit"
-              disabled={sending || !activeConv}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+              type="button"
+              onClick={() => {
+                setSearchTerm("");
+                setAgentFilterId("");
+                setDateFrom("");
+                setDateTo("");
+                setPage(1);
+              }}
+              className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50"
             >
-              <Send className="h-3.5 w-3.5" /> Enviar
+              Limpar Filtros
             </button>
-          </form>
+          </div>
+        )}
+      </div>
+
+      {/* Área principal: Lista Paginada (máx 5 por página) + Thread */}
+      <div className="grid gap-4 lg:grid-cols-3">
+        <div className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div>
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-slate-900">
+                {tab === "archived" ? "Conversas Arquivadas" : "Conversas com Clientes"}
+              </h3>
+              <span className="text-[11px] font-bold text-slate-500">
+                Pág. {pagination.page}/{pagination.totalPages}
+              </span>
+            </div>
+
+            {loadErr && (
+              <div className="mb-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-bold text-rose-800">
+                {loadErr}
+              </div>
+            )}
+
+            {conversationsList.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
+                {tab === "archived"
+                  ? "Nenhuma conversa arquivada encontrada para os filtros atuais."
+                  : "Nenhuma conversa nesta fila. Novas mensagens aparecem aqui automaticamente."}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {conversationsList.map((c) => {
+                  const selected = activeConv?.id === c.id;
+                  const meta = statusMeta(c.status, c.isArchived);
+                  return (
+                    <div
+                      key={c.id}
+                      className={`relative rounded-xl border p-3 transition ${
+                        selected ? "border-slate-900 bg-slate-900 text-white" : "border-slate-200 bg-slate-50 hover:bg-slate-100"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void selectConversation(c)}
+                          className="min-w-0 flex-1 text-left"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="truncate text-xs font-extrabold">{c.customerName}</span>
+                            {c.unreadCount > 0 && !c.isArchived && (
+                              <span className="rounded-full bg-rose-500 px-1.5 py-0.5 text-[10px] font-black text-white">
+                                {c.unreadCount}
+                              </span>
+                            )}
+                            <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${selected ? meta.darkCls : meta.cls}`}>
+                              {meta.label}
+                            </span>
+                          </div>
+                          <p className={`mt-1 text-[11px] ${selected ? "text-slate-300" : "text-slate-500"}`}>{c.customerPhone}</p>
+                          <p className={`mt-1 line-clamp-1 text-xs ${selected ? "text-slate-200" : "text-slate-700"}`}>
+                            {c.lastMessagePreview}
+                          </p>
+                          {c.isArchived && c.resolvedAtUtc && (
+                            <p className={`mt-1 text-[10px] ${selected ? "text-slate-300" : "text-slate-500"}`}>
+                              Resolvida em {new Date(c.resolvedAtUtc).toLocaleString("pt-BR")}
+                              {c.resolvedByUserName ? ` · por ${c.resolvedByUserName}` : ""}
+                            </p>
+                          )}
+                        </button>
+
+                        {/* Menu de três pontos */}
+                        <div className="relative" onClick={(e) => e.stopPropagation()}>
+                          <button
+                            type="button"
+                            aria-label={`Gerenciar conversa de ${c.customerName}`}
+                            disabled={busyActionId === c.id}
+                            onClick={() => setOpenMenuId((cur) => (cur === c.id ? null : c.id))}
+                            className={`rounded-lg p-1 transition ${
+                              selected ? "text-slate-300 hover:bg-white/15 hover:text-white" : "text-slate-500 hover:bg-slate-200 hover:text-slate-900"
+                            }`}
+                          >
+                            <MoreVertical className="h-4 w-4" />
+                          </button>
+
+                          {openMenuId === c.id && (
+                            <div className="absolute right-0 top-7 z-30 w-44 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 text-xs text-slate-800 shadow-xl">
+                              <button
+                                type="button"
+                                onClick={() => void selectConversation(c)}
+                                className="flex w-full items-center gap-2 px-3 py-2 text-left font-semibold hover:bg-slate-100"
+                              >
+                                <MessageCircle className="h-3.5 w-3.5 text-slate-500" /> Abrir conversa
+                              </button>
+                              {c.status !== "Resolved" && (
+                                <button
+                                  type="button"
+                                  onClick={() => void resolveConv(c.id)}
+                                  className="flex w-full items-center gap-2 px-3 py-2 text-left font-semibold text-emerald-700 hover:bg-emerald-50"
+                                >
+                                  <Check className="h-3.5 w-3.5" /> Resolver
+                                </button>
+                              )}
+                              {!c.isArchived && (
+                                <button
+                                  type="button"
+                                  onClick={() => void archiveConv(c.id)}
+                                  className="flex w-full items-center gap-2 px-3 py-2 text-left font-semibold text-slate-700 hover:bg-slate-100"
+                                >
+                                  <Archive className="h-3.5 w-3.5" /> Arquivar
+                                </button>
+                              )}
+                              {(c.isArchived || c.status === "Resolved") && (
+                                <button
+                                  type="button"
+                                  onClick={() => void reopenConv(c.id)}
+                                  className="flex w-full items-center gap-2 px-3 py-2 text-left font-semibold text-indigo-700 hover:bg-indigo-50"
+                                >
+                                  <RotateCcw className="h-3.5 w-3.5" /> Reabrir
+                                </button>
+                              )}
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    setDeleteTarget(c);
+                                    setDeleteReason("");
+                                  }}
+                                  className="flex w-full items-center gap-2 border-t border-slate-100 px-3 py-2 text-left font-bold text-rose-700 hover:bg-rose-50"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" /> Excluir conversa
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Controles de Paginação */}
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs">
+            <button
+              type="button"
+              disabled={pagination.page <= 1}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" /> Anterior
+            </button>
+            <div className="flex flex-wrap items-center gap-1">
+              {pageNumbers.map((num) => (
+                <button
+                  key={num}
+                  type="button"
+                  onClick={() => setPage(num)}
+                  className={`h-7 min-w-[28px] rounded-lg px-2 text-[11px] font-extrabold ${
+                    pagination.page === num ? "bg-slate-900 text-white" : "border border-slate-200 text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  {num}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              disabled={pagination.page >= pagination.totalPages}
+              onClick={() => setPage((p) => Math.min(pagination.totalPages, p + 1))}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
+            >
+              Próxima <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Painel direito: Histórico e resposta */}
+        <div className="flex flex-col rounded-2xl border border-slate-200 bg-white shadow-sm lg:col-span-2">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-4 py-3">
+            <div>
+              <p className="text-sm font-extrabold text-slate-900">
+                {activeConv ? `${activeConv.customerName} (${activeConv.customerPhone})` : "Selecione uma conversa"}
+              </p>
+              {activeConv?.humanHandoffReason && (
+                <p className="text-[11px] font-semibold text-amber-700">Motivo transbordo: {activeConv.humanHandoffReason}</p>
+              )}
+              {activeConv?.isArchived && activeConv.resolvedAtUtc && (
+                <p className="text-[11px] font-semibold text-slate-500">
+                  Arquivada/Resolvida em {new Date(activeConv.resolvedAtUtc).toLocaleString("pt-BR")}
+                  {activeConv.resolvedByUserName ? ` · Responsável: ${activeConv.resolvedByUserName}` : ""}
+                </p>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] font-semibold text-slate-500">Atendente:</span>
+              <input
+                value={agentName}
+                onChange={(e) => setAgentName(e.target.value)}
+                className="w-28 rounded-lg border border-slate-200 px-2.5 py-1 text-xs sm:w-32"
+              />
+              <button
+                type="button"
+                onClick={() => void saveAgentName()}
+                className="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white hover:bg-emerald-700"
+              >
+                Salvar
+              </button>
+              {activeConv && !activeConv.isArchived && activeConv.status !== "Resolved" && (
+                <button
+                  type="button"
+                  disabled={busyActionId === activeConv.id}
+                  onClick={() => void resolveConv(activeConv.id)}
+                  className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3 py-1 text-xs font-extrabold text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  <Check className="h-3.5 w-3.5" /> Resolvido
+                </button>
+              )}
+              {activeConv && (activeConv.isArchived || activeConv.status === "Resolved") && (
+                <button
+                  type="button"
+                  disabled={busyActionId === activeConv.id}
+                  onClick={() => void reopenConv(activeConv.id)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" /> Reabrir
+                </button>
+              )}
+              {activeConv && canDelete && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeleteTarget(activeConv);
+                    setDeleteReason("");
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 py-1 text-xs font-bold text-rose-700 hover:bg-rose-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Excluir
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="min-h-[290px] max-h-[520px] flex-1 space-y-2.5 overflow-y-auto bg-slate-50 p-4 text-xs">
+            {!activeConv ? (
+              <div className="flex h-56 items-center justify-center text-slate-400">
+                Selecione uma conversa ao lado para visualizar o histórico e responder.
+              </div>
+            ) : (
+              activeConv.messages.map((m) => {
+                const isCustomer = m.direction === "Inbound";
+                return (
+                  <div key={m.id} className={`flex ${isCustomer ? "justify-start" : "justify-end"}`}>
+                    <div
+                      className={`max-w-[82%] rounded-2xl px-3.5 py-2.5 shadow-sm ${
+                        isCustomer ? "border border-slate-200 bg-white text-slate-900" : "bg-slate-900 text-white"
+                      }`}
+                    >
+                      <p className="text-[10px] font-bold opacity-75">
+                        {isCustomer ? activeConv.customerName : m.direction === "OutboundAiGrounded" ? storeTradeName : agentName}
+                      </p>
+                      <p className="mt-0.5 whitespace-pre-wrap leading-relaxed">{m.contentText}</p>
+                      <p className="mt-1 text-[10px] opacity-70">
+                        {new Date(m.sentAtUtc).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="border-t border-slate-200 bg-white p-3">
+            <div className="mb-2 flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-bold text-slate-500">⚡ Atalhos:</span>
+              <button
+                type="button"
+                onClick={() => {
+                  const url = metaData?.publicMenuUrl || (metaData?.storeSlug ? `${window.location.origin}/loja/${metaData.storeSlug}` : "");
+                  setReplyText(
+                    url
+                      ? `Aqui está o link oficial do nosso cardápio digital para montar e finalizar seu pedido: ${url}?origem=whatsapp`
+                      : "Você pode fazer seu pedido direto pelo nosso cardápio digital ou enviar os itens, endereço e forma de pagamento por aqui!"
+                  );
+                }}
+                className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100"
+              >
+                📲 Link Cardápio
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setReplyText(
+                    "Para fechar seu pedido aqui mesmo pelo WhatsApp, me envie: 1) Itens e tamanhos; 2) Endereço completo (ou Retirada); 3) Forma de pagamento (PIX, Cartão ou Dinheiro com troco)."
+                  )
+                }
+                className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
+              >
+                🧾 Fechar no Zap
+              </button>
+              {CHAT_SHORTCUTS.map((sc) => (
+                <button
+                  key={sc.label}
+                  type="button"
+                  onClick={() => setReplyText(sc.text)}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
+                >
+                  {sc.label}
+                </button>
+              ))}
+            </div>
+
+            <form onSubmit={sendReply} className="flex items-center gap-2">
+              <input
+                value={replyText}
+                onChange={(e) => setReplyText(e.target.value)}
+                placeholder="Digite sua resposta ou use um atalho rápido..."
+                className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-slate-400"
+              />
+              <button
+                type="submit"
+                disabled={sending || !activeConv}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                <Send className="h-3.5 w-3.5" /> Enviar
+              </button>
+            </form>
+          </div>
         </div>
       </div>
+
+      {/* Modal: Confirmação Exclusão Individual */}
+      {deleteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl space-y-3">
+            <div className="flex items-center justify-between">
+              <h4 className="text-sm font-extrabold text-rose-700">Confirmar Exclusão de Conversa</h4>
+              <button type="button" onClick={() => setDeleteTarget(null)} className="text-slate-400 hover:text-slate-700">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-700">
+              Você está prestes a excluir somente a conversa abaixo, sem afetar outros atendimentos deste cliente:
+            </p>
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs space-y-1">
+              <p className="font-extrabold text-slate-900">{deleteTarget.customerName}</p>
+              <p className="text-slate-600">Telefone: {deleteTarget.customerPhone}</p>
+              <p className="font-mono text-[10px] text-slate-500">ID: {deleteTarget.id}</p>
+            </div>
+            <input
+              value={deleteReason}
+              onChange={(e) => setDeleteReason(e.target.value)}
+              placeholder="Motivo da exclusão (opcional, registrado na auditoria)"
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+            />
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setDeleteTarget(null)}
+                className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={deleting}
+                onClick={() => void confirmDeleteIndividual()}
+                className="rounded-xl bg-rose-600 px-4 py-1.5 text-xs font-extrabold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                {deleting ? "Excluindo..." : "Confirmar Exclusão"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Limpar Conversas (somente resolvidas/arquivadas) */}
+      {cleanupOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
+          <div className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl space-y-3">
+            <div className="flex items-center justify-between">
+              <h4 className="text-sm font-extrabold text-slate-900">Limpar Conversas Resolvidas ou Arquivadas</h4>
+              <button type="button" onClick={() => setCleanupOpen(false)} className="text-slate-400 hover:text-slate-700">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-900">
+              Somente conversas resolvidas ou arquivadas podem ser selecionadas. Conversas abertas nunca são removidas automaticamente.
+            </p>
+
+            {cleanupLoading ? (
+              <div className="py-8 text-center text-xs text-slate-500">Carregando conversas elegíveis...</div>
+            ) : cleanupEligible.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-slate-200 py-8 text-center text-xs text-slate-500">
+                Nenhuma conversa arquivada ou resolvida disponível para limpeza.
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center justify-between text-xs">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setCleanupSelectedIds((cur) =>
+                        cur.length === cleanupEligible.length ? [] : cleanupEligible.map((e) => e.id)
+                      )
+                    }
+                    className="font-bold text-indigo-700 hover:underline"
+                  >
+                    {cleanupSelectedIds.length === cleanupEligible.length ? "Desmarcar todas" : "Selecionar todas elegíveis"}
+                  </button>
+                  <span className="font-bold text-slate-600">{cleanupSelectedIds.length} conversa(s) será(ão) afetada(s)</span>
+                </div>
+                <div className="max-h-60 space-y-1.5 overflow-y-auto pr-1">
+                  {cleanupEligible.map((item) => {
+                    const checked = cleanupSelectedIds.includes(item.id);
+                    return (
+                      <label
+                        key={item.id}
+                        className={`flex cursor-pointer items-center justify-between gap-2 rounded-xl border p-2.5 text-xs ${
+                          checked ? "border-rose-300 bg-rose-50" : "border-slate-200 bg-slate-50"
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setCleanupSelectedIds((prev) =>
+                                prev.includes(item.id) ? prev.filter((id) => id !== item.id) : [...prev, item.id]
+                              )
+                            }
+                          />
+                          <div className="min-w-0">
+                            <p className="truncate font-extrabold text-slate-900">{item.customerName} ({item.customerPhone})</p>
+                            <p className="truncate text-[11px] text-slate-500">{item.lastMessagePreview}</p>
+                          </div>
+                        </div>
+                        <span className="shrink-0 rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                          {item.resolvedAtUtc ? new Date(item.resolvedAtUtc).toLocaleDateString("pt-BR") : "Arquivada"}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+
+            <input
+              value={cleanupReason}
+              onChange={(e) => setCleanupReason(e.target.value)}
+              placeholder="Motivo da limpeza (registrado na auditoria)"
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs"
+            />
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setCleanupOpen(false)}
+                className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={cleanupBusy || cleanupSelectedIds.length === 0}
+                onClick={() => void executeCleanup()}
+                className="rounded-xl bg-rose-600 px-4 py-1.5 text-xs font-extrabold text-white hover:bg-rose-700 disabled:opacity-40"
+              >
+                {cleanupBusy ? "Limpando..." : `Confirmar Limpeza (${cleanupSelectedIds.length})`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

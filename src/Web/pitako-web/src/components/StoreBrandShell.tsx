@@ -240,17 +240,14 @@ export function StoreBrandShell({
     if (clearFeedback) setChatFeedback(null);
     try {
       const res = await apiFetch<{
-        conversations?: Array<{
-          id: string;
-          customerName: string;
-          customerPhone: string;
-          status: string;
-          messages: Array<{ id: string; direction: string; contentText: string; sentAtUtc: string }>;
-        }>;
-      }>("/api/v1/whatsapp/dashboard", {}, session.accessToken);
-      if (res.ok && res.data?.conversations) {
-        const match = res.data.conversations.find((c) => c.id === convId);
-        if (match) setChatThread(match);
+        id: string;
+        customerName: string;
+        customerPhone: string;
+        status: string;
+        messages: Array<{ id: string; direction: string; contentText: string; sentAtUtc: string }>;
+      }>(`/api/v1/whatsapp/conversations/${convId}`, {}, session.accessToken);
+      if (res.ok && res.data) {
+        setChatThread(res.data);
       }
     } finally {
       setChatLoading(false);

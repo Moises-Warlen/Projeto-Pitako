@@ -137,9 +137,17 @@ public static partial class PitakoStoreSuiteEndpoints
         var wa = v1.MapGroup("/whatsapp");
 
         wa.MapGet("/dashboard", async (
+            string? tab,
+            string? search,
+            Guid? agentId,
+            DateTimeOffset? fromUtc,
+            DateTimeOffset? toUtc,
+            int? page,
+            int? pageSize,
             ApiSecurityGuard guard,
             IWhatsAppChannelConfigRepository channelRepo,
             IWhatsAppConversationRepository convRepo,
+            IUserRepository userRepo,
             IGlobalSettingRepository settingRepo,
             IWhatsAppSecretProtector protector,
             ITenantRepository tenantRepo,
@@ -158,7 +166,18 @@ public static partial class PitakoStoreSuiteEndpoints
             var tenant = await tenantRepo.FindByIdAsync(tenantId, ct);
             var channels = await channelRepo.ListAllAsync(ct);
             var channel = channels.FirstOrDefault();
-            var conversations = await convRepo.ListInboxAsync(ct);
+
+            var parsedTab = ParseConversationTab(tab);
+            var effectivePage = Math.Max(1, page ?? 1);
+            var effectivePageSize = Math.Clamp(pageSize ?? 5, 1, 50);
+            var pageResult = await convRepo.QueryPaginatedAsync(
+                new ConversationPageQuery(parsedTab, search, agentId, fromUtc, toUtc, effectivePage, effectivePageSize),
+                ct);
+
+            var allConversationsForMetrics = await convRepo.ListInboxAsync(ct);
+            var staffUsers = await userRepo.ListByTenantAsync(tenantId, ct);
+            var agentNames = staffUsers.ToDictionary(u => u.Id, u => u.FullName);
+
             var ops = await LoadStoreOpsStateAsync(settingRepo, tenantId, tenant, ct);
             var botState = await LoadBotOpsStateAsync(settingRepo, tenantId, ct);
             var publicMenuUrl = await PitakoBotTrainingHelper.ResolveStoreMenuUrlAsync(settingRepo, configuration, http, tenant?.Slug, ct);
@@ -185,13 +204,14 @@ public static partial class PitakoStoreSuiteEndpoints
                 ct);
             var audits = await auditRepo.ListByTenantAsync(tenantId, ct);
 
-            var allMessages = conversations.SelectMany(c => c.Messages).ToList();
+            var allMessages = allConversationsForMetrics.SelectMany(c => c.Messages).ToList();
             var inboundCount = allMessages.Count(m => m.Direction == WhatsAppMessageDirection.Inbound);
             var aiCount = allMessages.Count(m => m.Direction == WhatsAppMessageDirection.OutboundAiGrounded);
             var outboundCount = allMessages.Count(m => m.Direction != WhatsAppMessageDirection.Inbound);
-            var handoffCount = conversations.Count(c =>
+            var handoffCount = allConversationsForMetrics.Count(c =>
+                !c.IsArchived && (
                 c.Status == WhatsAppConversationStatus.WaitingHuman ||
-                c.Status == WhatsAppConversationStatus.AssignedHuman);
+                c.Status == WhatsAppConversationStatus.AssignedHuman));
             var profanityCount = audits.Count(a => a.ActionDescription.Contains("ofensiv", StringComparison.OrdinalIgnoreCase)) + botState.ProfanityBlockedCount;
 
             return Results.Ok(new
@@ -223,31 +243,29 @@ public static partial class PitakoStoreSuiteEndpoints
                     humanHandoffs = handoffCount,
                     profanityBlocked = profanityCount,
                     menuReturns = botState.MenuReturnCount,
-                    customersInBase = conversations.Select(c => c.CustomerPhone).Distinct().Count(),
+                    customersInBase = allConversationsForMetrics.Select(c => c.CustomerPhone).Distinct().Count(),
                     optOuts = botState.OptOutCount
                 },
-                conversations = conversations.Select(c => new
+                canDeleteConversations = user.HasPermission(SystemModules.WhatsApp, PermissionAction.Delete),
+                agents = staffUsers
+                    .Where(u => u.IsActive && u.EstablishmentRole != EstablishmentRole.Courier)
+                    .OrderBy(u => u.FullName)
+                    .Select(u => new { id = u.Id, fullName = u.FullName, email = u.Email }),
+                pagination = new
                 {
-                    c.Id,
-                    c.CustomerName,
-                    c.CustomerPhone,
-                    status = c.Status.ToString(),
-                    c.HumanHandoffReason,
-                    c.LastMessagePreview,
-                    c.UnreadCount,
-                    c.StartedAtUtc,
-                    c.LastInteractionAtUtc,
-                    messages = c.Messages.OrderBy(m => m.SentAtUtc).Select(m => new
-                    {
-                        m.Id,
-                        direction = m.Direction.ToString(),
-                        m.ContentText,
-                    deliveryStatus = m.DeliveryStatus.ToString(),
-                        m.DeliveryError,
-                        m.GroundedByFacts,
-                        m.SentAtUtc
-                    })
-                }),
+                    totalCount = pageResult.TotalCount,
+                    page = pageResult.Page,
+                    pageSize = pageResult.PageSize,
+                    totalPages = pageResult.TotalPages
+                },
+                tabCounts = new
+                {
+                    allOpen = pageResult.Counts.AllOpen,
+                    waiting = pageResult.Counts.Waiting,
+                    inService = pageResult.Counts.InService,
+                    archived = pageResult.Counts.Archived
+                },
+                conversations = pageResult.Items.Select(c => SerializeConversationDto(c, agentNames)),
                 campaigns = botState.Campaigns,
                 weeklySchedule = new
                 {
@@ -846,18 +864,222 @@ public static partial class PitakoStoreSuiteEndpoints
             return Results.Ok(new { sent = true, forwardedViaBridge, res.Value.LastMessagePreview });
         });
 
+        wa.MapGet("/conversations", async (
+            string? tab,
+            string? search,
+            Guid? agentId,
+            DateTimeOffset? fromUtc,
+            DateTimeOffset? toUtc,
+            int? page,
+            int? pageSize,
+            ApiSecurityGuard guard,
+            WhatsAppSupportService waSvc,
+            IUserRepository userRepo,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, PermissionAction.View, ct);
+            if (err is not null) return err;
+
+            var query = new ConversationPageQuery(
+                ParseConversationTab(tab),
+                search,
+                agentId,
+                fromUtc,
+                toUtc,
+                Math.Max(1, page ?? 1),
+                Math.Clamp(pageSize ?? 5, 1, 50));
+
+            var res = await waSvc.QueryPaginatedInboxAsync(user!, query, ct);
+            if (res.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            var tenantId = user!.TenantId!.Value;
+            var staffUsers = await userRepo.ListByTenantAsync(tenantId, ct);
+            var agentNames = staffUsers.ToDictionary(u => u.Id, u => u.FullName);
+
+            return Results.Ok(new
+            {
+                items = res.Value.Items.Select(c => SerializeConversationDto(c, agentNames)),
+                totalCount = res.Value.TotalCount,
+                page = res.Value.Page,
+                pageSize = res.Value.PageSize,
+                totalPages = res.Value.TotalPages,
+                tabCounts = new
+                {
+                    allOpen = res.Value.Counts.AllOpen,
+                    waiting = res.Value.Counts.Waiting,
+                    inService = res.Value.Counts.InService,
+                    archived = res.Value.Counts.Archived
+                },
+                canDeleteConversations = user.HasPermission(SystemModules.WhatsApp, PermissionAction.Delete),
+                agents = staffUsers
+                    .Where(u => u.IsActive && u.EstablishmentRole != EstablishmentRole.Courier)
+                    .OrderBy(u => u.FullName)
+                    .Select(u => new { id = u.Id, fullName = u.FullName, email = u.Email })
+            });
+        });
+
+        wa.MapGet("/conversations/{id:guid}", async (
+            Guid id,
+            ApiSecurityGuard guard,
+            WhatsAppSupportService waSvc,
+            IUserRepository userRepo,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, PermissionAction.View, ct);
+            if (err is not null) return err;
+
+            var res = await waSvc.GetConversationByIdAsync(user!, id, ct);
+            if (res.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            var staffUsers = await userRepo.ListByTenantAsync(user!.TenantId!.Value, ct);
+            var agentNames = staffUsers.ToDictionary(u => u.Id, u => u.FullName);
+            return Results.Ok(SerializeConversationDto(res.Value, agentNames));
+        });
+
         wa.MapPost("/conversations/{id:guid}/resolve", async (
             Guid id,
             ApiSecurityGuard guard,
             WhatsAppSupportService waSvc,
+            IUserRepository userRepo,
+            ISecurityAuditRepository auditRepo,
+            SecurityDbContext secDb,
+            IClock clock,
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, PermissionAction.Create, ct);
             if (err is not null) return err;
 
-            var res = await waSvc.ResolveConversationAsync(user!, id, ct);
-            return res.IsSuccess ? Results.Ok(new { resolved = true }) : ApiSecurityGuard.ProblemFromError(res.Error);
+            var res = await waSvc.ResolveConversationAsync(user!, id, ct, autoArchive: true);
+            if (res.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            await RecordConversationAuditAsync(
+                auditRepo, secDb, user, user!.TenantId!.Value, user.Email, http,
+                $"Conversa {id} ({res.Value.CustomerName} - {res.Value.CustomerPhone}) marcada como resolvida e arquivada automaticamente.",
+                clock.UtcNow, ct);
+
+            var staffUsers = await userRepo.ListByTenantAsync(user.TenantId.Value, ct);
+            var agentNames = staffUsers.ToDictionary(u => u.Id, u => u.FullName);
+            return Results.Ok(new { resolved = true, archived = res.Value.IsArchived, conversation = SerializeConversationDto(res.Value, agentNames) });
+        });
+
+        wa.MapPost("/conversations/{id:guid}/archive", async (
+            Guid id,
+            ApiSecurityGuard guard,
+            WhatsAppSupportService waSvc,
+            IUserRepository userRepo,
+            ISecurityAuditRepository auditRepo,
+            SecurityDbContext secDb,
+            IClock clock,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, PermissionAction.Create, ct);
+            if (err is not null) return err;
+
+            var res = await waSvc.ArchiveConversationAsync(user!, id, ct);
+            if (res.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            await RecordConversationAuditAsync(
+                auditRepo, secDb, user, user!.TenantId!.Value, user.Email, http,
+                $"Conversa {id} ({res.Value.CustomerName} - {res.Value.CustomerPhone}) arquivada manualmente.",
+                clock.UtcNow, ct);
+
+            var staffUsers = await userRepo.ListByTenantAsync(user.TenantId.Value, ct);
+            var agentNames = staffUsers.ToDictionary(u => u.Id, u => u.FullName);
+            return Results.Ok(new { archived = true, conversation = SerializeConversationDto(res.Value, agentNames) });
+        });
+
+        wa.MapPost("/conversations/{id:guid}/reopen", async (
+            Guid id,
+            ReopenConversationReq? req,
+            ApiSecurityGuard guard,
+            WhatsAppSupportService waSvc,
+            IUserRepository userRepo,
+            ISecurityAuditRepository auditRepo,
+            SecurityDbContext secDb,
+            IClock clock,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, PermissionAction.Create, ct);
+            if (err is not null) return err;
+
+            var res = await waSvc.ReopenConversationAsync(user!, id, req?.Reason, ct);
+            if (res.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            await RecordConversationAuditAsync(
+                auditRepo, secDb, user, user!.TenantId!.Value, user.Email, http,
+                $"Conversa {id} ({res.Value.CustomerName} - {res.Value.CustomerPhone}) reaberta manualmente para Aguardando Atendimento.",
+                clock.UtcNow, ct);
+
+            var staffUsers = await userRepo.ListByTenantAsync(user.TenantId.Value, ct);
+            var agentNames = staffUsers.ToDictionary(u => u.Id, u => u.FullName);
+            return Results.Ok(new { reopened = true, conversation = SerializeConversationDto(res.Value, agentNames) });
+        });
+
+        wa.MapDelete("/conversations/{id:guid}", async (
+            Guid id,
+            string? reason,
+            ApiSecurityGuard guard,
+            WhatsAppSupportService waSvc,
+            ISecurityAuditRepository auditRepo,
+            SecurityDbContext secDb,
+            IClock clock,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, PermissionAction.Delete, ct);
+            if (err is not null) return err;
+
+            var res = await waSvc.SoftDeleteConversationAsync(user!, id, reason, ct);
+            if (res.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            await RecordConversationAuditAsync(
+                auditRepo, secDb, user, user!.TenantId!.Value, user.Email, http,
+                $"Exclusão lógica individual da conversa {id} ({res.Value.CustomerName} - {res.Value.CustomerPhone}). Motivo: {reason ?? "Não informado"}.",
+                clock.UtcNow, ct);
+
+            return Results.Ok(new { deleted = true, id });
+        });
+
+        wa.MapPost("/conversations/cleanup", async (
+            CleanupConversationsReq req,
+            ApiSecurityGuard guard,
+            WhatsAppSupportService waSvc,
+            ISecurityAuditRepository auditRepo,
+            SecurityDbContext secDb,
+            IClock clock,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, PermissionAction.Delete, ct);
+            if (err is not null) return err;
+
+            var res = await waSvc.CleanupConversationsAsync(user!, req.ConversationIds ?? [], req.Reason, ct);
+            if (res.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            await RecordConversationAuditAsync(
+                auditRepo, secDb, user, user!.TenantId!.Value, user.Email, http,
+                $"Limpeza em lote: {res.Value.DeletedCount} conversa(s) resolvida(s)/arquivada(s) removida(s) logicamente (abertas ignoradas: {res.Value.SkippedOpenCount}, retidas: {res.Value.SkippedRetentionCount}).",
+                clock.UtcNow, ct);
+
+            return Results.Ok(new
+            {
+                deletedCount = res.Value.DeletedCount,
+                skippedOpenCount = res.Value.SkippedOpenCount,
+                skippedRetentionCount = res.Value.SkippedRetentionCount,
+                deletedIds = res.Value.DeletedIds
+            });
         });
 
         wa.MapPost("/test-message", async (
@@ -935,6 +1157,8 @@ public static partial class PitakoStoreSuiteEndpoints
             IWhatsAppSecretProtector protector,
             PitakoWhatsAppSalesAgentService salesAgent,
             IInboxRealtimeNotifier inboxNotifier,
+            ISecurityAuditRepository auditRepo,
+            SecurityDbContext secDb,
             IConfiguration configuration,
             IClock clock,
             HttpContext http,
@@ -1058,20 +1282,32 @@ public static partial class PitakoStoreSuiteEndpoints
                     channel.Activate();
 
                 var pushName = dataEl.TryGetProperty("pushName", out var pnEl) ? pnEl.GetString() : null;
-                var conv = await convRepo.FindByCustomerPhoneAsync(channel.Id, phoneDigits, ct);
+                var conv = await convRepo.FindMatchingForInboundAsync(channel.Id, phoneDigits, text, ct);
                 if (conv is null)
                 {
                     conv = WhatsAppConversation.Start(tenant.Id, channel.Id, phoneDigits, string.IsNullOrWhiteSpace(pushName) ? $"WhatsApp {phoneDigits}" : pushName!, clock.UtcNow).Value;
                     await convRepo.AddAsync(conv, ct);
                 }
+                else
+                {
+                    conv.UpdateCustomerNameIfPlaceholder(pushName);
+                }
 
                 if (conv.HasExternalMessage(externalMsgId))
                     return Results.Ok(new { ignored = true, reason = "duplicate", externalMsgId });
 
+                var wasArchivedOrResolved = conv.IsArchived || conv.Status == WhatsAppConversationStatus.Resolved;
                 var inboundStoredText = isAudioMessage
                     ? (audioTranscribed ? $"[Áudio] {text.Trim()}" : "[Áudio recebido - transcrição indisponível]")
                     : text.Trim();
                 conv.RecordInbound(externalMsgId, inboundStoredText, clock.UtcNow);
+                if (wasArchivedOrResolved)
+                {
+                    await RecordConversationAuditAsync(
+                        auditRepo, secDb, null, tenant.Id, phoneDigits, http,
+                        $"Conversa {conv.Id} ({conv.CustomerName} - {conv.CustomerPhone}) reaberta automaticamente via WhatsApp por nova mensagem do cliente.",
+                        clock.UtcNow, ct);
+                }
 
                 var botState = await LoadBotOpsStateAsync(settingRepo, tenant.Id, ct);
                 var publicMenuUrl = await PitakoBotTrainingHelper.ResolveStoreMenuUrlAsync(settingRepo, configuration, http, tenant.Slug, ct);
@@ -1125,7 +1361,7 @@ public static partial class PitakoStoreSuiteEndpoints
                         conv.RequestHumanHandoff("Cliente solicitou atendimento humano no WhatsApp", clock.UtcNow);
                         outgoingReply = $"{greeting}! Já avisei nossa equipe e transferi sua conversa para um atendente humano da {tenant.TradeName} — em instantes alguém já fala com você por aqui!\n\nSe não quiser esperar e preferir sair da fila para voltar comigo no automático, basta digitar *VOLTAR* ou *SAIR*, ou pedir direto no cardápio: {publicMenuUrl}?origem=whatsapp";
                     }
-                    else if (conv.Status == WhatsAppConversationStatus.AssignedHuman)
+                    else if (wasArchivedOrResolved || conv.Status is WhatsAppConversationStatus.AssignedHuman or WhatsAppConversationStatus.WaitingHuman)
                     {
                         outgoingReply = null;
                     }
@@ -1399,14 +1635,27 @@ public static partial class PitakoStoreSuiteEndpoints
             var pub = identity?.GetPublishedView();
             var opStatus = StoreOperatingHoursHelper.Evaluate(pub?.OperatingHoursJson, pub?.IsTemporarilyPaused ?? false, pub?.PauseReason, clock.UtcNow);
 
-            var conv = await convRepo.FindByCustomerPhoneAsync(channel.Id, cleanPhone, ct);
+            var conv = await convRepo.FindMatchingForInboundAsync(channel.Id, cleanPhone, textTrimmed, ct);
             if (conv is null)
             {
                 var st = WhatsAppConversation.Start(tenant.Id, channel.Id, cleanPhone, string.IsNullOrWhiteSpace(req.CustomerName) ? "Cliente Vitrine" : req.CustomerName.Trim(), clock.UtcNow);
                 conv = st.Value;
                 await convRepo.AddAsync(conv, ct);
             }
+            else
+            {
+                conv.UpdateCustomerNameIfPlaceholder(req.CustomerName);
+            }
+
+            var wasArchivedOrResolved = conv.IsArchived || conv.Status == WhatsAppConversationStatus.Resolved;
             conv.RecordInbound($"web-{Guid.NewGuid():N}", textTrimmed, clock.UtcNow);
+            if (wasArchivedOrResolved)
+            {
+                await RecordConversationAuditAsync(
+                    auditRepo, secDb, null, tenant.Id, cleanPhone, http,
+                    $"Conversa {conv.Id} ({conv.CustomerName} - {conv.CustomerPhone}) reaberta automaticamente via Chat Vitrine por nova mensagem do cliente.",
+                    clock.UtcNow, ct);
+            }
 
             if (moderation.Triggered)
             {
@@ -1447,6 +1696,10 @@ public static partial class PitakoStoreSuiteEndpoints
                     null,
                     true,
                     clock.UtcNow);
+            }
+            else if (wasArchivedOrResolved || conv.Status is WhatsAppConversationStatus.AssignedHuman or WhatsAppConversationStatus.WaitingHuman)
+            {
+                // Mantém em Aguardando Atendimento / Em Atendimento sem sobrescrever com bot automático
             }
             else if (botState.AiEnabled && channel.IsActive && channel.AutoReplyMode != WhatsAppAutoReplyMode.HumanOnly)
             {
@@ -2518,6 +2771,84 @@ public static partial class PitakoStoreSuiteEndpoints
         return string.Empty;
     }
 
+    private static ConversationPageTab ParseConversationTab(string? tab) =>
+        (tab ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "waiting" or "aguardando" => ConversationPageTab.Waiting,
+            "in_service" or "em_atendimento" or "assigned" => ConversationPageTab.InService,
+            "archived" or "arquivadas" or "resolved" => ConversationPageTab.Archived,
+            _ => ConversationPageTab.AllOpen
+        };
+
+    private static object SerializeConversationDto(WhatsAppConversation c, IReadOnlyDictionary<Guid, string> agentNames)
+    {
+        var assignedAgentName = c.AssignedAgentUserId.HasValue && agentNames.TryGetValue(c.AssignedAgentUserId.Value, out var aName)
+            ? aName
+            : null;
+        var resolvedByName = !string.IsNullOrWhiteSpace(c.ResolvedByUserName)
+            ? c.ResolvedByUserName
+            : (c.ResolvedByUserId.HasValue && agentNames.TryGetValue(c.ResolvedByUserId.Value, out var rName) ? rName : null);
+
+        return new
+        {
+            c.Id,
+            c.CustomerName,
+            c.CustomerPhone,
+            status = c.Status.ToString(),
+            c.HumanHandoffReason,
+            c.LastMessagePreview,
+            c.UnreadCount,
+            c.StartedAtUtc,
+            c.LastInteractionAtUtc,
+            c.ResolvedAtUtc,
+            c.ResolvedByUserId,
+            resolvedByUserName = resolvedByName,
+            c.IsArchived,
+            c.ArchivedAtUtc,
+            c.ReopenedAtUtc,
+            c.AssignedAgentUserId,
+            assignedAgentName,
+            c.SubjectKey,
+            c.LegalRetentionHold,
+            messages = c.Messages.OrderBy(m => m.SentAtUtc).Select(m => new
+            {
+                m.Id,
+                direction = m.Direction.ToString(),
+                m.ContentText,
+                deliveryStatus = m.DeliveryStatus.ToString(),
+                m.DeliveryError,
+                m.GroundedByFacts,
+                m.SentAtUtc
+            })
+        };
+    }
+
+    private static async Task RecordConversationAuditAsync(
+        ISecurityAuditRepository auditRepo,
+        SecurityDbContext secDb,
+        User? actor,
+        Guid tenantId,
+        string? emailOrPhone,
+        HttpContext? http,
+        string actionDescription,
+        DateTimeOffset utcNow,
+        CancellationToken ct)
+    {
+        await auditRepo.AddAsync(new SecurityAuditLog(
+            Guid.NewGuid(),
+            SecurityEventType.WhatsAppConversationOperation,
+            UserScope.Establishment,
+            tenantId,
+            actor?.Id,
+            null,
+            emailOrPhone ?? actor?.Email,
+            http?.Connection.RemoteIpAddress?.ToString(),
+            true,
+            actionDescription,
+            utcNow), ct);
+        await secDb.SaveChangesAsync(ct);
+    }
+
     private static string NormalizeDigits(string? raw) =>
         string.IsNullOrWhiteSpace(raw) ? string.Empty : NonDigitsRegex().Replace(raw, string.Empty);
 
@@ -2576,6 +2907,8 @@ public static partial class PitakoStoreSuiteEndpoints
     public sealed record ImportKitReq(string SegmentCode);
     public sealed record UpdateWhatsAppChannelReq(string? DisplayPhoneNumber, bool IsActive = true, bool AiEnabled = true, string? GeminiApiKey = null, string? ChatAgentName = null);
     public sealed record ReplyChatReq(string MessageText);
+    public sealed record ReopenConversationReq(string? Reason = null);
+    public sealed record CleanupConversationsReq(IReadOnlyList<Guid> ConversationIds, string? Reason = null);
     public sealed record SendTestWaReq(string TargetPhone, string MessageText);
     public sealed record CreateCampaignReq(string Title, string MessageText);
     public sealed record PublicChatMessageReq(string? CustomerName, string? CustomerPhone, string Message);
