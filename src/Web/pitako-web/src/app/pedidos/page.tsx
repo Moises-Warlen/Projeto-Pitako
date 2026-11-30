@@ -2,7 +2,7 @@
 
 import { BellRing, Printer, Radio, Volume2, VolumeX } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StoreBrandShell } from "@/components/StoreBrandShell";
 import {
   CourierDto,
@@ -113,6 +113,8 @@ export default function OrdersKanbanPage() {
   const [alarmMuted, setAlarmMuted] = useState(false);
   const [msg, setMsg] = useState<{ type: "ok" | "err" | "info"; text: string } | null>(null);
   const [loading, setLoading] = useState(true);
+  const hasLoadedOnceRef = useRef(false);
+  const loadInFlightRef = useRef(false);
 
   const loadBoardData = useCallback(async () => {
     const session = loadSession();
@@ -126,72 +128,85 @@ export default function OrdersKanbanPage() {
       return;
     }
 
-    setToken(session.accessToken);
-    if (session.storeSlug) {
-      setStoreMeta((prev) => (prev.slug ? prev : { ...prev, slug: session.storeSlug }));
-    }
-    setLoading(true);
-    const [ordersRes, couriersRes, policyRes, brandRes, meRes] = await Promise.all([
-      apiFetch<FullOrderDto[]>("/api/v1/orders/all", {}, session.accessToken),
-      apiFetch<{
-        storeSlug?: string;
-        storeName?: string;
-        couriers: CourierDto[];
-        recentRuns?: DispatchRunDto[];
-        activeOrderIds?: string[];
-        courierUsers?: CourierUserOption[];
-        transferLogs?: TransferLogDto[];
-        occurrences?: DeliveryOccurrenceDto[];
-      }>("/api/v1/delivery/couriers", {}, session.accessToken),
-      apiFetch<DeliveryPolicyCoords | null>("/api/v1/delivery/policy", {}, session.accessToken),
-      apiFetch<StoreMetaDto>("/api/v1/store/branding", {}, session.accessToken),
-      apiFetch<{ storeSlug?: string; storeTradeName?: string }>("/api/v1/auth/me", {}, session.accessToken),
-    ]);
+    if (loadInFlightRef.current) return;
+    loadInFlightRef.current = true;
 
-    if (ordersRes.ok && ordersRes.data) {
-      setOrders(ordersRes.data);
-      setMsg(null);
-    } else {
-      setMsg({ type: "err", text: ordersRes.errorMessage || "Erro ao carregar pedidos." });
-    }
+    try {
+      setToken(session.accessToken);
+      if (session.storeSlug) {
+        setStoreMeta((prev) => (prev.slug ? prev : { ...prev, slug: session.storeSlug }));
+      }
+      if (!hasLoadedOnceRef.current) {
+        setLoading(true);
+      }
 
-    if (couriersRes.ok && couriersRes.data?.couriers) {
-      setCouriers(couriersRes.data.couriers);
-      setRecentRuns(couriersRes.data.recentRuns ?? []);
-      setActiveOrderIds(couriersRes.data.activeOrderIds ?? []);
-      setCourierUsers(couriersRes.data.courierUsers ?? []);
-      setTransferLogs(couriersRes.data.transferLogs ?? []);
-      setOccurrences(couriersRes.data.occurrences ?? []);
-    }
-    if (policyRes.ok && policyRes.data) {
-      setOriginCoords({
-        originLatitude: policyRes.data.originLatitude,
-        originLongitude: policyRes.data.originLongitude,
+      const [ordersRes, couriersRes, policyRes, brandRes, meRes] = await Promise.all([
+        apiFetch<FullOrderDto[]>("/api/v1/orders/all", {}, session.accessToken),
+        apiFetch<{
+          storeSlug?: string;
+          storeName?: string;
+          couriers: CourierDto[];
+          recentRuns?: DispatchRunDto[];
+          activeOrderIds?: string[];
+          courierUsers?: CourierUserOption[];
+          transferLogs?: TransferLogDto[];
+          occurrences?: DeliveryOccurrenceDto[];
+        }>("/api/v1/delivery/couriers", {}, session.accessToken),
+        apiFetch<DeliveryPolicyCoords | null>("/api/v1/delivery/policy", {}, session.accessToken),
+        apiFetch<StoreMetaDto>("/api/v1/store/branding", {}, session.accessToken),
+        apiFetch<{ storeSlug?: string; storeTradeName?: string }>("/api/v1/auth/me", {}, session.accessToken),
+      ]);
+
+      if (ordersRes.ok && ordersRes.data) {
+        setOrders(ordersRes.data);
+        setMsg((prev) => (prev?.type === "err" ? null : prev));
+      } else if (!hasLoadedOnceRef.current) {
+        setMsg({ type: "err", text: ordersRes.errorMessage || "Erro ao carregar pedidos." });
+      }
+
+      if (couriersRes.ok && couriersRes.data?.couriers) {
+        setCouriers(couriersRes.data.couriers);
+        setRecentRuns(couriersRes.data.recentRuns ?? []);
+        setActiveOrderIds(couriersRes.data.activeOrderIds ?? []);
+        setCourierUsers(couriersRes.data.courierUsers ?? []);
+        setTransferLogs(couriersRes.data.transferLogs ?? []);
+        setOccurrences(couriersRes.data.occurrences ?? []);
+      }
+      if (policyRes.ok && policyRes.data) {
+        setOriginCoords({
+          originLatitude: policyRes.data.originLatitude,
+          originLongitude: policyRes.data.originLongitude,
+        });
+      }
+      const resolvedSlug = (
+        brandRes.data?.slug ||
+        couriersRes.data?.storeSlug ||
+        meRes.data?.storeSlug ||
+        session.storeSlug ||
+        ""
+      ).trim();
+      const resolvedTradeName = (
+        brandRes.data?.tradeName ||
+        brandRes.data?.legalName ||
+        couriersRes.data?.storeName ||
+        meRes.data?.storeTradeName ||
+        "Loja"
+      ).trim();
+      if (resolvedSlug && resolvedSlug !== session.storeSlug) {
+        saveSession({ ...session, storeSlug: resolvedSlug });
+      }
+      setStoreMeta((prev) => {
+        const nextAddress = brandRes.data?.address || "Endereço da Loja";
+        if (prev.tradeName === resolvedTradeName && prev.address === nextAddress && prev.slug === resolvedSlug) {
+          return prev;
+        }
+        return { tradeName: resolvedTradeName, address: nextAddress, slug: resolvedSlug };
       });
+    } finally {
+      hasLoadedOnceRef.current = true;
+      loadInFlightRef.current = false;
+      setLoading(false);
     }
-    const resolvedSlug = (
-      brandRes.data?.slug ||
-      couriersRes.data?.storeSlug ||
-      meRes.data?.storeSlug ||
-      session.storeSlug ||
-      ""
-    ).trim();
-    const resolvedTradeName = (
-      brandRes.data?.tradeName ||
-      brandRes.data?.legalName ||
-      couriersRes.data?.storeName ||
-      meRes.data?.storeTradeName ||
-      "Loja"
-    ).trim();
-    if (resolvedSlug && resolvedSlug !== session.storeSlug) {
-      saveSession({ ...session, storeSlug: resolvedSlug });
-    }
-    setStoreMeta({
-      tradeName: resolvedTradeName,
-      address: brandRes.data?.address || "Endereço da Loja",
-      slug: resolvedSlug,
-    });
-    setLoading(false);
   }, []);
 
   const realtimeState = usePitakoRealtime(token || null, {
@@ -210,6 +225,9 @@ export default function OrdersKanbanPage() {
 
   useEffect(() => {
     void loadBoardData();
+  }, [loadBoardData]);
+
+  useEffect(() => {
     const pollMs = realtimeState === "connected" ? 15000 : 4000;
     const id = setInterval(() => void loadBoardData(), pollMs);
     return () => clearInterval(id);

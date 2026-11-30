@@ -1461,6 +1461,44 @@ public static class PitakoV1Endpoints
             }
         });
 
+        master.MapDelete("/establishments/{tenantId:guid}/users/{userId:guid}", async (
+            Guid tenantId,
+            Guid userId,
+            ApiSecurityGuard guard,
+            UserAuthorizationService userAuth,
+            IUserRepository userRepo,
+            Pitako.Modules.DeliveryLogistics.Application.Abstractions.IDeliveryCourierRepository courierRepo,
+            ITenantContextSetter setter,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            if (err is not null)
+                return err;
+
+            setter.Clear();
+            setter.SetTenant(tenantId, TenantResolutionSource.BackgroundJob);
+            try
+            {
+                var target = await userRepo.FindByIdAsync(userId, ct);
+                if (target is null || target.Scope != UserScope.Establishment || target.TenantId != tenantId)
+                    return ApiSecurityGuard.ProblemFromError(Error.NotFound("User.NotFound", "Usuário da loja não encontrado."));
+
+                var res = await userAuth.DeleteEstablishmentUserAsync(user!, userId, http.Connection.RemoteIpAddress?.ToString(), ct);
+                if (res.IsFailure)
+                    return ApiSecurityGuard.ProblemFromError(res.Error);
+
+                await UnlinkCouriersForUserAsync(courierRepo, userId, ct);
+
+                return Results.Ok(new { deleted = true, userId });
+            }
+            finally
+            {
+                setter.Clear();
+                setter.SetMasterScope();
+            }
+        });
+
         master.MapGet("/saas-users", async (
             ApiSecurityGuard guard,
             IUserRepository userRepo,
@@ -1681,6 +1719,24 @@ public static class PitakoV1Endpoints
             setter.Clear();
             setter.SetMasterScope();
         }
+    }
+
+    private static async Task UnlinkCouriersForUserAsync(
+        Pitako.Modules.DeliveryLogistics.Application.Abstractions.IDeliveryCourierRepository courierRepo,
+        Guid userId,
+        CancellationToken ct)
+    {
+        var allCouriers = await courierRepo.ListAllAsync(ct);
+        var linkedIds = allCouriers.Where(c => c.LinkedUserId == userId).Select(c => c.Id).ToList();
+        if (linkedIds.Count == 0)
+            return;
+
+        foreach (var courierId in linkedIds)
+        {
+            var tracked = await courierRepo.FindByIdAsync(courierId, ct);
+            tracked?.UnlinkUser();
+        }
+        await courierRepo.SaveChangesAsync(ct);
     }
 
     private static void MapStoreAndPublicEndpoints(RouteGroupBuilder v1)
@@ -1907,6 +1963,31 @@ public static class PitakoV1Endpoints
             }
 
             return Results.Ok(new { success = true });
+        });
+
+        store.MapDelete("/users/{userId:guid}", async (
+            Guid userId,
+            ApiSecurityGuard guard,
+            UserAuthorizationService userAuth,
+            Pitako.Modules.DeliveryLogistics.Application.Abstractions.IDeliveryCourierRepository courierRepo,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Security, PermissionAction.Delete, ct);
+            if (err is not null)
+                return err;
+
+            var res = await userAuth.DeleteEstablishmentUserAsync(
+                user!,
+                userId,
+                http.Connection.RemoteIpAddress?.ToString(),
+                ct);
+            if (res.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            await UnlinkCouriersForUserAsync(courierRepo, userId, ct);
+
+            return Results.Ok(new { deleted = true, userId });
         });
 
         store.MapPost("/test-mode/token", async (

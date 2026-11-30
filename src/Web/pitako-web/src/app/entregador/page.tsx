@@ -2,24 +2,36 @@
 
 import {
   AlertTriangle,
+  Ban,
+  Bell,
   Camera,
   CheckCircle2,
+  ChevronDown,
+  Clock,
+  Download,
+  FileDown,
   History,
+  LogOut,
   MapPin,
+  Menu,
   MessageSquare,
   Navigation,
+  Pause,
   Phone,
   Play,
   Power,
-  Radio,
   RefreshCw,
   Send,
+  Signal,
   Truck,
-  WifiOff
+  User,
+  WifiOff,
+  X
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { StoreBrandShell } from "@/components/StoreBrandShell";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { usePwaInstall } from "@/components/PwaInstallSupport";
 import { apiFetch, clearSession, compressImageFileToDataUrl, loadSession } from "@/lib/api";
+import { downloadCourierHistoryPdf } from "@/lib/courierHistoryPdf";
 
 interface CourierStopDto {
   id: string;
@@ -41,8 +53,22 @@ interface CourierStopDto {
   resolutionNotes?: string | null;
 }
 
+interface CourierRunHistoryDto {
+  id: string;
+  runCode: string;
+  status: string;
+  deliveredStops: number;
+  commission: number;
+  totalEstimatedDistanceKm: number;
+  assignedAtUtc: string;
+  completedAtUtc?: string | null;
+}
+
 interface CourierDashboardDto {
   storeName: string;
+  storeSlug?: string;
+  storeCnpj?: string;
+  storeLogoUrl?: string | null;
   storeAddress: string;
   originLatitude: number;
   originLongitude: number;
@@ -69,16 +95,7 @@ interface CourierDashboardDto {
     dispatchedAtUtc?: string | null;
     stops: CourierStopDto[];
   } | null;
-  recentRuns: Array<{
-    id: string;
-    runCode: string;
-    status: string;
-    deliveredStops: number;
-    commission: number;
-    totalEstimatedDistanceKm: number;
-    assignedAtUtc: string;
-    completedAtUtc?: string | null;
-  }>;
+  recentRuns: CourierRunHistoryDto[];
   chatMessages: Array<{
     id: string;
     senderRole: string;
@@ -105,7 +122,59 @@ interface QueuedGpsPing {
   recordedAtUtc: string;
 }
 
+type CourierAppTab = "route" | "chat" | "history" | "occurrences" | "profile";
+
 const GPS_QUEUE_KEY = "pitako_courier_gps_queue";
+
+function formatLocalYmd(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function CourierEmptyBikeIllustration() {
+  return (
+    <svg viewBox="0 0 260 140" className="mx-auto h-32 w-60" aria-hidden="true">
+      {/* Skyline silhouette */}
+      <g fill="#f1f5f9">
+        <rect x="28" y="45" width="22" height="65" rx="2" />
+        <rect x="55" y="28" width="28" height="82" rx="2" />
+        <rect x="90" y="52" width="18" height="58" rx="2" />
+        <rect x="160" y="34" width="26" height="76" rx="2" />
+        <rect x="192" y="50" width="24" height="60" rx="2" />
+      </g>
+      {/* Speed lines */}
+      <g stroke="#cbd5e1" strokeWidth="2.5" strokeLinecap="round">
+        <line x1="36" y1="74" x2="72" y2="74" />
+        <line x1="26" y1="84" x2="66" y2="84" />
+        <line x1="42" y1="94" x2="70" y2="94" />
+      </g>
+      {/* Map pin */}
+      <path d="M214 34c-7.7 0-14 6.3-14 14 0 10.5 14 25 14 25s14-14.5 14-25c0-7.7-6.3-14-14-14z" fill="#dc2626" />
+      <circle cx="214" cy="48" r="5" fill="#ffffff" />
+      {/* Ground line */}
+      <line x1="20" y1="114" x2="240" y2="114" stroke="#cbd5e1" strokeWidth="2.5" strokeLinecap="round" />
+      {/* Wheels */}
+      <circle cx="96" cy="100" r="14" fill="none" stroke="#0f172a" strokeWidth="5" />
+      <circle cx="96" cy="100" r="5" fill="#94a3b8" />
+      <circle cx="164" cy="100" r="14" fill="none" stroke="#0f172a" strokeWidth="5" />
+      <circle cx="164" cy="100" r="5" fill="#94a3b8" />
+      {/* Scooter body */}
+      <path d="M90 88h32l12 12h30l-8-22-18-6-6-16h-12l2 14H86z" fill="#dc2626" />
+      {/* Delivery box */}
+      <rect x="74" y="48" width="38" height="28" rx="4" fill="#dc2626" stroke="#991b1b" strokeWidth="1.5" />
+      <text x="93" y="66" textAnchor="middle" fill="#ffffff" fontSize="9.5" fontWeight="900" fontFamily="sans-serif">
+        PITAKO
+      </text>
+      {/* Courier rider */}
+      <path d="M126 42c6 0 10 4 10 10v18h-16V52c0-6 2-10 6-10z" fill="#ef4444" />
+      <path d="M124 68l16 10-4 20h-10l3-15-9-6z" fill="#1e3a8a" />
+      <circle cx="132" cy="31" r="10" fill="#dc2626" />
+      <path d="M127 29h12a3 3 0 0 1 0 6h-12z" fill="#1e293b" />
+    </svg>
+  );
+}
 
 export default function EntregadorDashboardPage() {
   const [token, setToken] = useState("");
@@ -114,13 +183,19 @@ export default function EntregadorDashboardPage() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
+  // Header dropdown / drawer / notifications
+  const [statusMenuOpen, setStatusMenuOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const { canPromptInstall, isInstalledStandalone, triggerInstall } = usePwaInstall();
+
   // GPS tracking state
   const [gpsEnabled, setGpsEnabled] = useState(false);
   const [gpsPermission, setGpsPermission] = useState<"unknown" | "granted" | "denied">("unknown");
-  const [lastCoords, setLastCoords] = useState<{ lat: number; lng: number; at: string } | null>(null);
+  const [lastCoords, setLastCoords] = useState<{ lat: number; lng: number; accuracy?: number | null; at: string } | null>(null);
   const [offlineQueueCount, setOfflineQueueCount] = useState(0);
   const watchIdRef = useRef<number | null>(null);
   const autoOnlineDoneRef = useRef(false);
+  const hasLoadedOnceRef = useRef(false);
 
   // Stop interaction states
   const [pins, setPins] = useState<Record<string, string>>({});
@@ -134,7 +209,17 @@ export default function EntregadorDashboardPage() {
   // Chat
   const [chatMsg, setChatMsg] = useState("");
   const [sendingChat, setSendingChat] = useState(false);
-  const [activeTab, setActiveTab] = useState<"route" | "chat" | "history">("route");
+
+  // Navigation tabs & history filter
+  const [activeTab, setActiveTab] = useState<CourierAppTab>("route");
+  const [historyFrom, setHistoryFrom] = useState(() => {
+    const dt = new Date();
+    dt.setDate(dt.getDate() - 30);
+    return formatLocalYmd(dt);
+  });
+  const [historyTo, setHistoryTo] = useState(() => formatLocalYmd(new Date()));
+  const [historyRuns, setHistoryRuns] = useState<CourierRunHistoryDto[] | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
 
   const readQueue = (): QueuedGpsPing[] => {
     if (typeof window === "undefined") return [];
@@ -178,19 +263,21 @@ export default function EntregadorDashboardPage() {
         );
         if (onRes.ok) {
           setData((prev) => (prev ? { ...prev, courier: { ...prev.courier, status: onRes.data?.status || "Available" } } : prev));
-          setFeedback("Você entrou como DISPONÍVEL! Toque em 'Ativar GPS Real' abaixo para transmitir sua posição.");
+          setFeedback("Você entrou como DISPONÍVEL! Ative o GPS Real para transmitir sua localização.");
         }
       }
       if (res.data.courier.lastKnownLatitude != null && res.data.courier.lastKnownLongitude != null) {
-        setLastCoords({
-          lat: res.data.courier.lastKnownLatitude,
-          lng: res.data.courier.lastKnownLongitude,
-          at: res.data.courier.lastLocationAtUtc || new Date().toISOString()
-        });
+        setLastCoords((prev) => ({
+          lat: res.data!.courier.lastKnownLatitude!,
+          lng: res.data!.courier.lastKnownLongitude!,
+          accuracy: prev?.accuracy ?? null,
+          at: res.data!.courier.lastLocationAtUtc || new Date().toISOString()
+        }));
       }
-    } else {
+    } else if (!hasLoadedOnceRef.current) {
       setErrorMsg(res.errorMessage || "Não foi possível carregar o painel do entregador.");
     }
+    hasLoadedOnceRef.current = true;
     setLoading(false);
   }, []);
 
@@ -200,6 +287,50 @@ export default function EntregadorDashboardPage() {
     const id = setInterval(() => void loadDashboard(), 12000);
     return () => clearInterval(id);
   }, [loadDashboard]);
+
+  // Atualiza manifest PWA dinâmico com o nome/slug real da loja atual para instalação mobile
+  useEffect(() => {
+    if (typeof document === "undefined" || !data?.storeName) return;
+    const slug = (data.storeSlug || "").trim();
+    const manifestHref = slug
+      ? `/api/manifest?slug=${encodeURIComponent(slug)}&name=${encodeURIComponent(data.storeName)}`
+      : "/manifest.webmanifest";
+    let link = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+    if (!link) {
+      link = document.createElement("link");
+      link.rel = "manifest";
+      document.head.appendChild(link);
+    }
+    link.href = manifestHref;
+  }, [data?.storeName, data?.storeSlug]);
+
+  const loadHistoryByDate = useCallback(
+    async (fromYmd: string, toYmd: string) => {
+      if (!token) return;
+      setHistoryLoading(true);
+      const qs = new URLSearchParams();
+      if (fromYmd) qs.set("from", fromYmd);
+      if (toYmd) qs.set("to", toYmd);
+      const res = await apiFetch<{ runs?: CourierRunHistoryDto[] }>(
+        `/api/v1/courier/me/history?${qs.toString()}`,
+        {},
+        token
+      );
+      setHistoryLoading(false);
+      if (res.ok && res.data?.runs) {
+        setHistoryRuns(res.data.runs);
+      } else if (res.errorMessage) {
+        setFeedback(res.errorMessage);
+      }
+    },
+    [token]
+  );
+
+  useEffect(() => {
+    if (activeTab === "history" && token) {
+      void loadHistoryByDate(historyFrom, historyTo);
+    }
+  }, [activeTab, token, historyFrom, historyTo, loadHistoryByDate]);
 
   const flushOfflineQueue = useCallback(async (authToken: string) => {
     const queued = readQueue();
@@ -216,13 +347,13 @@ export default function EntregadorDashboardPage() {
   }, []);
 
   const sendOrQueueGpsPing = useCallback(
-    async (lat: number, lng: number, speedMps: number | null) => {
+    async (lat: number, lng: number, speedMps: number | null, accuracyMeters?: number | null) => {
       if (!token) return;
       const nowIso = new Date().toISOString();
       const runId = data?.activeRun?.id ?? null;
       const speedKmh = speedMps != null && speedMps >= 0 ? Number((speedMps * 3.6).toFixed(1)) : null;
 
-      setLastCoords({ lat, lng, at: nowIso });
+      setLastCoords({ lat, lng, accuracy: accuracyMeters ?? null, at: nowIso });
 
       if (typeof navigator !== "undefined" && !navigator.onLine) {
         const next = [...readQueue(), { latitude: lat, longitude: lng, activeDispatchRunId: runId, speedKmh, recordedAtUtc: nowIso }];
@@ -269,7 +400,7 @@ export default function EntregadorDashboardPage() {
 
     const pushPos = (pos: GeolocationPosition) => {
       setGpsPermission("granted");
-      void sendOrQueueGpsPing(pos.coords.latitude, pos.coords.longitude, pos.coords.speed);
+      void sendOrQueueGpsPing(pos.coords.latitude, pos.coords.longitude, pos.coords.speed, pos.coords.accuracy);
     };
 
     const onErr = (err: GeolocationPositionError) => {
@@ -307,7 +438,8 @@ export default function EntregadorDashboardPage() {
       token
     );
     if (res.ok) {
-      setFeedback(nextStatus === "Available" ? "Você está DISPONÍVEL para novas rotas!" : "Você ficou OFFLINE.");
+      setStatusMenuOpen(false);
+      setFeedback(nextStatus === "Available" ? "Você está DISPONÍVEL para novas rotas!" : "Expediente encerrado (Offline).");
       if (nextStatus === "Offline") setGpsEnabled(false);
       await loadDashboard();
     } else {
@@ -404,6 +536,19 @@ export default function EntregadorDashboardPage() {
     }
   }
 
+  function handleLogout() {
+    const s = loadSession();
+    const targetSlug = (data?.storeSlug || s?.storeSlug || "").trim();
+    clearSession();
+    window.location.href = targetSlug ? `/portal/${encodeURIComponent(targetSlug)}?online=1` : "/login";
+  }
+
+  async function handleInstallAsApp() {
+    const res = await triggerInstall();
+    setFeedback(res.hint);
+    setDrawerOpen(false);
+  }
+
   const activeRun = data?.activeRun ?? null;
   const fullMapsUrl =
     activeRun && data
@@ -413,35 +558,192 @@ export default function EntregadorDashboardPage() {
           .join("/")}`
       : "#";
 
+  const displayedHistoryRuns = useMemo(() => {
+    const source = historyRuns ?? data?.recentRuns ?? [];
+    return source.filter((r) => {
+      const ymd = formatLocalYmd(new Date(r.assignedAtUtc));
+      if (historyFrom && ymd < historyFrom) return false;
+      if (historyTo && ymd > historyTo) return false;
+      return true;
+    });
+  }, [historyRuns, data?.recentRuns, historyFrom, historyTo]);
+
+  const historyTotals = useMemo(() => {
+    return {
+      runs: displayedHistoryRuns.length,
+      delivered: displayedHistoryRuns.reduce((s, r) => s + r.deliveredStops, 0),
+      km: displayedHistoryRuns.reduce((s, r) => s + r.totalEstimatedDistanceKm, 0),
+      commission: displayedHistoryRuns.reduce((s, r) => s + r.commission, 0)
+    };
+  }, [displayedHistoryRuns]);
+
+  const activeRoutesCount = activeRun ? 1 : 0;
+  const chatCount = data?.chatMessages.length ?? 0;
+  const historyCount = data?.recentRuns.length ?? 0;
+  const pendingAlertsCount =
+    (activeRun ? activeRun.stops.filter((s) => s.status === "Pending").length : 0) +
+    (data?.occurrences.filter((o) => o.status === "Pending").length ?? 0);
+
+  const isAvailable = data?.courier.status === "Available";
+  const isOnRoute = data?.courier.status === "OnRoute";
+
+  const lastUpdateTimeLabel = lastCoords?.at
+    ? new Date(lastCoords.at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })
+    : "--:--";
+
   return (
-    <StoreBrandShell activeSection="/entregador">
-      <div className="mx-auto max-w-2xl space-y-4 pb-12">
+    <div className="min-h-screen bg-slate-100 pb-24 text-slate-900">
+      {/* Header App Red Style */}
+      <header className="relative bg-gradient-to-b from-red-700 via-red-600 to-red-600 px-4 pb-5 pt-4 text-white shadow-md">
+        <div className="mx-auto flex max-w-lg items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2.5">
+            {data?.storeLogoUrl ? (
+              <img
+                src={data.storeLogoUrl}
+                alt={data.storeName}
+                className="h-11 w-11 shrink-0 rounded-full border-2 border-white/80 bg-white object-cover shadow"
+              />
+            ) : (
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2 border-white/80 bg-red-900 text-sm font-black text-white shadow">
+                {(data?.storeName || "P").slice(0, 2).toUpperCase()}
+              </div>
+            )}
+            <div className="min-w-0">
+              <h1 className="truncate text-base font-extrabold leading-tight">
+                {data?.storeName || "App do Entregador"}
+              </h1>
+              <p className="truncate text-[11px] font-medium text-red-100">
+                {data?.storeCnpj ? `CNPJ ${data.storeCnpj}` : data?.courier.fullName || "Frota Própria"}
+              </p>
+            </div>
+          </div>
+
+          <div className="relative flex shrink-0 items-center gap-2">
+            {data && (
+              <button
+                type="button"
+                onClick={() => setStatusMenuOpen((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-extrabold shadow ${
+                  isAvailable
+                    ? "bg-emerald-700 text-white"
+                    : isOnRoute
+                      ? "bg-sky-700 text-white"
+                      : "bg-slate-800 text-slate-100"
+                }`}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    isAvailable ? "bg-emerald-300" : isOnRoute ? "bg-sky-300" : "bg-rose-400"
+                  }`}
+                />
+                {isAvailable ? "Disponível" : isOnRoute ? "Em Rota" : "Offline"}
+                <ChevronDown className="h-3.5 w-3.5 opacity-80" />
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setActiveTab(data?.occurrences.length ? "occurrences" : "route")}
+              className="relative rounded-full p-1.5 text-white hover:bg-white/15"
+              aria-label="Notificações e Ocorrências"
+            >
+              <Bell className="h-5 w-5" />
+              {(pendingAlertsCount > 0 || chatCount > 0) && (
+                <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-950 px-1 text-[10px] font-black text-white ring-2 ring-red-600">
+                  {pendingAlertsCount > 0 ? pendingAlertsCount : chatCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setDrawerOpen((v) => !v)}
+              className="rounded-full p-1.5 text-white hover:bg-white/15"
+              aria-label="Menu do aplicativo"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+
+            {statusMenuOpen && data && (
+              <div className="absolute right-12 top-11 z-40 w-44 rounded-xl border border-slate-200 bg-white p-1.5 text-xs text-slate-800 shadow-xl">
+                <button
+                  type="button"
+                  onClick={() => void toggleAvailability("Available")}
+                  className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left font-bold hover:bg-emerald-50"
+                >
+                  <span className="h-2.5 w-2.5 rounded-full bg-emerald-600" /> Ficar Disponível
+                </button>
+                {!isOnRoute && (
+                  <button
+                    type="button"
+                    onClick={() => void toggleAvailability("Offline")}
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left font-bold text-rose-700 hover:bg-rose-50"
+                  >
+                    <span className="h-2.5 w-2.5 rounded-full bg-rose-600" /> Ficar Offline
+                  </button>
+                )}
+              </div>
+            )}
+
+            {drawerOpen && (
+              <div className="absolute right-0 top-11 z-40 w-56 rounded-2xl border border-slate-200 bg-white p-2 text-xs text-slate-800 shadow-2xl">
+                <div className="flex items-center justify-between border-b border-slate-100 px-2.5 py-2">
+                  <span className="font-extrabold text-slate-900">{data?.courier.fullName || "Entregador"}</span>
+                  <button type="button" onClick={() => setDrawerOpen(false)} className="text-slate-400 hover:text-slate-700">
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDrawerOpen(false);
+                    void loadDashboard();
+                  }}
+                  className="mt-1 flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-bold hover:bg-slate-100"
+                >
+                  <RefreshCw className="h-3.5 w-3.5 text-sky-600" /> Atualizar Painel
+                </button>
+                {!isInstalledStandalone && (
+                  <button
+                    type="button"
+                    onClick={() => void handleInstallAsApp()}
+                    className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-red-700 hover:bg-red-50"
+                  >
+                    <Download className="h-3.5 w-3.5" /> {canPromptInstall ? "Instalar como App" : "Adicionar à Tela Inicial"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-left font-bold text-rose-700 hover:bg-rose-50"
+                >
+                  <LogOut className="h-3.5 w-3.5" /> Sair da Sessão
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <main className="mx-auto -mt-2 max-w-lg space-y-3 px-3">
         {loading && (
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-sm font-semibold text-slate-500">
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-sm font-semibold text-slate-500 shadow-sm">
             Carregando painel do entregador...
           </div>
         )}
 
         {errorMsg && (
-          <div className="space-y-3 rounded-2xl border border-rose-200 bg-rose-50 p-5 text-sm font-bold text-rose-900">
+          <div className="space-y-3 rounded-2xl border border-rose-200 bg-rose-50 p-5 text-sm font-bold text-rose-900 shadow-sm">
             <p>{errorMsg}</p>
             <div className="flex flex-wrap gap-2 pt-1 text-xs">
               <button
                 type="button"
-                onClick={() => {
-                  const s = loadSession();
-                  const targetSlug = s?.storeSlug?.trim();
-                  clearSession();
-                  window.location.href = targetSlug ? `/portal/${encodeURIComponent(targetSlug)}?online=1` : "/login";
-                }}
+                onClick={handleLogout}
                 className="rounded-xl bg-slate-900 px-3.5 py-2 font-extrabold text-white hover:bg-slate-800"
               >
                 Trocar de Conta (Entrar como Motoboy)
               </button>
-              <a
-                href="/pedidos"
-                className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-bold text-slate-700 hover:bg-slate-100"
-              >
+              <a href="/pedidos" className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 font-bold text-slate-700 hover:bg-slate-100">
                 Voltar para Pedidos
               </a>
             </div>
@@ -449,105 +751,131 @@ export default function EntregadorDashboardPage() {
         )}
 
         {feedback && (
-          <div className="flex items-center justify-between rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-900">
+          <div className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-900 shadow-sm">
             <span>{feedback}</span>
-            <button type="button" onClick={() => setFeedback(null)} className="underline">Ok</button>
+            <button type="button" onClick={() => setFeedback(null)} className="shrink-0 underline">
+              Ok
+            </button>
           </div>
         )}
 
         {data && (
           <>
-            {/* Card Status Motoboy & GPS Real */}
-            <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+            {/* 3 Summary Metrics Card (Rotas / Conversas / Histórico) */}
+            <div className="grid grid-cols-3 divide-x divide-slate-200 rounded-2xl border border-slate-200 bg-white py-3 shadow-sm">
+              <button
+                type="button"
+                onClick={() => setActiveTab("route")}
+                className="flex items-center justify-center gap-2.5 px-2 text-left transition hover:bg-slate-50"
+              >
+                <Truck className="h-6 w-6 text-red-600" />
                 <div>
-                  <p className="text-xs font-bold uppercase text-slate-400">Frota Própria · {data.storeName}</p>
-                  <h1 className="text-lg font-extrabold text-slate-900">{data.courier.fullName}</h1>
-                  <p className="text-xs text-slate-500">
-                    {data.courier.vehicleType} {data.courier.licensePlate ? `· ${data.courier.licensePlate}` : ""} · Status:{" "}
-                    <strong className="text-slate-900">{data.courier.status}</strong>
+                  <div className="text-lg font-black leading-none text-slate-900">{activeRoutesCount}</div>
+                  <div className="text-[11px] font-semibold text-slate-500">Rotas</div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab("chat")}
+                className="flex items-center justify-center gap-2.5 px-2 text-left transition hover:bg-slate-50"
+              >
+                <MessageSquare className="h-6 w-6 text-blue-600" />
+                <div>
+                  <div className="text-lg font-black leading-none text-slate-900">{chatCount}</div>
+                  <div className="text-[11px] font-semibold text-slate-500">Conversas</div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab("history")}
+                className="flex items-center justify-center gap-2.5 px-2 text-left transition hover:bg-slate-50"
+              >
+                <History className="h-6 w-6 text-blue-700" />
+                <div>
+                  <div className="text-lg font-black leading-none text-slate-900">{historyCount}</div>
+                  <div className="text-[11px] font-semibold text-slate-500">Histórico</div>
+                </div>
+              </button>
+            </div>
+
+            {/* GPS Status Bar */}
+            <div
+              className={`flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 shadow-sm ${
+                gpsEnabled
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-950"
+                  : "border-slate-200 bg-white text-slate-700"
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <MapPin className={`h-6 w-6 shrink-0 ${gpsEnabled ? "text-emerald-700" : "text-slate-400"}`} />
+                <div className="min-w-0">
+                  <p className="text-sm font-extrabold leading-tight">
+                    {gpsEnabled ? "GPS Ativo" : "GPS Pausado"}
+                  </p>
+                  <p className="truncate text-[11px] text-slate-600">
+                    {gpsEnabled
+                      ? `${lastCoords?.accuracy ? `Precisão: ± ${Math.round(lastCoords.accuracy)} m · ` : ""}Última atualização: ${lastUpdateTimeLabel}`
+                      : gpsPermission === "denied"
+                        ? "Permissão GPS bloqueada no aparelho"
+                        : lastCoords
+                          ? `Última atualização: ${lastUpdateTimeLabel}`
+                          : "Toque em Ativar GPS para enviar sua posição"}
                   </p>
                 </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  {(data.courier.status === "Offline" || !gpsEnabled) && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        if (data.courier.status === "Offline") {
-                          await toggleAvailability("Available");
-                        }
-                        setGpsEnabled(true);
-                      }}
-                      className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-extrabold text-white shadow hover:bg-emerald-700"
-                    >
-                      <Power className="h-3.5 w-3.5" /> Ficar Online + GPS
-                    </button>
-                  )}
-                  {data.courier.status !== "Offline" && data.courier.status !== "OnRoute" && (
-                    <button type="button" onClick={() => void toggleAvailability("Offline")} className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50">
-                      <Power className="h-3.5 w-3.5" /> Ficar Offline
-                    </button>
-                  )}
-                  <button type="button" onClick={() => void loadDashboard()} aria-label="Atualizar painel" className="rounded-xl border border-slate-200 p-2 text-slate-600 hover:bg-slate-100">
-                    <RefreshCw className="h-4 w-4" />
-                  </button>
-                </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50 px-3 py-2.5 text-xs">
-                <div className="flex items-center gap-2">
-                  <Radio className={`h-4 w-4 ${gpsEnabled ? "animate-pulse text-emerald-600" : "text-slate-400"}`} />
-                  <div>
-                    <p className="font-bold text-slate-800">
-                      {gpsEnabled ? "GPS Ao Vivo Ativo (envio automático)" : "Compartilhamento GPS Pausado"}
-                    </p>
-                    <p className="text-[11px] text-slate-500">
-                      {lastCoords
-                        ? `Última posição: ${lastCoords.lat.toFixed(5)}, ${lastCoords.lng.toFixed(5)}`
-                        : gpsPermission === "denied"
-                          ? "Permissão GPS bloqueada no aparelho"
-                          : "Ative ao iniciar o expediente ou sair para entrega"}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  {offlineQueueCount > 0 && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-900">
-                      <WifiOff className="h-3 w-3" /> {offlineQueueCount} em fila offline
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setGpsEnabled((g) => !g)}
-                    className={`rounded-xl px-3 py-1.5 font-extrabold ${
-                      gpsEnabled ? "bg-rose-100 text-rose-800 hover:bg-rose-200" : "bg-sky-600 text-white hover:bg-sky-700"
-                    }`}
-                  >
-                    {gpsEnabled ? "Pausar GPS" : "Ativar GPS Real"}
-                  </button>
-                </div>
+              <div className="flex shrink-0 items-center gap-2">
+                {offlineQueueCount > 0 && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-900">
+                    <WifiOff className="h-3 w-3" /> {offlineQueueCount}
+                  </span>
+                )}
+                <Signal className={`h-6 w-6 ${gpsEnabled ? "text-emerald-600" : "text-slate-300"}`} />
               </div>
             </div>
 
-            {/* Navegação mobile entre Entregas / Chat / Histórico */}
-            <div className="grid grid-cols-3 gap-2 rounded-2xl border border-slate-200 bg-white p-1.5 text-xs shadow-sm">
-              <button type="button" onClick={() => setActiveTab("route")} className={`flex items-center justify-center gap-1 rounded-xl py-2 font-extrabold ${activeTab === "route" ? "bg-slate-900 text-white" : "text-slate-600"}`}>
-                <Truck className="h-3.5 w-3.5" /> Rota Atual
+            {/* Dual Main Action Buttons */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setGpsEnabled((g) => !g)}
+                className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white py-3 text-sm font-extrabold text-slate-800 shadow-sm hover:bg-slate-50"
+              >
+                {gpsEnabled ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 text-emerald-600" />}
+                {gpsEnabled ? "Pausar GPS" : "Ativar GPS Real"}
               </button>
-              <button type="button" onClick={() => setActiveTab("chat")} className={`flex items-center justify-center gap-1 rounded-xl py-2 font-extrabold ${activeTab === "chat" ? "bg-slate-900 text-white" : "text-slate-600"}`}>
-                <MessageSquare className="h-3.5 w-3.5" /> Chat Loja ({data.chatMessages.length})
-              </button>
-              <button type="button" onClick={() => setActiveTab("history")} className={`flex items-center justify-center gap-1 rounded-xl py-2 font-extrabold ${activeTab === "history" ? "bg-slate-900 text-white" : "text-slate-600"}`}>
-                <History className="h-3.5 w-3.5" /> Histórico ({data.recentRuns.length})
-              </button>
+
+              {data.courier.status === "Offline" ? (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await toggleAvailability("Available");
+                    setGpsEnabled(true);
+                  }}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-emerald-600 py-3 text-sm font-extrabold text-white shadow-sm hover:bg-emerald-700"
+                >
+                  <Power className="h-4 w-4" /> Ficar Online + GPS
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isOnRoute}
+                  onClick={() => void toggleAvailability("Offline")}
+                  className="flex items-center justify-center gap-2 rounded-xl bg-red-600 py-3 text-sm font-extrabold text-white shadow-sm hover:bg-red-700 disabled:opacity-50"
+                  title={isOnRoute ? "Finalize sua rota em andamento antes de ficar offline" : "Ficar Offline"}
+                >
+                  <Ban className="h-4 w-4" /> Ficar Offline
+                </button>
+              )}
             </div>
 
-            {/* ABA ROTA ATUAL */}
+            {/* ABA ROTAS */}
             {activeTab === "route" && (
               activeRun ? (
                 <div className="space-y-3">
-                  <div className="rounded-2xl border border-violet-200 bg-violet-950 p-4 text-white shadow">
+                  <div className="rounded-2xl border border-red-200 bg-slate-900 p-4 text-white shadow">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
                         <span className="font-mono text-sm font-black text-amber-300">{activeRun.runCode}</span>
@@ -573,7 +901,7 @@ export default function EntregadorDashboardPage() {
                     const isPending = stop.status === "Pending";
                     const stopMapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(stop.destinationAddress)}`;
                     return (
-                      <div key={stop.id} className={`rounded-2xl border bg-white p-4 shadow-sm space-y-3 ${isPending ? "border-slate-200" : "border-emerald-200 opacity-85"}`}>
+                      <div key={stop.id} className={`space-y-3 rounded-2xl border bg-white p-4 shadow-sm ${isPending ? "border-slate-200" : "border-emerald-200 opacity-85"}`}>
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div>
                             <div className="flex flex-wrap items-center gap-2">
@@ -584,7 +912,7 @@ export default function EntregadorDashboardPage() {
                               </span>
                             </div>
                             <p className="mt-1 text-sm font-bold text-slate-900">{stop.customerName}</p>
-                            <p className="text-xs text-slate-600 flex items-start gap-1">
+                            <p className="flex items-start gap-1 text-xs text-slate-600">
                               <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-500" />
                               {stop.destinationAddress}
                             </p>
@@ -609,7 +937,7 @@ export default function EntregadorDashboardPage() {
                         </div>
 
                         {isPending && (
-                          <div className="border-t border-slate-100 pt-3 space-y-2.5 text-xs">
+                          <div className="space-y-2.5 border-t border-slate-100 pt-3 text-xs">
                             <div className="grid gap-2 sm:grid-cols-2">
                               {data.requireDeliveryPin && (
                                 <input
@@ -629,7 +957,7 @@ export default function EntregadorDashboardPage() {
                             </div>
 
                             {data.requireDeliveryPhoto && (
-                              <label className="flex items-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-2 font-bold text-slate-700 cursor-pointer">
+                              <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3 py-2 font-bold text-slate-700">
                                 <Camera className="h-4 w-4 text-slate-500" />
                                 <span>{photos[stop.id] ? "Foto anexada ✓" : "Anexar foto comprovante"}</span>
                                 <input
@@ -666,7 +994,7 @@ export default function EntregadorDashboardPage() {
                             </div>
 
                             {occStopId === stop.id && (
-                              <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3 space-y-2">
+                              <div className="space-y-2 rounded-xl border border-rose-200 bg-rose-50/70 p-3">
                                 <select value={occReason} onChange={(e) => setOccReason(e.target.value)} className="w-full rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 font-bold">
                                   <option value="1">Cliente ausente</option>
                                   <option value="2">Endereço incorreto</option>
@@ -690,22 +1018,72 @@ export default function EntregadorDashboardPage() {
                   })}
                 </div>
               ) : (
-                <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
-                  Nenhuma rota atribuída a você no momento. Mantenha seu status como <strong>Disponível</strong> para receber a próxima saída!
+                <div className="rounded-2xl border border-slate-200 bg-white px-6 py-7 text-center shadow-sm">
+                  <CourierEmptyBikeIllustration />
+                  <h2 className="mt-2 text-lg font-extrabold text-slate-900">Nenhuma entrega atribuída</h2>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-500">
+                    Você receberá uma notificação quando a loja atribuir uma nova entrega.
+                  </p>
                 </div>
               )
             )}
 
-            {/* ABA CHAT COM A LOJA */}
+            {/* Quick 4-button grid below empty/route state (matching visual) */}
+            {activeTab === "route" && (
+              <div className="grid grid-cols-4 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("chat")}
+                  className="flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-slate-200 bg-white px-1 py-3 text-center shadow-sm hover:bg-slate-50"
+                >
+                  <MessageSquare className="h-6 w-6 text-blue-900" />
+                  <span className="text-[11px] font-bold leading-tight text-slate-800">Chat com a Loja</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (activeRun && fullMapsUrl !== "#") {
+                      window.open(fullMapsUrl, "_blank", "noopener,noreferrer");
+                    } else {
+                      void loadDashboard();
+                      setFeedback(activeRun ? "Abrindo rotas..." : "Nenhuma rota ativa no momento.");
+                    }
+                  }}
+                  className="flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-slate-200 bg-white px-1 py-3 text-center shadow-sm hover:bg-slate-50"
+                >
+                  <Navigation className="h-6 w-6 text-blue-600" />
+                  <span className="text-[11px] font-bold leading-tight text-slate-800">Ver Rotas</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("occurrences")}
+                  className="flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-slate-200 bg-white px-1 py-3 text-center shadow-sm hover:bg-slate-50"
+                >
+                  <AlertTriangle className="h-6 w-6 text-red-600" />
+                  <span className="text-[11px] font-bold leading-tight text-slate-800">Ocorrências</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={isOnRoute}
+                  onClick={() => void toggleAvailability("Offline")}
+                  className="flex flex-col items-center justify-center gap-1.5 rounded-2xl border border-slate-200 bg-white px-1 py-3 text-center shadow-sm hover:bg-slate-50 disabled:opacity-50"
+                >
+                  <Clock className="h-6 w-6 text-blue-900" />
+                  <span className="text-[11px] font-bold leading-tight text-slate-800">Encerrar Expediente</span>
+                </button>
+              </div>
+            )}
+
+            {/* ABA CONVERSAS / CHAT */}
             {activeTab === "chat" && (
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3 text-xs">
-                <h2 className="text-sm font-extrabold text-slate-900">Comunicação Direta com a Central / Despacho</h2>
+              <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 text-xs shadow-sm">
+                <h2 className="text-sm font-extrabold text-slate-900">Chat com a Loja / Despacho</h2>
                 <div className="max-h-72 space-y-2 overflow-y-auto rounded-xl bg-slate-50 p-3">
                   {data.chatMessages.length === 0 ? (
                     <p className="text-center text-slate-400">Sem mensagens ainda.</p>
                   ) : (
                     data.chatMessages.map((m) => (
-                      <div key={m.id} className={`rounded-xl p-2.5 ${m.senderRole === "Motoboy" ? "ml-6 bg-emerald-600 text-white" : "mr-6 border border-slate-200 bg-white text-slate-900"}`}>
+                      <div key={m.id} className={`rounded-xl p-2.5 ${m.senderRole === "Motoboy" ? "ml-6 bg-red-600 text-white" : "mr-6 border border-slate-200 bg-white text-slate-900"}`}>
                         <div className="flex items-center justify-between text-[10px] opacity-80">
                           <span className="font-bold">{m.senderRole}</span>
                           <span>{new Date(m.sentAtUtc).toLocaleTimeString("pt-BR")}</span>
@@ -717,22 +1095,106 @@ export default function EntregadorDashboardPage() {
                 </div>
                 <form onSubmit={handleSendChat} className="flex gap-2">
                   <input value={chatMsg} onChange={(e) => setChatMsg(e.target.value)} placeholder="Enviar mensagem para a loja..." className="flex-1 rounded-xl border border-slate-300 px-3 py-2" />
-                  <button type="submit" disabled={sendingChat} className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-4 py-2 font-extrabold text-white">
+                  <button type="submit" disabled={sendingChat} className="inline-flex items-center gap-1 rounded-xl bg-red-600 px-4 py-2 font-extrabold text-white hover:bg-red-700">
                     <Send className="h-3.5 w-3.5" /> Enviar
                   </button>
                 </form>
               </div>
             )}
 
-            {/* ABA HISTÓRICO PRÓPRIO */}
+            {/* ABA HISTÓRICO COM FILTRO POR DATA E DOWNLOAD PDF */}
             {activeTab === "history" && (
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm space-y-3 text-xs">
-                <h2 className="text-sm font-extrabold text-slate-900">Minhas Corridas & Ganhos (Últimos 30 dias)</h2>
-                {data.recentRuns.length === 0 ? (
-                  <p className="text-slate-500">Nenhuma corrida anterior registrada nos últimos 30 dias.</p>
+              <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 text-xs shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-extrabold text-slate-900">Histórico de Corridas & Ganhos</h2>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      downloadCourierHistoryPdf({
+                        storeName: data.storeName,
+                        storeCnpj: data.storeCnpj,
+                        courierName: data.courier.fullName,
+                        fromDate: historyFrom,
+                        toDate: historyTo,
+                        runs: displayedHistoryRuns
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-3 py-2 text-xs font-extrabold text-white shadow hover:bg-red-700"
+                  >
+                    <FileDown className="h-4 w-4" /> Baixar PDF
+                  </button>
+                </div>
+
+                {/* Filtros de Data + Atalhos */}
+                <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                  <div className="grid grid-cols-2 gap-2">
+                    <label className="block">
+                      <span className="text-[10px] font-bold uppercase text-slate-500">De</span>
+                      <input
+                        type="date"
+                        value={historyFrom}
+                        onChange={(e) => setHistoryFrom(e.target.value)}
+                        className="mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-900"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="text-[10px] font-bold uppercase text-slate-500">Até</span>
+                      <input
+                        type="date"
+                        value={historyTo}
+                        onChange={(e) => setHistoryTo(e.target.value)}
+                        className="mt-0.5 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-900"
+                      />
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      { label: "Hoje", days: 0 },
+                      { label: "7 dias", days: 7 },
+                      { label: "30 dias", days: 30 },
+                      { label: "90 dias", days: 90 }
+                    ].map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => {
+                          const end = new Date();
+                          const start = new Date();
+                          start.setDate(end.getDate() - preset.days);
+                          setHistoryFrom(formatLocalYmd(start));
+                          setHistoryTo(formatLocalYmd(end));
+                        }}
+                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Resumo do período */}
+                <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-900 p-3 text-white">
+                  <div>
+                    <div className="text-[10px] text-slate-300">Corridas / Entregas</div>
+                    <div className="text-sm font-black">{historyTotals.runs} / {historyTotals.delivered}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-slate-300">Distância</div>
+                    <div className="text-sm font-black">{historyTotals.km.toFixed(1)} km</div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-[10px] text-slate-300">Total Ganho</div>
+                    <div className="text-sm font-black text-emerald-400">R$ {historyTotals.commission.toFixed(2)}</div>
+                  </div>
+                </div>
+
+                {historyLoading ? (
+                  <p className="py-4 text-center text-slate-500">Filtrando corridas por data...</p>
+                ) : displayedHistoryRuns.length === 0 ? (
+                  <p className="py-4 text-center text-slate-500">Nenhuma corrida registrada no período selecionado.</p>
                 ) : (
                   <div className="space-y-2">
-                    {data.recentRuns.map((r) => (
+                    {displayedHistoryRuns.map((r) => (
                       <div key={r.id} className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3 py-2.5">
                         <div>
                           <p className="font-mono font-extrabold text-slate-900">{r.runCode} · {r.status}</p>
@@ -749,9 +1211,146 @@ export default function EntregadorDashboardPage() {
                 )}
               </div>
             )}
+
+            {/* ABA OCORRÊNCIAS */}
+            {activeTab === "occurrences" && (
+              <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 text-xs shadow-sm">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-extrabold text-slate-900">Minhas Ocorrências ({data.occurrences.length})</h2>
+                  <button type="button" onClick={() => setActiveTab("route")} className="font-bold text-red-600 underline">
+                    Voltar às Rotas
+                  </button>
+                </div>
+                {data.occurrences.length === 0 ? (
+                  <p className="py-4 text-center text-slate-500">Nenhuma ocorrência registrada.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {data.occurrences.map((occ) => (
+                      <div key={occ.id} className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono font-extrabold text-slate-900">{occ.orderNumber}</span>
+                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">{occ.status}</span>
+                        </div>
+                        <p className="mt-1 font-bold text-slate-800">{occ.reasonLabel}</p>
+                        {occ.details && <p className="text-[11px] text-slate-600">{occ.details}</p>}
+                        <p className="mt-1 text-[10px] text-slate-400">{new Date(occ.occurredAtUtc).toLocaleString("pt-BR")}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* ABA PERFIL */}
+            {activeTab === "profile" && (
+              <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 text-xs shadow-sm">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-full bg-red-100 text-red-700">
+                    <User className="h-6 w-6" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-extrabold text-slate-900">{data.courier.fullName}</h2>
+                    <p className="text-[11px] text-slate-500">{data.storeName} · Frota Própria</p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 rounded-xl bg-slate-50 p-3">
+                  <div>
+                    <span className="text-[10px] font-bold uppercase text-slate-400">Telefone</span>
+                    <p className="font-bold text-slate-800">{data.courier.phone || "-"}</p>
+                  </div>
+                  <div>
+                    <span className="text-[10px] font-bold uppercase text-slate-400">Veículo / Placa</span>
+                    <p className="font-bold text-slate-800">
+                      {data.courier.vehicleType} {data.courier.licensePlate ? `· ${data.courier.licensePlate}` : ""}
+                    </p>
+                  </div>
+                </div>
+
+                {!isInstalledStandalone && (
+                  <button
+                    type="button"
+                    onClick={() => void handleInstallAsApp()}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-slate-900 py-2.5 text-xs font-extrabold text-white hover:bg-slate-800"
+                  >
+                    <Download className="h-4 w-4" /> {canPromptInstall ? "Instalar App no Celular" : "Como Instalar como App"}
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-rose-300 bg-rose-50 py-2.5 text-xs font-extrabold text-rose-800 hover:bg-rose-100"
+                >
+                  <LogOut className="h-4 w-4" /> Sair da Sessão
+                </button>
+              </div>
+            )}
           </>
         )}
-      </div>
-    </StoreBrandShell>
+      </main>
+
+      {/* Bottom Fixed App Navigation Bar */}
+      <nav className="fixed bottom-0 left-0 right-0 z-30 border-t border-slate-200 bg-white px-2 py-1.5 shadow-[0_-4px_16px_rgba(0,0,0,0.06)]">
+        <div className="mx-auto grid max-w-lg grid-cols-4 gap-1">
+          <button
+            type="button"
+            onClick={() => setActiveTab("route")}
+            className={`flex flex-col items-center justify-center gap-0.5 rounded-2xl py-2 text-[11px] font-extrabold transition ${
+              activeTab === "route" || activeTab === "occurrences"
+                ? "bg-red-600 text-white shadow-sm"
+                : "text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            <Truck className="h-5 w-5" />
+            <span>Rotas</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("chat")}
+            className={`relative flex flex-col items-center justify-center gap-0.5 rounded-2xl py-2 text-[11px] font-extrabold transition ${
+              activeTab === "chat"
+                ? "bg-red-600 text-white shadow-sm"
+                : "text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            <MessageSquare className="h-5 w-5" />
+            <span>Conversas</span>
+            {chatCount > 0 && activeTab !== "chat" && (
+              <span className="absolute right-5 top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-600 px-1 text-[9px] font-black text-white">
+                {chatCount}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("history")}
+            className={`flex flex-col items-center justify-center gap-0.5 rounded-2xl py-2 text-[11px] font-extrabold transition ${
+              activeTab === "history"
+                ? "bg-red-600 text-white shadow-sm"
+                : "text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            <History className="h-5 w-5" />
+            <span>Histórico</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab("profile")}
+            className={`flex flex-col items-center justify-center gap-0.5 rounded-2xl py-2 text-[11px] font-extrabold transition ${
+              activeTab === "profile"
+                ? "bg-red-600 text-white shadow-sm"
+                : "text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            <User className="h-5 w-5" />
+            <span>Perfil</span>
+          </button>
+        </div>
+      </nav>
+    </div>
   );
 }

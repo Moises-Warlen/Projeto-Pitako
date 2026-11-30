@@ -1014,7 +1014,14 @@ public static class PitakoOperationsEndpoints
             });
         });
 
-        delivery.MapPost("/dispatch-runs/optimize", async (OptimizeDispatchRunReq req, ApiSecurityGuard guard, CourierDispatchAndGpsService svc, HttpContext http, CancellationToken ct) =>
+        delivery.MapPost("/dispatch-runs/optimize", async (
+            OptimizeDispatchRunReq req,
+            ApiSecurityGuard guard,
+            CourierDispatchAndGpsService svc,
+            IOrderRealtimeNotifier realtimeNotifier,
+            IClock clock,
+            HttpContext http,
+            CancellationToken ct) =>
         {
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Create, ct);
             if (err is not null) return err;
@@ -1031,6 +1038,7 @@ public static class PitakoOperationsEndpoints
             var res = await svc.CreateAndOptimizeDispatchRunAsync(user!, req.CourierId, req.OriginLatitude, req.OriginLongitude, stops, req.Notes, ct);
             if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
             var r = res.Value;
+            await realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(r.TenantId, r.Id, r.RunCode, "DispatchRunOptimized", OrderStatus.Ready, clock.UtcNow), ct);
             return Results.Created($"/api/v1/delivery/dispatch-runs/{r.Id}", new
             {
                 r.Id,
@@ -1063,6 +1071,7 @@ public static class PitakoOperationsEndpoints
             IDeliveryDispatchRunRepository runRepo,
             IOrderRepository orderRepo,
             OrderManagementService orderSvc,
+            IOrderRealtimeNotifier realtimeNotifier,
             IDeliveryHubRepository hubRepo,
             IGlobalSettingRepository settingRepo,
             ITenantRepository tenantRepo,
@@ -1082,6 +1091,7 @@ public static class PitakoOperationsEndpoints
             if (startRes.IsFailure) return ApiSecurityGuard.ProblemFromError(startRes.Error);
 
             var tenantId = user!.TenantId ?? Guid.Empty;
+            await realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(tenantId, runId, string.Empty, "DispatchRunStarted", OrderStatus.Dispatched, clock.UtcNow), ct);
             var hubState = await DeliveryHubPersistenceHelper.LoadAsync(hubRepo, settingRepo, tenantId, clock.UtcNow, ct);
 
             var run = await runRepo.FindByIdAsync(runId, ct);

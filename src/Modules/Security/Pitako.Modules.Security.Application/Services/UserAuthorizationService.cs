@@ -351,6 +351,76 @@ public sealed class UserAuthorizationService
         return Result.Success();
     }
 
+    public async Task<Result> DeleteEstablishmentUserAsync(
+        User actor,
+        Guid targetUserId,
+        string? ipAddress = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        var utcNow = _clock.UtcNow;
+
+        var targetUser = await _userRepository.FindByIdAsync(targetUserId, cancellationToken);
+        if (targetUser is null)
+            return Result.Failure(Error.NotFound("User.NotFound", "Usuário alvo não encontrado."));
+
+        if (targetUser.Scope != UserScope.Establishment || targetUser.TenantId is null)
+        {
+            await _auditRepository.AddAsync(new SecurityAuditLog(
+                Guid.NewGuid(), SecurityEventType.UnauthorizedMasterAccessAttempt, actor.Scope, actor.TenantId,
+                actor.Id, targetUser.Id, actor.NormalizedEmail, ipAddress, false,
+                "Tentativa de excluir usuário SaaS via fluxo de estabelecimento.", utcNow), cancellationToken);
+            await _userRepository.SaveChangesAsync(cancellationToken);
+
+            return Result.Failure(Error.Forbidden("Security.MasterAccessDenied", "Usuário SaaS não pode ser excluído pelo fluxo de estabelecimento."));
+        }
+
+        if (actor.Scope == UserScope.Establishment)
+        {
+            TenantGuard.EnsureOwnership(_tenantContext, targetUser.TenantId.Value);
+            if (actor.TenantId != targetUser.TenantId)
+            {
+                await RecordCrossTenantAttemptAsync(actor, targetUser.TenantId.Value, "Tentativa de excluir usuário de outro estabelecimento.", ipAddress, utcNow, cancellationToken);
+                throw new CrossTenantAccessException(actor.TenantId, targetUser.TenantId, "Administrador de uma loja não pode excluir usuários de outra loja.");
+            }
+
+            if (!actor.HasPermission(SystemModules.Security, PermissionAction.Delete) &&
+                !actor.HasPermission(SystemModules.Security, PermissionAction.Administer))
+            {
+                return Result.Failure(Error.Forbidden("Security.UserDeleteForbidden", "Permissão insuficiente para excluir usuários da loja."));
+            }
+        }
+        else if (!actor.HasPermission(SystemModules.MasterPanel, PermissionAction.Administer) &&
+                 !actor.HasPermission(SystemModules.Security, PermissionAction.Delete))
+        {
+            return Result.Failure(Error.Forbidden("Security.MasterAccessDenied", "Permissão insuficiente para excluir usuários da loja."));
+        }
+
+        if (targetUser.Id == actor.Id)
+            return Result.Failure(Error.Validation("User.SelfDeleteForbidden", "Você não pode excluir seu próprio usuário."));
+
+        if (targetUser.EstablishmentRole == EstablishmentRole.Administrator && targetUser.IsActive)
+        {
+            var tenantUsers = await _userRepository.ListByTenantAsync(targetUser.TenantId.Value, cancellationToken);
+            var hasAnotherActiveAdmin = tenantUsers.Any(u =>
+                u.Id != targetUser.Id &&
+                u.IsActive &&
+                u.EstablishmentRole == EstablishmentRole.Administrator);
+            if (!hasAnotherActiveAdmin)
+                return Result.Failure(Error.Validation("User.LastAdminDeleteForbidden", "Não é possível excluir o único administrador ativo da loja."));
+        }
+
+        await _auditRepository.AddAsync(new SecurityAuditLog(
+            Guid.NewGuid(), SecurityEventType.PermissionsUpdated, UserScope.Establishment, targetUser.TenantId,
+            actor.Id, targetUser.Id, targetUser.NormalizedEmail, ipAddress, true,
+            $"Usuário da loja excluído: {targetUser.FullName} ({targetUser.NormalizedEmail}).", utcNow), cancellationToken);
+
+        _userRepository.Remove(targetUser);
+        await _userRepository.SaveChangesAsync(cancellationToken);
+
+        return Result.Success();
+    }
+
     private async Task RecordCrossTenantAttemptAsync(
         User actor,
         Guid targetTenantId,

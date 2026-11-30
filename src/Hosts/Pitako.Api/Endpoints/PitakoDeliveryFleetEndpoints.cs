@@ -54,7 +54,9 @@ public sealed record ResolveOccurrenceReq(DeliveryOccurrenceResolution Resolutio
 public sealed record AddAdjustmentReq(Guid CourierId, DeliveryAdjustmentKind Kind, decimal Amount, string Description);
 public sealed record CloseSettlementReq(Guid CourierId, DateTimeOffset PeriodStartUtc, DateTimeOffset PeriodEndUtc, string? Notes = null);
 public sealed record MarkSettlementPaidReq(string? Notes = null);
-public sealed record GeocodeAddressReq(string Address, string? Neighborhood = null, string? City = null, string? ZipCode = null);
+public sealed record GeocodeAddressReq(string Address, string? Neighborhood = null, string? City = null, string? ZipCode = null, Guid? OrderId = null);
+public sealed record RouteWaypointReq(double Latitude, double Longitude);
+public sealed record ComputeRouteGeometryReq(double OriginLatitude, double OriginLongitude, IReadOnlyList<RouteWaypointReq> Waypoints);
 public sealed record SaveMasterMapsSettingsReq(string? GoogleMapsApiKey, string? ProviderMode = "GoogleWithOsmFallback");
 
 public sealed record UnifiedCourierSettlementRow(
@@ -306,6 +308,112 @@ internal static class DeliveryGeocodingHelper
         }
 
         return null;
+    }
+
+    public static List<(double Latitude, double Longitude)> DecodeGooglePolyline(string encoded)
+    {
+        var points = new List<(double Latitude, double Longitude)>();
+        if (string.IsNullOrWhiteSpace(encoded)) return points;
+        int index = 0, lat = 0, lng = 0;
+        while (index < encoded.Length)
+        {
+            int b, shift = 0, result = 0;
+            do
+            {
+                b = encoded[index++] - 63;
+                result |= (b & 0x1f) << shift;
+                shift += 5;
+            } while (b >= 0x20 && index < encoded.Length);
+            lat += (result & 1) != 0 ? ~(result >> 1) : (result >> 1);
+
+            if (index >= encoded.Length) break;
+            shift = 0; result = 0;
+            do
+            {
+                b = encoded[index++] - 63;
+                result |= (b & 0x1f) << shift;
+                shift += 5;
+            } while (b >= 0x20 && index < encoded.Length);
+            lng += (result & 1) != 0 ? ~(result >> 1) : (result >> 1);
+
+            points.Add((Math.Round(lat / 1e5, 6), Math.Round(lng / 1e5, 6)));
+        }
+        return points;
+    }
+
+    public static async Task<(IReadOnlyList<(double Latitude, double Longitude)> Points, string Provider)> TryComputeStreetGeometryAsync(
+        (double Latitude, double Longitude) origin,
+        IReadOnlyList<(double Latitude, double Longitude)> waypoints,
+        IGlobalSettingRepository settingRepo,
+        IWhatsAppSecretProtector protector,
+        IConfiguration configuration,
+        CancellationToken ct)
+    {
+        var ordered = new List<(double Latitude, double Longitude)>(waypoints.Count + 1) { origin };
+        ordered.AddRange(waypoints);
+        if (waypoints.Count == 0)
+            return (ordered, "DirectWaypoints");
+
+        var googleKey = await ResolveGoogleMapsKeyAsync(settingRepo, protector, configuration, ct);
+        if (!string.IsNullOrWhiteSpace(googleKey))
+        {
+            try
+            {
+                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+                var dest = waypoints[^1];
+                var via = waypoints.Count > 1
+                    ? "&waypoints=" + Uri.EscapeDataString(string.Join("|", waypoints.Take(waypoints.Count - 1).Select(w =>
+                        $"{w.Latitude.ToString(System.Globalization.CultureInfo.InvariantCulture)},{w.Longitude.ToString(System.Globalization.CultureInfo.InvariantCulture)}")))
+                    : string.Empty;
+                var origStr = $"{origin.Latitude.ToString(System.Globalization.CultureInfo.InvariantCulture)},{origin.Longitude.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+                var destStr = $"{dest.Latitude.ToString(System.Globalization.CultureInfo.InvariantCulture)},{dest.Longitude.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+                var url = $"https://maps.googleapis.com/maps/api/directions/json?origin={origStr}&destination={destStr}{via}&mode=driving&key={Uri.EscapeDataString(googleKey)}";
+                var json = await http.GetFromJsonAsync<JsonElement>(url, ct);
+                if (json.TryGetProperty("status", out var st) && st.GetString() == "OK" &&
+                    json.TryGetProperty("routes", out var routes) && routes.GetArrayLength() > 0 &&
+                    routes[0].TryGetProperty("overview_polyline", out var poly) &&
+                    poly.TryGetProperty("points", out var ptsProp))
+                {
+                    var decoded = DecodeGooglePolyline(ptsProp.GetString() ?? string.Empty);
+                    if (decoded.Count >= 2)
+                        return (decoded, "GoogleDirections");
+                }
+            }
+            catch
+            {
+                // Fallback para OSRM real abaixo
+            }
+        }
+
+        try
+        {
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
+            http.DefaultRequestHeaders.UserAgent.ParseAdd("PitakoLogistics/1.0");
+            var coordList = string.Join(";", ordered.Select(p =>
+                $"{p.Longitude.ToString(System.Globalization.CultureInfo.InvariantCulture)},{p.Latitude.ToString(System.Globalization.CultureInfo.InvariantCulture)}"));
+            var osrmUrl = $"https://router.project-osrm.org/route/v1/driving/{coordList}?overview=full&geometries=geojson";
+            var json = await http.GetFromJsonAsync<JsonElement>(osrmUrl, ct);
+            if (json.TryGetProperty("code", out var codeProp) &&
+                string.Equals(codeProp.GetString(), "Ok", StringComparison.OrdinalIgnoreCase) &&
+                json.TryGetProperty("routes", out var routes) && routes.GetArrayLength() > 0)
+            {
+                var coords = routes[0].GetProperty("geometry").GetProperty("coordinates");
+                var pts = new List<(double Latitude, double Longitude)>(coords.GetArrayLength());
+                foreach (var c in coords.EnumerateArray())
+                {
+                    if (c.GetArrayLength() >= 2)
+                        pts.Add((Math.Round(c[1].GetDouble(), 6), Math.Round(c[0].GetDouble(), 6)));
+                }
+                if (pts.Count >= 2)
+                    return (pts, "OpenStreetMapOSRM");
+            }
+        }
+        catch
+        {
+            // Rede externa indisponível -> devolve waypoints reais ordenados sem inventar pontos
+        }
+
+        return (ordered, "DirectWaypoints");
     }
 }
 
@@ -581,6 +689,7 @@ public static class PitakoDeliveryFleetEndpoints
             CourierDispatchAndGpsService svc,
             IOrderRepository orderRepo,
             OrderManagementService orderSvc,
+            IOrderRealtimeNotifier realtimeNotifier,
             ISecurityAuditRepository auditRepo,
             IClock clock,
             HttpContext http,
@@ -612,6 +721,9 @@ public static class PitakoDeliveryFleetEndpoints
                 $"Delivery.RunCancelled: Rota {res.Value.RunCode} cancelada ({req.Reason})",
                 clock.UtcNow), ct);
 
+            await realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(
+                res.Value.TenantId, res.Value.Id, res.Value.RunCode, "DispatchRunCancelled", OrderStatus.Cancelled, clock.UtcNow), ct);
+
             return Results.Ok(new { cancelled = true, runId, res.Value.RunCode });
         });
 
@@ -622,6 +734,7 @@ public static class PitakoDeliveryFleetEndpoints
             ApiSecurityGuard guard,
             CourierDispatchAndGpsService svc,
             IDeliveryPolicyRepository policyRepo,
+            IOrderRealtimeNotifier realtimeNotifier,
             ISecurityAuditRepository auditRepo,
             IClock clock,
             HttpContext http,
@@ -650,6 +763,9 @@ public static class PitakoDeliveryFleetEndpoints
                 $"Delivery.StopTransferred: Pedido {res.Value.MovedStop.OrderNumberSnapshot} transferido de {res.Value.OriginRun.RunCode} para {res.Value.TargetRun.RunCode}",
                 clock.UtcNow), ct);
 
+            await realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(
+                res.Value.TargetRun.TenantId, res.Value.TargetRun.Id, res.Value.TargetRun.RunCode, "DispatchRunTransferred", OrderStatus.Dispatched, clock.UtcNow), ct);
+
             return Results.Ok(new
             {
                 transferred = true,
@@ -669,6 +785,8 @@ public static class PitakoDeliveryFleetEndpoints
             ApiSecurityGuard guard,
             CourierDispatchAndGpsService svc,
             IDeliveryPolicyRepository policyRepo,
+            IOrderRealtimeNotifier realtimeNotifier,
+            IClock clock,
             HttpContext http,
             CancellationToken ct) =>
         {
@@ -681,6 +799,9 @@ public static class PitakoDeliveryFleetEndpoints
 
             var res = await svc.ReorderRunStopsAsync(user!, runId, req.OrderedStopIds, originLat, originLng, ct);
             if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            await realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(
+                res.Value.TenantId, res.Value.Id, res.Value.RunCode, "DispatchRunReordered", OrderStatus.Ready, clock.UtcNow), ct);
 
             return Results.Ok(new
             {
@@ -1009,12 +1130,13 @@ public static class PitakoDeliveryFleetEndpoints
             GeocodeAddressReq req,
             ApiSecurityGuard guard,
             IGlobalSettingRepository settingRepo,
+            IOrderRepository orderRepo,
             IWhatsAppSecretProtector protector,
             IConfiguration configuration,
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.View, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.View, ct);
             if (err is not null) return err;
 
             var parts = new[] { req.Address, req.Neighborhood, req.City, req.ZipCode }
@@ -1025,7 +1147,48 @@ public static class PitakoDeliveryFleetEndpoints
             if (result is null)
                 return Results.Ok(new { found = false, latitude = (double?)null, longitude = (double?)null, provider = "None" });
 
+            if (req.OrderId.HasValue && req.OrderId.Value != Guid.Empty)
+            {
+                var ord = await orderRepo.FindByIdAsync(req.OrderId.Value, ct);
+                if (ord is not null && ord.TenantId == user!.TenantId)
+                {
+                    ord.SetDestinationCoordinates(result.Value.Latitude, result.Value.Longitude);
+                    await orderRepo.SaveChangesAsync(ct);
+                }
+            }
+
             return Results.Ok(new { found = true, latitude = result.Value.Latitude, longitude = result.Value.Longitude, provider = result.Value.Provider });
+        });
+
+        delivery.MapPost("/route-geometry", async (
+            ComputeRouteGeometryReq req,
+            ApiSecurityGuard guard,
+            IGlobalSettingRepository settingRepo,
+            IWhatsAppSecretProtector protector,
+            IConfiguration configuration,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.View, ct);
+            if (err is not null) return err;
+
+            var waypoints = (req.Waypoints ?? [])
+                .Take(20)
+                .Select(w => (w.Latitude, w.Longitude))
+                .ToList();
+            var (points, provider) = await DeliveryGeocodingHelper.TryComputeStreetGeometryAsync(
+                (req.OriginLatitude, req.OriginLongitude),
+                waypoints,
+                settingRepo,
+                protector,
+                configuration,
+                ct);
+
+            return Results.Ok(new
+            {
+                provider,
+                points = points.Select(p => new { latitude = p.Latitude, longitude = p.Longitude })
+            });
         });
 
         // ─── Painel Exclusivo do Motoboy (/api/v1/courier/me/* — Fases 6, 7, 8, 9) ─────
@@ -1039,6 +1202,7 @@ public static class PitakoDeliveryFleetEndpoints
             IOrderRepository orderRepo,
             IDeliveryPolicyRepository policyRepo,
             ITenantRepository tenantRepo,
+            IStoreVisualIdentityRepository identityRepo,
             IClock clock,
             HttpContext http,
             CancellationToken ct) =>
@@ -1052,6 +1216,7 @@ public static class PitakoDeliveryFleetEndpoints
 
             var tenantId = user.TenantId ?? Guid.Empty;
             var tenant = tenantId != Guid.Empty ? await tenantRepo.FindByIdAsync(tenantId, ct) : null;
+            var identity = tenantId != Guid.Empty ? await identityRepo.FindByTenantIdForPublicViewAsync(tenantId, ct) : null;
             var policy = await policyRepo.FindEffectivePolicyAsync(null, ct);
             var settings = await hubRepo.FindSettingsAsync(ct) ?? DeliveryHubSettings.CreateDefault(tenantId);
             var activeRun = await runRepo.FindActiveRunByCourierIdAsync(courier.Id, ct);
@@ -1075,6 +1240,9 @@ public static class PitakoDeliveryFleetEndpoints
             return Results.Ok(new
             {
                 storeName = tenant?.TradeName ?? "Loja",
+                storeSlug = tenant?.Slug ?? string.Empty,
+                storeCnpj = tenant?.Cnpj.Formatted ?? string.Empty,
+                storeLogoUrl = identity?.PublishedLogoUrl,
                 storeAddress = tenant?.Address ?? "Loja",
                 originLatitude = policy?.OriginLatitude ?? -20.5386,
                 originLongitude = policy?.OriginLongitude ?? -47.4008,
@@ -1139,6 +1307,63 @@ public static class PitakoDeliveryFleetEndpoints
                 }),
                 chatMessages = chats.Select(m => new { m.Id, m.SenderRole, m.CourierName, m.OrderNumber, m.Message, m.SentAtUtc }),
                 occurrences = occurrences.Select(o => new { o.Id, o.OrderNumber, o.ReasonLabel, o.Details, status = o.ResolutionStatus.ToString(), o.OccurredAtUtc })
+            });
+        });
+
+        courierMe.MapGet("/history", async (
+            string? from,
+            string? to,
+            ApiSecurityGuard guard,
+            IDeliveryCourierRepository courierRepo,
+            IDeliveryDispatchRunRepository runRepo,
+            IClock clock,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.View, ct);
+            if (err is not null) return err;
+
+            var courier = await ResolveCourierForUserAsync(user!, courierRepo, ct);
+            if (courier is null)
+                return BuildProfileNotLinkedError(user!);
+
+            var brOffset = TimeSpan.FromHours(-3);
+            var fromUtc = DateTimeOffset.TryParse(from, out var parsedFrom)
+                ? new DateTimeOffset(parsedFrom.Date, brOffset).ToUniversalTime()
+                : clock.UtcNow.AddDays(-30);
+            var toUtc = DateTimeOffset.TryParse(to, out var parsedTo)
+                ? new DateTimeOffset(parsedTo.Date.AddDays(1), brOffset).ToUniversalTime()
+                : clock.UtcNow.AddDays(1);
+
+            if (toUtc < fromUtc)
+                (fromUtc, toUtc) = (toUtc.AddDays(-1), fromUtc.AddDays(1));
+
+            var periodRuns = await runRepo.ListByCourierPeriodAsync(courier.Id, fromUtc, toUtc, ct);
+            var ordered = periodRuns
+                .OrderByDescending(r => r.AssignedAtUtc)
+                .Select(r => new
+                {
+                    r.Id,
+                    r.RunCode,
+                    status = r.Status.ToString(),
+                    deliveredStops = r.Stops.Count(s => s.Status == DeliveryStopStatus.Delivered),
+                    totalStops = r.Stops.Count,
+                    commission = r.Stops.Where(s => s.Status == DeliveryStopStatus.Delivered).Sum(s => s.CourierCommission.Amount),
+                    r.TotalEstimatedDistanceKm,
+                    r.AssignedAtUtc,
+                    r.CompletedAtUtc
+                })
+                .ToList();
+
+            return Results.Ok(new
+            {
+                fromUtc,
+                toUtc,
+                totalRuns = ordered.Count,
+                totalDeliveredStops = ordered.Sum(x => x.deliveredStops),
+                totalDistanceKm = Math.Round(ordered.Sum(x => x.TotalEstimatedDistanceKm), 2),
+                totalCommission = ordered.Sum(x => x.commission),
+                runs = ordered
             });
         });
 

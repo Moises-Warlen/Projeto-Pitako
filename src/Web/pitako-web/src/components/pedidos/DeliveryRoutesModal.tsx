@@ -27,8 +27,15 @@ import {
   Zap
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch, loadSession, saveSession } from "@/lib/api";
+import {
+  assignExclusiveRouteColors,
+  EXCLUSIVE_ROUTE_PALETTE,
+  getOrderMarkerAppearance,
+  ORDER_STATUS_VISUALS,
+  RouteAssignmentInfo
+} from "@/lib/routeColors";
 import { usePitakoRealtime } from "@/lib/usePitakoRealtime";
 
 export interface PedidoOrderItem {
@@ -249,8 +256,6 @@ interface DeliveryRoutesModalProps {
   onRoutesGenerated: () => Promise<void>;
 }
 
-const ROUTE_COLORS = ["#7c3aed", "#059669", "#ea580c", "#0284c7", "#db2777"];
-
 type HubTabKey = "routes" | "orders_sla" | "courier_hub" | "analytics";
 
 function latLngToTileFloat(lat: number, lng: number, zoom: number): { tx: number; ty: number } {
@@ -346,7 +351,17 @@ export function DeliveryRoutesModal({
   const [generatedRoutes, setGeneratedRoutes] = useState<GeneratedRoute[]>([]);
   const [hubOps, setHubOps] = useState<HubOpsPayload | null>(null);
   const [geocodedCoords, setGeocodedCoords] = useState<Record<string, { lat: number; lng: number }>>({});
+  const [unlocalizedOrderIds, setUnlocalizedOrderIds] = useState<string[]>([]);
   const [liveGpsMap, setLiveGpsMap] = useState<Record<string, { lat: number; lng: number; updatedAt: string }>>({});
+  const [routeColorMap, setRouteColorMap] = useState<Record<string, string>>({});
+  const [routeGeomCache, setRouteGeomCache] = useState<Record<string, Array<{ lat: number; lng: number }>>>({});
+  const [hoveredOrderId, setHoveredOrderId] = useState<string | null>(null);
+  const [pinnedOrderId, setPinnedOrderId] = useState<string | null>(null);
+  const [hoveredRouteId, setHoveredRouteId] = useState<string | null>(null);
+  const [pinnedRouteId, setPinnedRouteId] = useState<string | null>(null);
+  const routeGeomFetchRef = useRef<Set<string>>(new Set());
+  const autoGeocodeAttemptedRef = useRef<Set<string>>(new Set());
+  const realtimeRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Courier CRUD modal/form state
   const [courierFormOpen, setCourierFormOpen] = useState(false);
@@ -420,8 +435,22 @@ export function DeliveryRoutesModal({
           [p.courierId!]: { lat: p.latitude!, lng: p.longitude!, updatedAt: p.recordedAtUtc || new Date().toISOString() }
         }));
       }
+    },
+    onOrderUpdated: () => {
+      if (!open) return;
+      if (realtimeRefreshTimerRef.current) clearTimeout(realtimeRefreshTimerRef.current);
+      realtimeRefreshTimerRef.current = setTimeout(() => {
+        void onRoutesGenerated();
+        void loadHubOps();
+      }, 180);
     }
   });
+
+  useEffect(() => {
+    return () => {
+      if (realtimeRefreshTimerRef.current) clearTimeout(realtimeRefreshTimerRef.current);
+    };
+  }, []);
 
   const activeOrderSet = useMemo(() => {
     const set = new Set<string>(activeOrderIds);
@@ -466,15 +495,33 @@ export function DeliveryRoutesModal({
     [dispatchableOrders, excludedOrderIds]
   );
 
+  const stopCoordByOrderId = useMemo(() => {
+    const map: Record<string, { lat: number; lng: number }> = {};
+    for (const run of recentRuns) {
+      if (run.status === "Cancelled" || run.status === "Completed") continue;
+      for (const st of run.stops) {
+        if (
+          typeof st.destinationLatitude === "number" &&
+          typeof st.destinationLongitude === "number" &&
+          (Math.abs(st.destinationLatitude - originLat) > 0.00005 || Math.abs(st.destinationLongitude - originLng) > 0.00005)
+        ) {
+          map[st.orderId] = { lat: st.destinationLatitude, lng: st.destinationLongitude };
+        }
+      }
+    }
+    return map;
+  }, [recentRuns, originLat, originLng]);
+
   const resolveOrderCoords = useCallback(
     (o: PedidoOrderItem): { lat: number; lng: number } | null => {
       if (typeof o.destinationLatitude === "number" && typeof o.destinationLongitude === "number") {
         return { lat: o.destinationLatitude, lng: o.destinationLongitude };
       }
       if (geocodedCoords[o.id]) return geocodedCoords[o.id];
+      if (stopCoordByOrderId[o.id]) return stopCoordByOrderId[o.id];
       return null;
     },
-    [geocodedCoords]
+    [geocodedCoords, stopCoordByOrderId]
   );
 
   const stopsWithRealCoords = useMemo(() => {
@@ -486,9 +533,131 @@ export function DeliveryRoutesModal({
       .filter((x): x is { order: PedidoOrderItem; lat: number; lng: number } => x !== null);
   }, [deliveryOrders, resolveOrderCoords]);
 
+  const activePersistedRuns = useMemo(() => {
+    return recentRuns.filter(
+      (r) =>
+        r.status !== "Cancelled" &&
+        r.status !== "Completed" &&
+        r.stops.some((s) => s.status === "Pending")
+    );
+  }, [recentRuns]);
+
+  useEffect(() => {
+    setRouteColorMap((prev) => assignExclusiveRouteColors(activePersistedRuns, prev));
+  }, [activePersistedRuns]);
+
+  const effectiveRouteColors = useMemo(
+    () => assignExclusiveRouteColors(activePersistedRuns, routeColorMap),
+    [activePersistedRuns, routeColorMap]
+  );
+
+  const orderAssignmentMap = useMemo(() => {
+    const map: Record<string, RouteAssignmentInfo> = {};
+    for (const run of activePersistedRuns) {
+      const courierObj = couriers.find((c) => c.id === run.courierId);
+      const courierName = courierObj?.fullName?.trim() || null;
+      const routeColor = effectiveRouteColors[run.id] || EXCLUSIVE_ROUTE_PALETTE[0];
+      for (const st of run.stops) {
+        if (st.status !== "Pending") continue;
+        map[st.orderId] = {
+          runId: run.id,
+          runCode: run.runCode,
+          courierId: run.courierId,
+          courierName,
+          routeColor,
+          stopSequence: st.stopSequence,
+          runStatus: run.status ?? "Assigned"
+        };
+      }
+    }
+    return map;
+  }, [activePersistedRuns, couriers, effectiveRouteColors]);
+
+  const orderByIdMap = useMemo(() => {
+    const map: Record<string, PedidoOrderItem> = {};
+    for (const o of deliveryOrders) map[o.id] = o;
+    return map;
+  }, [deliveryOrders]);
+
+  const activeRenderRoutes = useMemo(() => {
+    return activePersistedRuns
+      .map((run) => {
+        const courierObj = couriers.find((c) => c.id === run.courierId);
+        const courierName = courierObj?.fullName?.trim() || null;
+        const routeColor = effectiveRouteColors[run.id] || EXCLUSIVE_ROUTE_PALETTE[0];
+        const sortedStops = [...run.stops]
+          .filter((s) => s.status === "Pending")
+          .sort((a, b) => a.stopSequence - b.stopSequence);
+
+        const waypoints: Array<{ orderId: string; orderNumber: string; lat: number; lng: number }> = [];
+        for (const st of sortedStops) {
+          const matchingOrder = orderByIdMap[st.orderId];
+          const ordCoords = matchingOrder ? resolveOrderCoords(matchingOrder) : null;
+          const lat = ordCoords?.lat ?? st.destinationLatitude ?? null;
+          const lng = ordCoords?.lng ?? st.destinationLongitude ?? null;
+          if (typeof lat === "number" && typeof lng === "number") {
+            waypoints.push({ orderId: st.orderId, orderNumber: st.orderNumber, lat, lng });
+          }
+        }
+        const geomKey = `${run.id}:${originLat.toFixed(5)},${originLng.toFixed(5)}|${waypoints
+          .map((w) => `${w.lat.toFixed(5)},${w.lng.toFixed(5)}`)
+          .join(";")}`;
+        return {
+          runId: run.id,
+          runCode: run.runCode,
+          courierId: run.courierId,
+          courierName,
+          status: run.status,
+          color: routeColor,
+          estimatedKm: run.totalEstimatedDistanceKm,
+          waypoints,
+          geomKey,
+          streetPoints: routeGeomCache[geomKey] ?? null
+        };
+      })
+      .filter((r) => r.waypoints.length > 0);
+  }, [activePersistedRuns, couriers, effectiveRouteColors, orderByIdMap, resolveOrderCoords, originLat, originLng, routeGeomCache]);
+
+  useEffect(() => {
+    if (!open || !token || activeRenderRoutes.length === 0) return;
+    let cancelled = false;
+    for (const r of activeRenderRoutes) {
+      if (r.streetPoints || routeGeomFetchRef.current.has(r.geomKey)) continue;
+      routeGeomFetchRef.current.add(r.geomKey);
+      void apiFetch<{ provider?: string; points?: Array<{ latitude: number; longitude: number }> }>(
+        "/api/v1/delivery/route-geometry",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            originLatitude: originLat,
+            originLongitude: originLng,
+            waypoints: r.waypoints.map((w) => ({ latitude: w.lat, longitude: w.lng }))
+          })
+        },
+        token
+      ).then((res) => {
+        if (cancelled) return;
+        const pts = (res.ok && res.data?.points ? res.data.points : [])
+          .filter((p) => typeof p.latitude === "number" && typeof p.longitude === "number")
+          .map((p) => ({ lat: p.latitude, lng: p.longitude }));
+        if (pts.length >= 2) {
+          setRouteGeomCache((prev) => ({ ...prev, [r.geomKey]: pts }));
+        }
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [open, token, activeRenderRoutes, originLat, originLng]);
+
   const unmappedCount = useMemo(
-    () => dispatchableOrders.filter((o) => !resolveOrderCoords(o)).length,
-    [dispatchableOrders, resolveOrderCoords]
+    () => deliveryOrders.filter((o) => !resolveOrderCoords(o)).length,
+    [deliveryOrders, resolveOrderCoords]
+  );
+
+  const unmappedOrderNumbers = useMemo(
+    () => deliveryOrders.filter((o) => !resolveOrderCoords(o)).map((o) => `#${o.orderNumber.replace(/^#/, "")}`),
+    [deliveryOrders, resolveOrderCoords]
   );
 
   const slaTarget = hubOps?.settings.slaTargetMinutes ?? 35;
@@ -503,25 +672,58 @@ export function DeliveryRoutesModal({
     setExcludedOrderIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   }
 
-  async function geocodeSingleOrder(order: PedidoOrderItem): Promise<{ lat: number; lng: number } | null> {
-    if (resolveOrderCoords(order)) return resolveOrderCoords(order);
-    const address = (order.deliveryAddressSummary || "").trim();
-    if (!address) return null;
-    const res = await apiFetch<{ latitude: number; longitude: number }>(
-      "/api/v1/delivery/geocode",
-      { method: "POST", body: JSON.stringify({ address }) },
-      token
+  const geocodeSingleOrder = useCallback(
+    async (order: PedidoOrderItem): Promise<{ lat: number; lng: number } | null> => {
+      const existing = resolveOrderCoords(order);
+      if (existing) return existing;
+      const address = (order.deliveryAddressSummary || "").trim();
+      if (!address) {
+        setUnlocalizedOrderIds((prev) => (prev.includes(order.id) ? prev : [...prev, order.id]));
+        return null;
+      }
+      const res = await apiFetch<{ found?: boolean; latitude?: number | null; longitude?: number | null }>(
+        "/api/v1/delivery/geocode",
+        { method: "POST", body: JSON.stringify({ address, orderId: order.id }) },
+        token
+      );
+      if (res.ok && res.data?.found && typeof res.data.latitude === "number" && typeof res.data.longitude === "number") {
+        const pair = { lat: res.data.latitude, lng: res.data.longitude };
+        setGeocodedCoords((prev) => ({ ...prev, [order.id]: pair }));
+        setUnlocalizedOrderIds((prev) => prev.filter((id) => id !== order.id));
+        return pair;
+      }
+      setUnlocalizedOrderIds((prev) => (prev.includes(order.id) ? prev : [...prev, order.id]));
+      return null;
+    },
+    [resolveOrderCoords, token]
+  );
+
+  useEffect(() => {
+    if (!open || !token) return;
+    const pendingGeo = deliveryOrders.filter(
+      (o) =>
+        !resolveOrderCoords(o) &&
+        (o.deliveryAddressSummary || "").trim().length >= 5 &&
+        !autoGeocodeAttemptedRef.current.has(o.id)
     );
-    if (res.ok && res.data) {
-      const pair = { lat: res.data.latitude, lng: res.data.longitude };
-      setGeocodedCoords((prev) => ({ ...prev, [order.id]: pair }));
-      return pair;
-    }
-    return null;
-  }
+    if (pendingGeo.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      for (const ord of pendingGeo.slice(0, 6)) {
+        if (cancelled) break;
+        autoGeocodeAttemptedRef.current.add(ord.id);
+        await geocodeSingleOrder(ord);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [open, token, deliveryOrders, resolveOrderCoords, geocodeSingleOrder]);
 
   async function handleGeocodePendingOrders() {
-    const targets = dispatchableOrders.filter((o) => !resolveOrderCoords(o));
+    const targets = deliveryOrders.filter((o) => !resolveOrderCoords(o));
     if (targets.length === 0) return;
     setGeocodingPending(true);
     let localized = 0;
@@ -530,10 +732,13 @@ export function DeliveryRoutesModal({
       if (geo) localized++;
     }
     setGeocodingPending(false);
+    if (localized > 0) {
+      await onRoutesGenerated();
+    }
     setStatusMsg(
       localized > 0
         ? `${localized} endereço(s) geocodificado(s) com coordenadas reais no mapa!`
-        : "Não foi possível obter coordenadas externas no momento; pedidos sem GPS seguem selecionáveis para despacho."
+        : "Não foi possível geocodificar alguns endereços com precisão neste momento; nenhum pino fictício foi inserido."
     );
   }
 
@@ -993,10 +1198,17 @@ export function DeliveryRoutesModal({
             lat: s.destinationLatitude ?? stopsPayload[sIdx]?.destinationLatitude ?? originLat,
             lng: s.destinationLongitude ?? stopsPayload[sIdx]?.destinationLongitude ?? originLng
           }));
+          const usedColors = new Set([
+            ...Object.values(effectiveRouteColors),
+            ...results.map((r) => r.color)
+          ]);
+          const exclusiveColor =
+            EXCLUSIVE_ROUTE_PALETTE.find((hex) => !usedColors.has(hex)) ??
+            EXCLUSIVE_ROUTE_PALETTE[b % EXCLUSIVE_ROUTE_PALETTE.length];
           results.push({
             courierName: courier.fullName,
             courierPhone: courier.phone,
-            color: ROUTE_COLORS[b % ROUTE_COLORS.length],
+            color: exclusiveColor,
             stops: plannedStops,
             estimatedKm: Number(res.data.totalPlannedDistanceKm ?? 0)
           });
@@ -1351,27 +1563,132 @@ export function DeliveryRoutesModal({
                 </div>
 
                 <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="pointer-events-none absolute inset-0 z-10 h-full w-full">
-                  {generatedRoutes.map((route, rIdx) => {
-                    const originPos = projectToPercent(originLat, originLng);
-                    const pts = [
-                      `${originPos.left},${originPos.top}`,
-                      ...route.stops.map((s) => {
-                        const p = projectToPercent(s.lat, s.lng);
-                        return `${p.left},${p.top}`;
+                  {activeRenderRoutes.length > 0
+                    ? activeRenderRoutes.map((route) => {
+                        const pathNodes =
+                          route.streetPoints && route.streetPoints.length >= 2
+                            ? route.streetPoints
+                            : [
+                                { lat: originLat, lng: originLng },
+                                ...route.waypoints.map((w) => ({ lat: w.lat, lng: w.lng }))
+                              ];
+                        const pts = pathNodes
+                          .map((pt) => {
+                            const p = projectToPercent(pt.lat, pt.lng);
+                            return `${p.left},${p.top}`;
+                          })
+                          .join(" ");
+                        const isRouteFocused = hoveredRouteId === route.runId || pinnedRouteId === route.runId;
+                        return (
+                          <g
+                            key={route.runId}
+                            className="pointer-events-auto cursor-pointer"
+                            onMouseEnter={() => setHoveredRouteId(route.runId)}
+                            onMouseLeave={() => setHoveredRouteId((prev) => (prev === route.runId ? null : prev))}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPinnedRouteId((prev) => (prev === route.runId ? null : route.runId));
+                            }}
+                          >
+                            {/* Halo branco para alto contraste sobre ruas do mapa */}
+                            <polyline
+                              points={pts}
+                              fill="none"
+                              stroke="#ffffff"
+                              strokeOpacity={0.85}
+                              strokeWidth={isRouteFocused ? "2.4" : "1.8"}
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                            {/* Trajeto real colorido com a cor exclusiva do entregador */}
+                            <polyline
+                              points={pts}
+                              fill="none"
+                              stroke={route.color}
+                              strokeWidth={isRouteFocused ? "1.65" : "1.15"}
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              strokeDasharray={route.status === "Assigned" ? "2.2 1.1" : undefined}
+                            />
+                            {/* Área de toque/hover invisível mais larga */}
+                            <polyline points={pts} fill="none" stroke="transparent" strokeWidth="4.2" />
+                          </g>
+                        );
                       })
-                    ].join(" ");
-                    return (
-                      <polyline key={rIdx} points={pts} fill="none" stroke={route.color} strokeWidth="0.9" strokeDasharray="2 1" />
-                    );
-                  })}
+                    : generatedRoutes.map((route, rIdx) => {
+                        const originPos = projectToPercent(originLat, originLng);
+                        const pts = [
+                          `${originPos.left},${originPos.top}`,
+                          ...route.stops.map((s) => {
+                            const p = projectToPercent(s.lat, s.lng);
+                            return `${p.left},${p.top}`;
+                          })
+                        ].join(" ");
+                        return (
+                          <polyline
+                            key={rIdx}
+                            points={pts}
+                            fill="none"
+                            stroke={route.color}
+                            strokeWidth="1.2"
+                            strokeDasharray="2 1"
+                          />
+                        );
+                      })}
                 </svg>
+
+                {/* Tooltip flutuante de Rota ao passar o mouse ou tocar */}
+                {(() => {
+                  const targetRouteId = hoveredRouteId || pinnedRouteId;
+                  const activeRoute = targetRouteId
+                    ? activeRenderRoutes.find((r) => r.runId === targetRouteId)
+                    : null;
+                  if (!activeRoute || activeRoute.waypoints.length === 0) return null;
+                  const midStop = activeRoute.waypoints[Math.floor(activeRoute.waypoints.length / 2)];
+                  const midPos = projectToPercent(midStop.lat, midStop.lng);
+                  const anchorLeft = Math.min(78, Math.max(22, midPos.left));
+                  const anchorTop = midPos.top < 30 ? midPos.top + 8 : midPos.top - 8;
+                  const translateY = midPos.top < 30 ? "translateY(0)" : "translateY(-100%)";
+                  return (
+                    <div
+                      style={{ left: `${anchorLeft}%`, top: `${anchorTop}%`, transform: `translate(-50%, 0) ${translateY}` }}
+                      className="pointer-events-auto absolute z-40 w-60 rounded-xl border border-slate-700 bg-slate-950/95 p-2.5 text-[11px] text-white shadow-2xl backdrop-blur"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 font-extrabold">
+                          <span className="h-2.5 w-2.5 rounded-full border border-white" style={{ backgroundColor: activeRoute.color }} />
+                          {activeRoute.runCode}
+                        </span>
+                        {pinnedRouteId === activeRoute.runId && (
+                          <button type="button" onClick={() => setPinnedRouteId(null)} className="text-slate-400 hover:text-white">✕</button>
+                        )}
+                      </div>
+                      <div className="mt-1 text-slate-200">
+                        <span className="font-semibold text-slate-400">Entregador: </span>
+                        <span className="font-bold text-white">{activeRoute.courierName ?? "Não vinculado"}</span>
+                      </div>
+                      <div className="mt-0.5 text-slate-300">
+                        {activeRoute.waypoints.length} parada(s) · ~{activeRoute.estimatedKm.toFixed(1)} km ·{" "}
+                        {activeRoute.streetPoints ? "Trajeto viário real" : "Coordenadas reais"}
+                      </div>
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {activeRoute.waypoints.map((w, idx) => (
+                          <span key={w.orderId} className="rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px]">
+                            {idx + 1}. #{w.orderNumber.replace(/^#/, "")}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Store Origin */}
                 {(() => {
                   const p = projectToPercent(originLat, originLng);
                   return (
                     <div style={{ left: `${p.left}%`, top: `${p.top}%` }} className="absolute z-20 -translate-x-1/2 -translate-y-1/2" title={`${storeName} (Ponto de Partida)`}>
-                      <div className="flex h-10 w-10 items-center justify-center rounded-full border-2 border-white bg-violet-700 text-[10px] font-extrabold text-white shadow-lg">LOJA</div>
+                      <div className="flex h-10 w-10 items-center justify-center rounded-full border-2 border-white bg-slate-900 text-[10px] font-extrabold text-white shadow-lg">LOJA</div>
                     </div>
                   );
                 })()}
@@ -1381,11 +1698,17 @@ export function DeliveryRoutesModal({
                   .filter((g) => g.hasLiveGps && g.latitude != null && g.longitude != null)
                   .map((g) => {
                     const p = projectToPercent(g.latitude!, g.longitude!);
+                    const courierRun = activePersistedRuns.find((r) => r.courierId === g.courierId);
+                    const courierRouteColor = courierRun ? effectiveRouteColors[courierRun.id] : undefined;
                     return (
                       <div
                         key={g.courierId}
-                        style={{ left: `${p.left}%`, top: `${p.top}%` }}
-                        className="absolute z-30 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-emerald-600 px-2 py-0.5 text-[10px] font-extrabold text-white shadow-md"
+                        style={{
+                          left: `${p.left}%`,
+                          top: `${p.top}%`,
+                          backgroundColor: courierRouteColor || "#0284c7"
+                        }}
+                        className="absolute z-30 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white px-2 py-0.5 text-[10px] font-extrabold text-white shadow-md"
                         title={`${g.courierName} · GPS ao vivo${g.lastPingUtc ? ` (${new Date(g.lastPingUtc).toLocaleTimeString("pt-BR")})` : ""}`}
                       >
                         🏍 {g.courierName.split(" ")[0]}
@@ -1393,34 +1716,151 @@ export function DeliveryRoutesModal({
                     );
                   })}
 
-                {/* Real Coordinate Order Stop Pins (somente pedidos ativos) */}
-                {stopsWithRealCoords.map(({ order, lat, lng }, idx) => {
+                {/* Real Coordinate Order Stop Pins (somente pedidos ativos com cores reais de status + anel da rota exclusiva) */}
+                {stopsWithRealCoords.map(({ order, lat, lng }) => {
                   const p = projectToPercent(lat, lng);
                   const isAssigned = activeOrderSet.has(order.id);
                   const isSelected = !isAssigned && !excludedOrderIds.includes(order.id);
+                  const assignment = orderAssignmentMap[order.id] ?? null;
+                  const appearance = getOrderMarkerAppearance(order.statusCode, assignment);
+                  const cleanOrderNum = order.orderNumber.replace(/^#/, "");
+                  const isTooltipOpen = hoveredOrderId === order.id || pinnedOrderId === order.id;
+
+                  const tooltipAlignClass =
+                    p.left > 65 ? "right-0" : p.left < 35 ? "left-0" : "left-1/2 -translate-x-1/2";
+                  const tooltipVerticalClass = p.top < 36 ? "top-full mt-2" : "bottom-full mb-2";
+
                   return (
-                    <button
+                    <div
                       key={order.id}
-                      type="button"
-                      onClick={() => { if (!isAssigned) toggleOne(order.id); }}
                       style={{ left: `${p.left}%`, top: `${p.top}%` }}
-                      className={`absolute z-20 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white px-2 py-1 text-[10px] font-bold shadow-md transition ${
-                        isAssigned
-                          ? "bg-violet-600 text-white"
-                          : isSelected
-                            ? "bg-amber-500 text-slate-950"
-                            : "bg-slate-600 text-white opacity-60"
-                      }`}
-                      title={`${order.orderNumber} · ${order.customerName} (${lat}, ${lng})`}
+                      className={`absolute -translate-x-1/2 -translate-y-1/2 ${isTooltipOpen ? "z-40" : "z-20"}`}
+                      onMouseEnter={() => setHoveredOrderId(order.id)}
+                      onMouseLeave={() => setHoveredOrderId((prev) => (prev === order.id ? null : prev))}
                     >
-                      #{idx + 1} · {order.orderNumber.slice(-4)}
-                    </button>
+                      <button
+                        type="button"
+                        data-order-marker={cleanOrderNum}
+                        data-status-code={order.statusCode}
+                        data-status-color={appearance.fillHex}
+                        data-route-color={appearance.routeColor ?? ""}
+                        onClick={() => {
+                          setPinnedOrderId((prev) => (prev === order.id ? null : order.id));
+                          if (!isAssigned) toggleOne(order.id);
+                        }}
+                        style={{
+                          backgroundColor: appearance.fillHex,
+                          color: appearance.textHex,
+                          boxShadow: appearance.ringHex
+                            ? `0 0 0 3px ${appearance.ringHex}, 0 4px 12px rgba(0,0,0,0.5)`
+                            : "0 4px 10px rgba(0,0,0,0.4)"
+                        }}
+                        className={`flex items-center gap-1 rounded-full border-2 border-white px-2.5 py-1 text-[11px] font-extrabold tracking-tight transition hover:scale-105 ${
+                          !isAssigned && !isSelected ? "opacity-70 ring-1 ring-slate-900/40" : ""
+                        }`}
+                        aria-label={`Pedido #${cleanOrderNum} - ${appearance.statusLabel}`}
+                      >
+                        <span>#{cleanOrderNum}</span>
+                        {assignment && (
+                          <span
+                            className="inline-block h-2 w-2 rounded-full border border-white"
+                            style={{ backgroundColor: assignment.routeColor }}
+                          />
+                        )}
+                      </button>
+
+                      {isTooltipOpen && (
+                        <div
+                          role="tooltip"
+                          data-order-tooltip={cleanOrderNum}
+                          onClick={(e) => e.stopPropagation()}
+                          className={`absolute ${tooltipVerticalClass} ${tooltipAlignClass} z-50 w-64 rounded-xl border border-slate-700 bg-slate-950/95 p-3 text-left text-[11px] text-white shadow-2xl backdrop-blur`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-xs font-extrabold text-amber-300">
+                              #{cleanOrderNum}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                style={{ backgroundColor: appearance.fillHex, color: appearance.textHex }}
+                                className="rounded-full px-2 py-0.5 text-[10px] font-extrabold"
+                              >
+                                {appearance.statusLabel}
+                              </span>
+                              {pinnedOrderId === order.id && (
+                                <button
+                                  type="button"
+                                  onClick={() => setPinnedOrderId(null)}
+                                  className="rounded px-1 text-slate-400 hover:bg-white/10 hover:text-white"
+                                  aria-label="Fechar detalhes"
+                                >
+                                  ✕
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <div className="mt-1.5 font-bold text-white">{order.customerName}</div>
+                          <div className="mt-0.5 text-[10px] leading-snug text-slate-300">
+                            {order.deliveryAddressSummary || "Endereço de entrega não informado"}
+                          </div>
+                          {appearance.courierName && (
+                            <div className="mt-2 flex items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[10px]">
+                              <span
+                                className="inline-block h-2.5 w-2.5 shrink-0 rounded-full border border-white"
+                                style={{ backgroundColor: appearance.routeColor || undefined }}
+                              />
+                              <span className="font-semibold text-slate-200">
+                                Entregador: <strong className="text-white">{appearance.courierName}</strong>
+                              </span>
+                              {appearance.runCode && (
+                                <span className="ml-auto font-mono text-[9px] text-slate-400">
+                                  {appearance.runCode}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   );
                 })}
               </div>
 
-              <div className="absolute bottom-2 right-2 z-20 rounded bg-white/95 px-2.5 py-1 text-[10px] font-bold text-slate-800 shadow">
-                {stopsWithRealCoords.length} pin(s) reais · {gpsList.filter((g) => g.hasLiveGps).length} moto(s) GPS · Zoom {zoom}x
+              {/* Legenda de Cores de Status + Rotas Exclusivas + Aviso sem GPS */}
+              <div className="pointer-events-none absolute bottom-2 left-2 right-2 z-20 flex flex-wrap items-end justify-between gap-2">
+                <div className="pointer-events-auto flex max-w-[75%] flex-wrap items-center gap-1.5 rounded-lg bg-slate-950/90 px-2.5 py-1.5 text-[10px] font-bold text-white shadow backdrop-blur">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-full border border-white" style={{ backgroundColor: ORDER_STATUS_VISUALS[1].fillHex }} />
+                    Recebido
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-full border border-white" style={{ backgroundColor: ORDER_STATUS_VISUALS[3].fillHex }} />
+                    Preparo
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="h-2.5 w-2.5 rounded-full border border-white" style={{ backgroundColor: ORDER_STATUS_VISUALS[4].fillHex }} />
+                    Pronto
+                  </span>
+                  {activeRenderRoutes.map((r) => (
+                    <span key={r.runId} className="inline-flex items-center gap-1 border-l border-white/20 pl-1.5">
+                      <span className="h-2.5 w-2.5 rounded-full border border-white" style={{ backgroundColor: r.color }} />
+                      {r.courierName ? r.courierName.split(" ")[0] : r.runCode}
+                    </span>
+                  ))}
+                  {unmappedOrderNumbers.length > 0 && (
+                    <span
+                      className="inline-flex items-center gap-1 rounded bg-amber-500/20 px-1.5 py-0.5 text-amber-300"
+                      title={`Pedidos com endereço não geocodificado: ${unmappedOrderNumbers.join(", ")}`}
+                    >
+                      ⚠ {unlocalizedOrderIds.length > 0 ? "Não localizado(s)" : "Sem coordenadas"}: {unmappedOrderNumbers.slice(0, 3).join(", ")}
+                      {unmappedOrderNumbers.length > 3 ? ` +${unmappedOrderNumbers.length - 3}` : ""}
+                    </span>
+                  )}
+                </div>
+
+                <div className="rounded bg-white/95 px-2.5 py-1 text-[10px] font-bold text-slate-800 shadow">
+                  {stopsWithRealCoords.length} pin(s) reais · {gpsList.filter((g) => g.hasLiveGps).length} moto(s) GPS · Zoom {zoom}x
+                </div>
               </div>
             </div>
 
@@ -1581,14 +2021,22 @@ export function DeliveryRoutesModal({
                       const courierName = courierObj?.fullName || "Motoboy";
                       const isCancelled = run.status === "Cancelled";
                       const isDone = isCancelled || run.status === "Completed" || run.stops.every((s) => s.status !== "Pending");
+                      const runColor = !isDone ? effectiveRouteColors[run.id] : undefined;
                       const pendingStops = run.stops.filter((s) => s.status === "Pending");
                       return (
                         <div key={run.id} className="rounded-xl border border-white/15 bg-[#1b1330] p-2.5 text-xs">
                           <div className="flex flex-wrap items-center justify-between gap-1.5">
-                            <div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {runColor && (
+                                <span
+                                  className="inline-block h-3 w-3 rounded-full border border-white shadow"
+                                  style={{ backgroundColor: runColor }}
+                                  title="Cor exclusiva desta rota no mapa"
+                                />
+                              )}
                               <span className="font-extrabold text-amber-300">{run.runCode}</span>
-                              <span className="ml-2 font-bold text-white">{courierName}</span>
-                              <span className="ml-2 text-[11px] text-slate-300">· {run.totalEstimatedDistanceKm.toFixed(1)} km · R$ {run.courierCommissionAmount.toFixed(2)}</span>
+                              <span className="font-bold text-white">{courierName}</span>
+                              <span className="text-[11px] text-slate-300">· {run.totalEstimatedDistanceKm.toFixed(1)} km · R$ {run.courierCommissionAmount.toFixed(2)}</span>
                             </div>
                             <div className="flex flex-wrap items-center gap-1">
                               {!isDone && run.status !== "InTransit" && (

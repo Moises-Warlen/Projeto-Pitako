@@ -3,8 +3,9 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { LockKeyhole, ExternalLink } from "lucide-react";
+import { Download, ExternalLink, LockKeyhole } from "lucide-react";
 import { StoreBrandShell, StoreBrandTheme } from "@/components/StoreBrandShell";
+import { usePwaInstall } from "@/components/PwaInstallSupport";
 import { apiFetch, saveSession } from "@/lib/api";
 
 interface PublicStoreInfo {
@@ -45,6 +46,20 @@ export default function StorePortalLoginPage({ params }: { params: { slug: strin
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotLoading, setForgotLoading] = useState(false);
   const [forgotResult, setForgotResult] = useState<{ text: string; link?: string | null } | null>(null);
+  const [pwaHint, setPwaHint] = useState<string | null>(null);
+  const { canPromptInstall, isInstalledStandalone, triggerInstall } = usePwaInstall();
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const url = `/api/manifest?slug=${encodeURIComponent(slug)}&name=${encodeURIComponent(theme.tradeName)}`;
+    let link = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+    if (!link) {
+      link = document.createElement("link");
+      link.rel = "manifest";
+      document.head.appendChild(link);
+    }
+    link.href = url;
+  }, [slug, theme.tradeName]);
 
   useEffect(() => {
     apiFetch<PublicStoreInfo>(`/api/v1/public/store/${encodeURIComponent(slug)}`).then((res) => {
@@ -279,10 +294,27 @@ export default function StorePortalLoginPage({ params }: { params: { slug: strin
           <Link href={`/loja/${slug}`} className="inline-flex items-center gap-1 font-medium text-slate-700 hover:underline">
             Ver Cardápio Público <ExternalLink className="h-3.5 w-3.5" />
           </Link>
+          {!isInstalledStandalone && (
+            <button
+              type="button"
+              onClick={async () => {
+                const res = await triggerInstall();
+                setPwaHint(res.hint);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-bold text-slate-700 hover:bg-slate-100"
+            >
+              <Download className="h-3.5 w-3.5" /> {canPromptInstall ? "Instalar App" : "Adicionar à Tela Inicial"}
+            </button>
+          )}
           <Link href="/login" className="hover:underline">
             Entrar com outra conta
           </Link>
         </div>
+        {pwaHint && (
+          <div className="mt-3 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] font-medium text-sky-900">
+            {pwaHint}
+          </div>
+        )}
       </div>
     </StoreBrandShell>
   );

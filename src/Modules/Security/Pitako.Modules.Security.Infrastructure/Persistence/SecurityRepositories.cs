@@ -52,6 +52,9 @@ public sealed class EfUserRepository : IUserRepository
     public async Task AddAsync(User user, CancellationToken cancellationToken = default) =>
         await _dbContext.Users.AddAsync(user, cancellationToken);
 
+    public void Remove(User user) =>
+        _dbContext.Users.Remove(user);
+
     public Task SaveChangesAsync(CancellationToken cancellationToken = default) =>
         _dbContext.SaveChangesAsync(cancellationToken);
 }

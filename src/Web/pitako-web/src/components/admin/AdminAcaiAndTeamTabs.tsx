@@ -671,6 +671,7 @@ export function AdminTeamTab({
   const [editIsActive, setEditIsActive] = useState(true);
   const [resettingUser, setResettingUser] = useState<ManagedUserDto | null>(null);
   const [resetNewPass, setResetNewPass] = useState("Pitako@2026");
+  const [deletingUser, setDeletingUser] = useState<ManagedUserDto | null>(null);
   const [busy, setBusy] = useState(false);
 
   function handleRoleChange(nextRoleStr: string) {
@@ -759,6 +760,27 @@ export function AdminTeamTab({
     }
   }
 
+  async function handleDeleteUser() {
+    if (!deletingUser) return;
+    setBusy(true);
+    const target = deletingUser;
+    const res = await apiFetch(
+      `/api/v1/store/users/${target.id}`,
+      { method: "DELETE" },
+      token
+    );
+    setBusy(false);
+    if (res.ok) {
+      setDeletingUser(null);
+      if (editingUser?.id === target.id) setEditingUser(null);
+      if (resettingUser?.id === target.id) setResettingUser(null);
+      onNotify(`Usuário ${target.fullName} excluído com sucesso!`);
+      await onReload();
+    } else {
+      onNotify(res.errorMessage || "Não foi possível excluir o usuário.");
+    }
+  }
+
   return (
     <div className="grid gap-6 lg:grid-cols-3">
       <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2">
@@ -789,6 +811,7 @@ export function AdminTeamTab({
                       setEditModules(u.allowedModules || []);
                       setEditIsActive(u.isActive);
                       setResettingUser(null);
+                      setDeletingUser(null);
                     }}
                     className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
                   >
@@ -800,10 +823,23 @@ export function AdminTeamTab({
                       setResettingUser(u);
                       setResetNewPass("Pitako@2026");
                       setEditingUser(null);
+                      setDeletingUser(null);
                     }}
                     className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100"
                   >
                     Resetar Senha
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDeletingUser(u);
+                      setEditingUser(null);
+                      setResettingUser(null);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-800 hover:bg-rose-100"
+                    title={`Excluir usuário ${u.fullName}`}
+                  >
+                    <Trash2 className="h-3 w-3" /> Excluir Usuário
                   </button>
                 </div>
               </div>
@@ -914,6 +950,45 @@ export function AdminTeamTab({
               </button>
             </div>
           </form>
+        )}
+
+        {deletingUser && (
+          <div className="space-y-3 rounded-2xl border border-rose-300 bg-rose-50/90 p-4 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="flex items-center gap-1.5 text-sm font-extrabold text-rose-950">
+                <Trash2 className="h-4 w-4 text-rose-700" /> Excluir Usuário · {deletingUser.fullName}
+              </h4>
+              <button
+                type="button"
+                onClick={() => setDeletingUser(null)}
+                className="text-xs font-semibold text-rose-900 underline"
+              >
+                Cancelar
+              </button>
+            </div>
+            <p className="text-[11px] text-rose-900">
+              Tem certeza que deseja excluir permanentemente o usuário <strong>{deletingUser.fullName}</strong> (
+              <span className="font-mono">{deletingUser.normalizedEmail}</span>, perfil <strong>{deletingUser.role}</strong>)?
+              Ele perderá imediatamente o acesso ao painel e, caso esteja vinculado a algum motoboy, o vínculo de login será removido sem apagar o histórico de pedidos ou entregas.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleDeleteUser()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> {busy ? "Excluindo..." : "Confirmar Exclusão"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDeletingUser(null)}
+                className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100"
+              >
+                Voltar
+              </button>
+            </div>
+          </div>
         )}
       </section>
 

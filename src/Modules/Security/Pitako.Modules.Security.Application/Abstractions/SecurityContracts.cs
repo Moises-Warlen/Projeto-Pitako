@@ -64,6 +64,7 @@ public interface IUserRepository
     Task<IReadOnlyList<User>> ListByTenantAsync(Guid tenantId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<User>> ListSaasUsersAsync(CancellationToken cancellationToken = default);
     Task AddAsync(User user, CancellationToken cancellationToken = default);
+    void Remove(User user);
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
 }
 
