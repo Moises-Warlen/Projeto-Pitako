@@ -113,8 +113,15 @@ export default function OrdersKanbanPage() {
   const [alarmMuted, setAlarmMuted] = useState(false);
   const [msg, setMsg] = useState<{ type: "ok" | "err" | "info"; text: string } | null>(null);
   const [loading, setLoading] = useState(true);
+  const [colPageMap, setColPageMap] = useState<Record<number, number>>({});
   const hasLoadedOnceRef = useRef(false);
   const loadInFlightRef = useRef(false);
+
+  const KANBAN_PAGE_SIZE = 4;
+
+  useEffect(() => {
+    setColPageMap({});
+  }, [sourceFilter, statusFilter, dateFilter, paymentFilter, viewMode]);
 
   const loadBoardData = useCallback(async () => {
     const session = loadSession();
@@ -560,7 +567,7 @@ export default function OrdersKanbanPage() {
                 : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
             }`}
           >
-            Todos os Canais ({orders.length})
+            Todos os Canais
           </button>
           {originSummary.map((orig) => (
             <button
@@ -573,7 +580,7 @@ export default function OrdersKanbanPage() {
                   : originBadgeClasses(orig.category)
               }`}
             >
-              {orig.label} ({orig.count})
+              {orig.label}
             </button>
           ))}
         </div>
@@ -608,6 +615,15 @@ export default function OrdersKanbanPage() {
       >
         {visibleColumns.map((col) => {
           const cards = filteredOrders.filter((o) => o.statusCode === col.code);
+          const totalPages = Math.max(1, Math.ceil(cards.length / KANBAN_PAGE_SIZE));
+          const currentPage = Math.min(colPageMap[col.code] ?? 1, totalPages);
+          const paginatedCards = cards.slice(
+            (currentPage - 1) * KANBAN_PAGE_SIZE,
+            currentPage * KANBAN_PAGE_SIZE
+          );
+          const setColPage = (nextPage: number) =>
+            setColPageMap((prev) => ({ ...prev, [col.code]: Math.max(1, Math.min(totalPages, nextPage)) }));
+
           return (
             <section
               key={col.key}
@@ -625,8 +641,9 @@ export default function OrdersKanbanPage() {
               ) : cards.length === 0 ? (
                 <p className="py-8 text-center text-[11px] text-slate-400">Nenhum pedido nesta coluna.</p>
               ) : (
-                <div className="space-y-2.5">
-                  {cards.map((o) => {
+                <>
+                  <div className="space-y-2.5">
+                    {paginatedCards.map((o) => {
                     const action = nextStepFor(o.statusCode, o.fulfillmentMode);
                     return (
                       <article
@@ -765,7 +782,50 @@ export default function OrdersKanbanPage() {
                       </article>
                     );
                   })}
-                </div>
+                  </div>
+
+                  {totalPages > 1 && (
+                    <div
+                      data-kanban-pagination={col.key}
+                      className="mt-auto flex items-center justify-between gap-1 border-t border-slate-200 pt-2.5 text-[10px]"
+                    >
+                      <button
+                        type="button"
+                        disabled={currentPage <= 1}
+                        onClick={() => setColPage(currentPage - 1)}
+                        className="rounded-lg border border-slate-300 bg-white px-2 py-1 font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                      >
+                        ‹ Ant.
+                      </button>
+                      <div className="flex flex-wrap items-center justify-center gap-1">
+                        {Array.from({ length: totalPages }, (_, idx) => idx + 1)
+                          .filter((pg) => totalPages <= 4 || pg === 1 || pg === totalPages || Math.abs(pg - currentPage) <= 1)
+                          .map((pg) => (
+                            <button
+                              key={pg}
+                              type="button"
+                              onClick={() => setColPage(pg)}
+                              className={`min-w-[22px] rounded-md px-1.5 py-0.5 font-extrabold ${
+                                pg === currentPage
+                                  ? "bg-slate-900 text-white"
+                                  : "bg-white text-slate-700 ring-1 ring-slate-200 hover:bg-slate-100"
+                              }`}
+                            >
+                              {pg}
+                            </button>
+                          ))}
+                      </div>
+                      <button
+                        type="button"
+                        disabled={currentPage >= totalPages}
+                        onClick={() => setColPage(currentPage + 1)}
+                        className="rounded-lg border border-slate-300 bg-white px-2 py-1 font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                      >
+                        Próx. ›
+                      </button>
+                    </div>
+                  )}
+                </>
               )}
             </section>
           );
