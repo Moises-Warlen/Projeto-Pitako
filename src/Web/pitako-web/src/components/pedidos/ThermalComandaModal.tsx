@@ -25,25 +25,28 @@ export function ThermalComandaModal({
   open,
   orderId,
   initialWidthMm,
+  initialPrinterId,
   token,
   onClose
 }: {
   open: boolean;
   orderId: string | null;
   initialWidthMm: 58 | 80;
+  initialPrinterId?: string;
   token: string;
   onClose: () => void;
 }) {
   const [widthMm, setWidthMm] = useState<58 | 80>(initialWidthMm);
   const [printers, setPrinters] = useState<Array<{ id: string; displayName: string; sector: string; paperWidthMm: number }>>([]);
-  const [selectedPrinterId, setSelectedPrinterId] = useState("");
+  const [selectedPrinterId, setSelectedPrinterId] = useState(initialPrinterId ?? "");
   const [ticket, setTicket] = useState<PrintedOrderTicketDto | null>(null);
   const [loading, setLoading] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
   useEffect(() => {
     setWidthMm(initialWidthMm);
-  }, [initialWidthMm, orderId]);
+    setSelectedPrinterId(initialPrinterId ?? "");
+  }, [initialWidthMm, initialPrinterId, orderId]);
 
   useEffect(() => {
     if (!open || !token) return;

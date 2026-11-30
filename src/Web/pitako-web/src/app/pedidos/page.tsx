@@ -109,7 +109,9 @@ export default function OrdersKanbanPage() {
   >("ALL");
 
   const [routesOpen, setRoutesOpen] = useState(false);
-  const [printState, setPrintState] = useState<{ orderId: string; width: 58 | 80 } | null>(null);
+  const [printState, setPrintState] = useState<{ orderId: string; width: 58 | 80; printerId?: string } | null>(null);
+  const [printers, setPrinters] = useState<Array<{ id: string; displayName: string; sector: string; paperWidthMm: number }>>([]);
+  const [colPrinterMap, setColPrinterMap] = useState<Record<string, string>>({});
   const [alarmMuted, setAlarmMuted] = useState(false);
   const [msg, setMsg] = useState<{ type: "ok" | "err" | "info"; text: string } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -118,6 +120,27 @@ export default function OrdersKanbanPage() {
   const loadInFlightRef = useRef(false);
 
   const KANBAN_PAGE_SIZE = 4;
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const raw = window.localStorage.getItem("pitako_kanban_col_printers");
+      if (raw) setColPrinterMap(JSON.parse(raw) as Record<string, string>);
+    } catch {
+      // ignore invalid saved printer map
+    }
+  }, []);
+
+  function updateColPrinter(colKey: string, printerId: string) {
+    setColPrinterMap((prev) => {
+      const next = { ...prev, [colKey]: printerId };
+      if (!printerId) delete next[colKey];
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem("pitako_kanban_col_printers", JSON.stringify(next));
+      }
+      return next;
+    });
+  }
 
   useEffect(() => {
     setColPageMap({});
@@ -147,7 +170,7 @@ export default function OrdersKanbanPage() {
         setLoading(true);
       }
 
-      const [ordersRes, couriersRes, policyRes, brandRes, meRes] = await Promise.all([
+      const [ordersRes, couriersRes, policyRes, brandRes, meRes, printersRes] = await Promise.all([
         apiFetch<FullOrderDto[]>("/api/v1/orders/all", {}, session.accessToken),
         apiFetch<{
           storeSlug?: string;
@@ -162,7 +185,12 @@ export default function OrdersKanbanPage() {
         apiFetch<DeliveryPolicyCoords | null>("/api/v1/delivery/policy", {}, session.accessToken),
         apiFetch<StoreMetaDto>("/api/v1/store/branding", {}, session.accessToken),
         apiFetch<{ storeSlug?: string; storeTradeName?: string }>("/api/v1/auth/me", {}, session.accessToken),
+        apiFetch<{ printers?: Array<{ id: string; displayName: string; sector: string; paperWidthMm: number }> }>("/api/v1/printing/printers", {}, session.accessToken),
       ]);
+
+      if (printersRes.ok && printersRes.data?.printers) {
+        setPrinters(printersRes.data.printers);
+      }
 
       if (ordersRes.ok && ordersRes.data) {
         setOrders(ordersRes.data);
@@ -629,11 +657,28 @@ export default function OrdersKanbanPage() {
               key={col.key}
               className={`flex min-h-[260px] flex-col rounded-xl border border-slate-200 border-t-4 ${col.accent} bg-slate-50/70 p-3 shadow-sm`}
             >
-              <div className="mb-3 flex items-center justify-between border-b border-slate-200 pb-2">
-                <h2 className="text-xs font-bold text-slate-900">{col.label}</h2>
-                <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-bold text-slate-800">
-                  {cards.length}
-                </span>
+              <div className="mb-3 border-b border-slate-200 pb-2">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-xs font-bold text-slate-900">{col.label}</h2>
+                  <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-bold text-slate-800">
+                    {cards.length}
+                  </span>
+                </div>
+                {printers.length > 0 && (
+                  <select
+                    value={colPrinterMap[col.key] || ""}
+                    onChange={(e) => updateColPrinter(col.key, e.target.value)}
+                    aria-label={`Impressora da coluna ${col.label}`}
+                    className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700"
+                  >
+                    <option value="">Impressora: Automática</option>
+                    {printers.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        🖨 {p.displayName} ({p.paperWidthMm}mm)
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
 
               {loading ? (
@@ -754,19 +799,19 @@ export default function OrdersKanbanPage() {
                           )}
                           <button
                             type="button"
-                            title="Imprimir comanda térmica 80mm"
-                            onClick={() => setPrintState({ orderId: o.id, width: 80 })}
-                            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-[10px] font-bold text-slate-700 hover:bg-slate-100"
+                            title="Imprimir comanda térmica"
+                            onClick={() => {
+                              const chosenId = colPrinterMap[col.key] || "";
+                              const chosenPrinter = printers.find((p) => p.id === chosenId);
+                              setPrintState({
+                                orderId: o.id,
+                                width: chosenPrinter?.paperWidthMm === 58 ? 58 : 80,
+                                printerId: chosenId || undefined
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[10px] font-bold text-slate-700 hover:bg-slate-100"
                           >
-                            <Printer className="h-3 w-3" /> 80mm
-                          </button>
-                          <button
-                            type="button"
-                            title="Imprimir comanda térmica 58mm"
-                            onClick={() => setPrintState({ orderId: o.id, width: 58 })}
-                            className="rounded-lg border border-slate-300 bg-white px-1.5 py-1.5 text-[10px] font-bold text-slate-700 hover:bg-slate-100"
-                          >
-                            58mm
+                            <Printer className="h-3 w-3" /> Imprimir
                           </button>
                           {o.statusCode < 6 && (
                             <button
@@ -855,6 +900,7 @@ export default function OrdersKanbanPage() {
         open={Boolean(printState)}
         orderId={printState?.orderId ?? null}
         initialWidthMm={printState?.width ?? 80}
+        initialPrinterId={printState?.printerId}
         token={token}
         onClose={() => setPrintState(null)}
       />
