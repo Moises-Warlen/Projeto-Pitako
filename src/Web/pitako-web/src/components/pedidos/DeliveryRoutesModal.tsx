@@ -28,7 +28,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, loadSession, saveSession } from "@/lib/api";
 import { usePitakoRealtime } from "@/lib/usePitakoRealtime";
 
 export interface PedidoOrderItem {
@@ -285,8 +285,10 @@ function buildCourierWhatsAppShareUrl(courierPhone: string | undefined, storeNam
 }
 
 function buildCourierPortalLink(slug: string): string {
+  const cleanSlug = (slug || "").trim();
+  if (!cleanSlug) return "";
   const origin = typeof window !== "undefined" ? window.location.origin : "";
-  return `${origin}/portal/${encodeURIComponent(slug || "acai-demo")}?online=1`;
+  return `${origin}/portal/${encodeURIComponent(cleanSlug)}?online=1`;
 }
 
 function buildCourierInviteWhatsAppUrl(
@@ -298,6 +300,7 @@ function buildCourierInviteWhatsAppUrl(
 ): string {
   const digits = (courierPhone || "").replace(/\D/g, "");
   const portalUrl = buildCourierPortalLink(slug);
+  if (!portalUrl) return "#";
   const emailLine = linkedEmail ? `\n📧 Login: ${linkedEmail}` : "";
   const text = encodeURIComponent(
     `🛵 *Portal do Entregador — ${storeName}*\n` +
@@ -322,7 +325,7 @@ export function DeliveryRoutesModal({
   courierUsers = [],
   transferLogs = [],
   occurrences = [],
-  storeSlug = "acai-demo",
+  storeSlug = "",
   storeName,
   storeAddress,
   originLat,
@@ -1007,12 +1010,34 @@ export function DeliveryRoutesModal({
     }
   }
 
+  const effectiveStoreSlug = (hubOps?.storeSlug || storeSlug || loadSession()?.storeSlug || "").trim();
+
+  async function ensureResolvedSlugAsync(): Promise<string> {
+    const current = (hubOps?.storeSlug || storeSlug || loadSession()?.storeSlug || "").trim();
+    if (current) return current;
+    const [hubRes, meRes] = await Promise.all([
+      apiFetch<HubOpsPayload>("/api/v1/delivery/hub-ops", {}, token),
+      apiFetch<{ storeSlug?: string; storeTradeName?: string }>("/api/v1/auth/me", {}, token)
+    ]);
+    if (hubRes.ok && hubRes.data) {
+      setHubOps(hubRes.data);
+    }
+    const fetched = (hubRes.data?.storeSlug || meRes.data?.storeSlug || "").trim();
+    if (fetched) {
+      const curSession = loadSession();
+      if (curSession && curSession.storeSlug !== fetched) {
+        saveSession({ ...curSession, storeSlug: fetched });
+      }
+    }
+    return fetched;
+  }
+
   function buildClientTrackingUrl(order: PedidoOrderItem): string {
-    const slug = hubOps?.storeSlug || storeSlug || "acai-demo";
+    const slug = effectiveStoreSlug;
     const base = typeof window !== "undefined" ? window.location.origin : "";
     const digits = (order.customerPhone || "").replace(/\D/g, "");
     const suffix = digits.length >= 4 ? `&tel=${encodeURIComponent(digits.slice(-4))}` : "";
-    return `${base}/loja/${slug}?pedido=${encodeURIComponent(order.orderNumber)}${suffix}`;
+    return `${base}/loja/${encodeURIComponent(slug)}?pedido=${encodeURIComponent(order.orderNumber)}${suffix}`;
   }
 
   async function copyTrackingLink(order: PedidoOrderItem) {
@@ -1084,7 +1109,12 @@ export function DeliveryRoutesModal({
             <button
               type="button"
               onClick={async () => {
-                const url = buildCourierPortalLink(hubOps?.storeSlug || storeSlug);
+                const slug = await ensureResolvedSlugAsync();
+                const url = buildCourierPortalLink(slug);
+                if (!url) {
+                  setStatusMsg("Não foi possível identificar o slug desta loja.");
+                  return;
+                }
                 try {
                   if (typeof navigator !== "undefined" && navigator.clipboard) {
                     await navigator.clipboard.writeText(url);
@@ -1787,7 +1817,12 @@ export function DeliveryRoutesModal({
                           <button
                             type="button"
                             onClick={async () => {
-                              const url = buildCourierPortalLink(hubOps?.storeSlug || storeSlug);
+                              const slug = await ensureResolvedSlugAsync();
+                              const url = buildCourierPortalLink(slug);
+                              if (!url) {
+                                setStatusMsg("Não foi possível identificar o slug desta loja.");
+                                return;
+                              }
                               try {
                                 if (typeof navigator !== "undefined" && navigator.clipboard) {
                                   await navigator.clipboard.writeText(url);
@@ -1803,13 +1838,34 @@ export function DeliveryRoutesModal({
                             <Copy className="inline h-3 w-3" /> Link
                           </button>
                           <a
-                            href={buildCourierInviteWhatsAppUrl(
-                              c.phone,
-                              c.fullName,
-                              storeName,
-                              hubOps?.storeSlug || storeSlug,
-                              courierUsers.find((u) => u.id === c.linkedUserId)?.email
-                            )}
+                            href={
+                              effectiveStoreSlug
+                                ? buildCourierInviteWhatsAppUrl(
+                                    c.phone,
+                                    c.fullName,
+                                    hubOps?.storeName || storeName,
+                                    effectiveStoreSlug,
+                                    courierUsers.find((u) => u.id === c.linkedUserId)?.email
+                                  )
+                                : "#"
+                            }
+                            onClick={async (e) => {
+                              if (effectiveStoreSlug) return;
+                              e.preventDefault();
+                              const slug = await ensureResolvedSlugAsync();
+                              if (!slug) {
+                                setStatusMsg("Não foi possível identificar o slug desta loja.");
+                                return;
+                              }
+                              const waUrl = buildCourierInviteWhatsAppUrl(
+                                c.phone,
+                                c.fullName,
+                                hubOps?.storeName || storeName,
+                                slug,
+                                courierUsers.find((u) => u.id === c.linkedUserId)?.email
+                              );
+                              window.open(waUrl, "_blank", "noopener,noreferrer");
+                            }}
                             target="_blank"
                             rel="noreferrer"
                             className="rounded bg-emerald-600/35 px-2 py-1 text-[10px] font-extrabold text-emerald-200 hover:bg-emerald-600/55"

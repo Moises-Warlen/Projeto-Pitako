@@ -396,4 +396,85 @@ public sealed class DeliveryRoutesAndCourierFleetE2ETests : IAsyncLifetime
         var execJson = await execRes.Content.ReadFromJsonAsync<JsonElement>();
         Assert.True(execJson.GetProperty("courierSettlement").GetProperty("totalBonuses").GetDecimal() >= 15.00m);
     }
+
+    [Fact]
+    public async Task NonDemoStore_ReturnsOwnStoreSlugAcrossMeCouriersAndHubOps_EvenWithoutTenantsPermission()
+    {
+        var masterLogin = await _client!.PostAsJsonAsync("/api/v1/auth/login-saas", new
+        {
+            email = "master@pitako.com.br",
+            password = "Master@12345"
+        });
+        Assert.Equal(HttpStatusCode.OK, masterLogin.StatusCode);
+        var masterToken = (await masterLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        var plansRes = await _client.SendAsync(AuthReq(HttpMethod.Get, "/api/v1/master/plans", masterToken));
+        Assert.Equal(HttpStatusCode.OK, plansRes.StatusCode);
+        var planId = (await plansRes.Content.ReadFromJsonAsync<JsonElement>())[0].GetProperty("id").GetGuid();
+
+        var custRes = await _client.SendAsync(AuthReq(HttpMethod.Post, "/api/v1/master/customers-subscriptions", masterToken, new
+        {
+            customerName = "Grupo Pizzaria Real",
+            documentNumber = "11444777000161",
+            billingEmail = "dono@pizzariareal.com.br",
+            phone = "16997776655",
+            planId,
+            startWithTrial = false
+        }));
+        Assert.Equal(HttpStatusCode.Created, custRes.StatusCode);
+        var custId = (await custRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("customerId").GetGuid();
+
+        var storeRes = await _client.SendAsync(AuthReq(HttpMethod.Post, "/api/v1/store/establishments", masterToken, new
+        {
+            customerAccountId = custId,
+            legalName = "Pizzaria Real Centro LTDA",
+            tradeName = "Pizzaria Real Centro",
+            slug = "pizzaria-real-slug",
+            cnpj = "22.333.444/0001-81",
+            segmentCode = "pizzaria"
+        }));
+        Assert.Equal(HttpStatusCode.Created, storeRes.StatusCode);
+        var storeId = (await storeRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("tenant").GetProperty("id").GetGuid();
+
+        // Cria operador Dispatcher (role = 10) sem permissão de Tenants/Branding (caso típico em /pedidos)
+        var dispUserRes = await _client.SendAsync(AuthReq(HttpMethod.Post, $"/api/v1/master/establishments/{storeId}/admin-user", masterToken, new
+        {
+            fullName = "Despachante Pizzaria Real",
+            email = "despachante@pizzariareal.com.br",
+            password = "Disp@12345",
+            role = 10
+        }));
+        Assert.Equal(HttpStatusCode.Created, dispUserRes.StatusCode);
+
+        var dispLogin = await _client.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "pizzaria-real-slug",
+            email = "despachante@pizzariareal.com.br",
+            password = "Disp@12345"
+        });
+        Assert.Equal(HttpStatusCode.OK, dispLogin.StatusCode);
+        var dispToken = (await dispLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        // Mesmo quando /store/branding retorna 403 para o Dispatcher, /auth/me, /delivery/couriers e /delivery/hub-ops devolvem o slug real da loja
+        var brandingRes = await _client.SendAsync(AuthReq(HttpMethod.Get, "/api/v1/store/branding", dispToken));
+        Assert.Equal(HttpStatusCode.Forbidden, brandingRes.StatusCode);
+
+        var meRes = await _client.SendAsync(AuthReq(HttpMethod.Get, "/api/v1/auth/me", dispToken));
+        Assert.Equal(HttpStatusCode.OK, meRes.StatusCode);
+        var meJson = await meRes.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("pizzaria-real-slug", meJson.GetProperty("storeSlug").GetString());
+        Assert.Equal("Pizzaria Real Centro", meJson.GetProperty("storeTradeName").GetString());
+
+        var couriersRes = await _client.SendAsync(AuthReq(HttpMethod.Get, "/api/v1/delivery/couriers", dispToken));
+        Assert.Equal(HttpStatusCode.OK, couriersRes.StatusCode);
+        var couriersJson = await couriersRes.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("pizzaria-real-slug", couriersJson.GetProperty("storeSlug").GetString());
+        Assert.Equal("Pizzaria Real Centro", couriersJson.GetProperty("storeName").GetString());
+
+        var hubOpsRes = await _client.SendAsync(AuthReq(HttpMethod.Get, "/api/v1/delivery/hub-ops", dispToken));
+        Assert.Equal(HttpStatusCode.OK, hubOpsRes.StatusCode);
+        var hubOpsJson = await hubOpsRes.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("pizzaria-real-slug", hubOpsJson.GetProperty("storeSlug").GetString());
+        Assert.Equal("Pizzaria Real Centro", hubOpsJson.GetProperty("storeName").GetString());
+    }
 }

@@ -96,7 +96,16 @@ export default function LoginPage() {
       if (mode === "saas") {
         router.push("/master");
       } else {
-        const meRes = await apiFetch<{ establishmentRole?: number | string }>("/api/v1/auth/me", {}, res.data.accessToken);
+        const meRes = await apiFetch<{ establishmentRole?: number | string; storeSlug?: string }>("/api/v1/auth/me", {}, res.data.accessToken);
+        if (meRes.data?.storeSlug && meRes.data.storeSlug !== storeSlug) {
+          saveSession({
+            accessToken: res.data.accessToken,
+            scope: "Establishment",
+            tenantId: res.data.tenantId ?? undefined,
+            storeSlug: meRes.data.storeSlug,
+            email
+          });
+        }
         const roleVal = meRes.data?.establishmentRole;
         const isCourier = roleVal === 7 || String(roleVal ?? "").toLowerCase() === "courier";
         const wantsAutoOnline = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("online") === "1";

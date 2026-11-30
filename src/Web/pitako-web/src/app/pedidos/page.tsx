@@ -14,7 +14,7 @@ import {
   TransferLogDto,
 } from "@/components/pedidos/DeliveryRoutesModal";
 import { ThermalComandaModal } from "@/components/pedidos/ThermalComandaModal";
-import { apiFetch, loadSession } from "@/lib/api";
+import { apiFetch, loadSession, saveSession } from "@/lib/api";
 import {
   getOrderAlarmMuted,
   playContinuousOrderRingPulse,
@@ -127,10 +127,15 @@ export default function OrdersKanbanPage() {
     }
 
     setToken(session.accessToken);
+    if (session.storeSlug) {
+      setStoreMeta((prev) => (prev.slug ? prev : { ...prev, slug: session.storeSlug }));
+    }
     setLoading(true);
-    const [ordersRes, couriersRes, policyRes, brandRes] = await Promise.all([
+    const [ordersRes, couriersRes, policyRes, brandRes, meRes] = await Promise.all([
       apiFetch<FullOrderDto[]>("/api/v1/orders/all", {}, session.accessToken),
       apiFetch<{
+        storeSlug?: string;
+        storeName?: string;
         couriers: CourierDto[];
         recentRuns?: DispatchRunDto[];
         activeOrderIds?: string[];
@@ -140,6 +145,7 @@ export default function OrdersKanbanPage() {
       }>("/api/v1/delivery/couriers", {}, session.accessToken),
       apiFetch<DeliveryPolicyCoords | null>("/api/v1/delivery/policy", {}, session.accessToken),
       apiFetch<StoreMetaDto>("/api/v1/store/branding", {}, session.accessToken),
+      apiFetch<{ storeSlug?: string; storeTradeName?: string }>("/api/v1/auth/me", {}, session.accessToken),
     ]);
 
     if (ordersRes.ok && ordersRes.data) {
@@ -163,13 +169,28 @@ export default function OrdersKanbanPage() {
         originLongitude: policyRes.data.originLongitude,
       });
     }
-    if (brandRes.ok && brandRes.data) {
-      setStoreMeta({
-        tradeName: brandRes.data.tradeName || brandRes.data.legalName || "Loja",
-        address: brandRes.data.address || "Endereço da Loja",
-        slug: brandRes.data.slug || session.storeSlug || "acai-demo",
-      });
+    const resolvedSlug = (
+      brandRes.data?.slug ||
+      couriersRes.data?.storeSlug ||
+      meRes.data?.storeSlug ||
+      session.storeSlug ||
+      ""
+    ).trim();
+    const resolvedTradeName = (
+      brandRes.data?.tradeName ||
+      brandRes.data?.legalName ||
+      couriersRes.data?.storeName ||
+      meRes.data?.storeTradeName ||
+      "Loja"
+    ).trim();
+    if (resolvedSlug && resolvedSlug !== session.storeSlug) {
+      saveSession({ ...session, storeSlug: resolvedSlug });
     }
+    setStoreMeta({
+      tradeName: resolvedTradeName,
+      address: brandRes.data?.address || "Endereço da Loja",
+      slug: resolvedSlug,
+    });
     setLoading(false);
   }, []);
 
@@ -743,7 +764,7 @@ export default function OrdersKanbanPage() {
         courierUsers={courierUsers}
         transferLogs={transferLogs}
         occurrences={occurrences}
-        storeSlug={storeMeta.slug || "acai-demo"}
+        storeSlug={storeMeta.slug || ""}
         storeName={storeMeta.tradeName || "Loja"}
         storeAddress={storeMeta.address || "Ponto de Partida"}
         originLat={originCoords.originLatitude}

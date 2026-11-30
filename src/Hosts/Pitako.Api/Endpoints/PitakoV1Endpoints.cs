@@ -170,13 +170,17 @@ public static class PitakoV1Endpoints
             return ToHttp(res);
         }).RequireRateLimiting("auth-login");
 
-        auth.MapGet("/me", async (ApiSecurityGuard guard, HttpContext http, CancellationToken ct) =>
+        auth.MapGet("/me", async (ApiSecurityGuard guard, ITenantRepository tenantRepo, HttpContext http, CancellationToken ct) =>
         {
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, ct: ct);
             if (err is not null)
                 return err;
 
-            var candidateModules = user!.Scope == UserScope.Saas
+            var tenant = user!.TenantId.HasValue
+                ? await tenantRepo.FindByIdAsync(user.TenantId.Value, ct)
+                : null;
+
+            var candidateModules = user.Scope == UserScope.Saas
                 ? SystemModules.SaasSelectableModules
                 : SystemModules.EstablishmentModules;
 
@@ -191,6 +195,8 @@ public static class PitakoV1Endpoints
                 user.NormalizedEmail,
                 scope = user.Scope.ToString(),
                 user.TenantId,
+                storeSlug = tenant?.Slug ?? string.Empty,
+                storeTradeName = tenant?.TradeName ?? string.Empty,
                 user.SaasRole,
                 user.EstablishmentRole,
                 hasCustomPermissions = user.ModulePermissions.Any(),

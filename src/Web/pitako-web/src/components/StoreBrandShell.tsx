@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Bell, Check, LogOut, Menu, MessageCircle, Power, Radio, Send, Store, UtensilsCrossed, Volume2, VolumeX, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiFetch, clearSession, loadSession, resolveMediaUrl } from "@/lib/api";
+import { apiFetch, clearSession, loadSession, resolveMediaUrl, saveSession } from "@/lib/api";
 import {
   getOrderAlarmMuted,
   playContinuousOrderRingPulse,
@@ -318,19 +318,25 @@ export function StoreBrandShell({
     if (!session || session.scope !== "Establishment") return;
 
     const meRes = !hideOpsNav
-      ? await apiFetch<{ establishmentRole?: number | string }>("/api/v1/auth/me", {}, session.accessToken)
-      : { ok: false, data: null as { establishmentRole?: number | string } | null };
+      ? await apiFetch<{ establishmentRole?: number | string; storeSlug?: string }>("/api/v1/auth/me", {}, session.accessToken)
+      : { ok: false, data: null as { establishmentRole?: number | string; storeSlug?: string } | null };
     const rv = meRes.data?.establishmentRole;
     const isCourier = rv === 7 || String(rv ?? "").toLowerCase() === "courier";
     setIsCourierRole(isCourier);
 
+    const meSlug = meRes.data?.storeSlug?.trim();
+    if (meSlug && meSlug !== session.storeSlug) {
+      saveSession({ ...session, storeSlug: meSlug });
+    }
+
     if (isCourier) {
-      if (!theme && session.storeSlug) {
+      const courierSlug = meSlug || session.storeSlug;
+      if (!theme && courierSlug) {
         const pubRes = await apiFetch<{
           tradeName?: string;
           formattedCnpj?: string;
           branding?: { logoUrl?: string | null; primaryColorHex?: string; secondaryColorHex?: string; accentColorHex?: string };
-        }>(`/api/v1/public/store/${encodeURIComponent(session.storeSlug)}`);
+        }>(`/api/v1/public/store/${encodeURIComponent(courierSlug)}`);
         if (pubRes.ok && pubRes.data) {
           setLoadedTheme({
             tradeName: pubRes.data.tradeName || "Estabelecimento",
@@ -347,6 +353,7 @@ export function StoreBrandShell({
 
     const [brandRes, ordersRes] = await Promise.all([
       apiFetch<{
+        slug?: string;
         tradeName?: string;
         legalName?: string;
         cnpj?: string;
@@ -365,6 +372,9 @@ export function StoreBrandShell({
 
     if (brandRes.ok && brandRes.data) {
       const d = brandRes.data;
+      if (d.slug && d.slug !== (meSlug || session.storeSlug)) {
+        saveSession({ ...session, storeSlug: d.slug });
+      }
       if (!theme) {
         setLoadedTheme({
           tradeName: d.tradeName || d.legalName || "Estabelecimento",

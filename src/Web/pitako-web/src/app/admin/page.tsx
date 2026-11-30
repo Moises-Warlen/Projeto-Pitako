@@ -22,7 +22,7 @@ import { AdminReportsAndSettlementPanel } from "@/components/admin/AdminReportsA
 import { AdminSegmentBuilderTab } from "@/components/admin/AdminSegmentBuilderTab";
 import { AdminStoreDataImportCleanupPanel } from "@/components/admin/AdminStoreDataImportCleanupPanel";
 import { AdminTechSheetPdfModal, TechnicalSheetSummaryItem } from "@/components/admin/AdminTechSheetPdfModal";
-import { apiFetch, loadSession } from "@/lib/api";
+import { apiFetch, loadSession, saveSession } from "@/lib/api";
 import { ManagedUserDto } from "@/lib/permissionsCatalog";
 import { StoreBannerSnapshot, StoreOperatingHoursEntry } from "@/types/menu";
 
@@ -68,7 +68,7 @@ const ADMIN_TOAST_DURATION_MS = 3000;
 export default function AdminStorePage() {
   const router = useRouter();
   const [token, setToken] = useState("");
-  const [slug, setSlug] = useState("acai-demo");
+  const [slug, setSlug] = useState("");
   const [segmentCode, setSegmentCode] = useState("acaiteria");
   const [theme, setTheme] = useState<StoreBrandTheme>({
     tradeName: "Administração da Loja",
@@ -210,7 +210,7 @@ export default function AdminStorePage() {
     if (session.storeSlug) setSlug(session.storeSlug);
 
     const [meRes, brandRes, catRes, acaiRes, supRes, sheetSummaryRes, couponRes, userRes, comboRes, segRes] = await Promise.all([
-      apiFetch<{ effectiveModules?: string[]; establishmentRole?: number | string }>("/api/v1/auth/me", {}, session.accessToken),
+      apiFetch<{ effectiveModules?: string[]; establishmentRole?: number | string; storeSlug?: string }>("/api/v1/auth/me", {}, session.accessToken),
       apiFetch<{
         legalName?: string;
         tradeName?: string;
@@ -252,6 +252,12 @@ export default function AdminStorePage() {
     if (meRes.ok && meRes.data) {
       if (Array.isArray(meRes.data.effectiveModules)) {
         setUserAllowedModules(meRes.data.effectiveModules);
+      }
+      if (meRes.data.storeSlug) {
+        setSlug(meRes.data.storeSlug);
+        if (meRes.data.storeSlug !== session.storeSlug) {
+          saveSession({ ...session, storeSlug: meRes.data.storeSlug });
+        }
       }
       const roleVal = meRes.data.establishmentRole;
       setIsStoreAdmin(roleVal === 1 || String(roleVal).toLowerCase() === "administrator");

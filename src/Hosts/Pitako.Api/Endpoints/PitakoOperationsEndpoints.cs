@@ -830,6 +830,7 @@ public static class PitakoOperationsEndpoints
 
         delivery.MapGet("/couriers", async (
             ApiSecurityGuard guard,
+            ITenantRepository tenantRepo,
             IDeliveryCourierRepository courierRepo,
             IDeliveryDispatchRunRepository runRepo,
             IDeliveryHubRepository hubRepo,
@@ -840,12 +841,15 @@ public static class PitakoOperationsEndpoints
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, ct);
             if (err is not null) return err;
 
+            var tenant = user!.TenantId.HasValue
+                ? await tenantRepo.FindByIdAsync(user.TenantId.Value, ct)
+                : null;
             var couriers = await courierRepo.ListAllAsync(ct);
             var runs = await runRepo.ListRecentAsync(30, ct);
             var activeOrderIds = await runRepo.ListActiveOrderIdsAsync(ct);
             var transferLogs = await hubRepo.ListRecentTransferLogsAsync(30, ct);
             var occurrences = await hubRepo.ListOccurrencesAsync(30, ct);
-            var tenantUsers = user!.TenantId.HasValue
+            var tenantUsers = user.TenantId.HasValue
                 ? await userRepo.ListByTenantAsync(user.TenantId.Value, ct)
                 : Array.Empty<User>();
             var courierUsers = tenantUsers
@@ -856,6 +860,8 @@ public static class PitakoOperationsEndpoints
 
             return Results.Ok(new
             {
+                storeSlug = tenant?.Slug ?? string.Empty,
+                storeName = tenant?.TradeName ?? string.Empty,
                 couriers = couriers.Select(c => new
                 {
                     c.Id,
@@ -1331,7 +1337,7 @@ public static class PitakoOperationsEndpoints
 
             return Results.Ok(new
             {
-                storeSlug = tenant?.Slug ?? "acai-demo",
+                storeSlug = tenant?.Slug ?? string.Empty,
                 storeName = tenant?.TradeName ?? "Loja",
                 settings = state.Settings,
                 shifts = state.Shifts,
