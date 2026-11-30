@@ -478,7 +478,7 @@ public static class PitakoWhatsAppMediaAndSecurityHelper
             }
             else
             {
-                var payload = JsonSerializer.Serialize(new
+                var payloadWithThink = JsonSerializer.Serialize(new
                 {
                     contents = new[]
                     {
@@ -494,35 +494,76 @@ public static class PitakoWhatsAppMediaAndSecurityHelper
                     },
                     generationConfig = new { temperature = 0.0, maxOutputTokens = 512, thinkingConfig = new { thinkingBudget = 0 } }
                 });
-
-                foreach (var modelId in new[] { "gemini-3-flash-preview", "gemini-2.5-flash", "gemini-flash-latest" })
+                var payloadPlain = JsonSerializer.Serialize(new
                 {
-                    var url = $"https://generativelanguage.googleapis.com/v1beta/models/{modelId}:generateContent?key={Uri.EscapeDataString(cleanKey)}";
+                    contents = new[]
+                    {
+                        new
+                        {
+                            role = "user",
+                            parts = new object[]
+                            {
+                                new { text = "Transcreva fielmente em português do Brasil o que o cliente disse neste áudio de WhatsApp. Retorne somente o texto transcrito, sem comentários extras ou invenções." },
+                                new { inlineData = new { mimeType = cleanMime, data = StripDataUriPrefix(base64Audio) } }
+                            }
+                        }
+                    },
+                    generationConfig = new { temperature = 0.0, maxOutputTokens = 512 }
+                });
+
+                string? lastErr = null;
+                foreach (var modelId in GetGeminiCandidateModels(cleanKey))
+                {
+                    var url = BuildGeminiGenerateContentUrl(cleanKey, modelId);
                     using var req = new HttpRequestMessage(HttpMethod.Post, url);
                     req.Headers.TryAddWithoutValidation("x-goog-api-key", cleanKey);
-                    req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+                    req.Content = new StringContent(payloadWithThink, Encoding.UTF8, "application/json");
 
                     using var resp = await GetSharedHttp().SendAsync(req, ct);
-                    if (!resp.IsSuccessStatusCode)
+                    var activeResp = resp;
+                    HttpResponseMessage? retryResp = null;
+
+                    if (resp.StatusCode == System.Net.HttpStatusCode.BadRequest)
                     {
-                        if (resp.StatusCode == System.Net.HttpStatusCode.NotFound || (int)resp.StatusCode == 503)
-                            continue;
-                        return (false, null, $"Gemini Audio HTTP {(int)resp.StatusCode}");
+                        using var reqRetry = new HttpRequestMessage(HttpMethod.Post, url);
+                        reqRetry.Headers.TryAddWithoutValidation("x-goog-api-key", cleanKey);
+                        reqRetry.Content = new StringContent(payloadPlain, Encoding.UTF8, "application/json");
+                        retryResp = await GetSharedHttp().SendAsync(reqRetry, ct);
+                        activeResp = retryResp;
                     }
 
-                    using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
-                    if (doc.RootElement.TryGetProperty("candidates", out var cands) && cands.GetArrayLength() > 0)
+                    try
                     {
-                        var transcript = cands[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString();
-                        if (!string.IsNullOrWhiteSpace(transcript))
+                        if (!activeResp.IsSuccessStatusCode)
                         {
-                            var (pt, ctok) = ExtractGeminiUsageTokens(doc.RootElement);
-                            await RecordAiUsageAsync(settingRepo, tenantId, pt, ctok, $"Gemini Audio ({modelId})", utcNow, ct);
-                            return (true, transcript.Trim(), null);
+                            lastErr = $"Gemini Audio HTTP {(int)activeResp.StatusCode}";
+                            if (activeResp.StatusCode == System.Net.HttpStatusCode.NotFound ||
+                                activeResp.StatusCode == System.Net.HttpStatusCode.BadRequest ||
+                                (int)activeResp.StatusCode == 503)
+                            {
+                                continue;
+                            }
+                            return (false, null, lastErr);
+                        }
+
+                        using var doc = JsonDocument.Parse(await activeResp.Content.ReadAsStringAsync(ct));
+                        if (doc.RootElement.TryGetProperty("candidates", out var cands) && cands.GetArrayLength() > 0)
+                        {
+                            var transcript = cands[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString();
+                            if (!string.IsNullOrWhiteSpace(transcript))
+                            {
+                                var (pt, ctok) = ExtractGeminiUsageTokens(doc.RootElement);
+                                await RecordAiUsageAsync(settingRepo, tenantId, pt, ctok, $"Gemini Audio ({modelId})", utcNow, ct);
+                                return (true, transcript.Trim(), null);
+                            }
                         }
                     }
+                    finally
+                    {
+                        retryResp?.Dispose();
+                    }
                 }
-                return (false, null, "Gemini não retornou transcrição para o áudio.");
+                return (false, null, lastErr ?? "Gemini não retornou transcrição para o áudio.");
             }
         }
         catch (Exception ex)
@@ -530,6 +571,22 @@ public static class PitakoWhatsAppMediaAndSecurityHelper
             return (false, null, ex.Message);
         }
     }
+
+    internal static bool IsVertexExpressKey(string? apiKey) =>
+        !string.IsNullOrWhiteSpace(apiKey) && apiKey.Trim().StartsWith("AQ.", StringComparison.OrdinalIgnoreCase);
+
+    internal static string BuildGeminiGenerateContentUrl(string apiKey, string modelId)
+    {
+        var cleanKey = apiKey.Trim();
+        return IsVertexExpressKey(cleanKey)
+            ? $"https://aiplatform.googleapis.com/v1/publishers/google/models/{modelId}:generateContent?key={Uri.EscapeDataString(cleanKey)}"
+            : $"https://generativelanguage.googleapis.com/v1beta/models/{modelId}:generateContent?key={Uri.EscapeDataString(cleanKey)}";
+    }
+
+    internal static string[] GetGeminiCandidateModels(string apiKey) =>
+        IsVertexExpressKey(apiKey)
+            ? ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+            : ["gemini-2.5-flash", "gemini-3-flash-preview", "gemini-3.1-flash-lite-preview", "gemini-flash-latest"];
 
     internal static (int PromptTokens, int CompletionTokens) ExtractGeminiUsageTokens(JsonElement root)
     {

@@ -177,7 +177,7 @@ public static partial class PitakoStoreSuiteEndpoints
             var (bridgeCfg, bridgeKey, fromEnv) = await PitakoBotTrainingHelper.LoadBridgeConfigAsync(
                 settingRepo, protector, configuration, tenantId, tenant?.Slug, ct);
             var baseHost = $"{http.Request.Scheme}://{http.Request.Host}";
-            var webhookUrl = BuildEvolutionWebhookUrl(http, tenant?.Slug);
+            var webhookUrl = BuildEvolutionWebhookUrl(http, tenant?.Slug, tenantId, configuration);
             var feedbacks = await PitakoBotTrainingHelper.LoadFeedbacksAsync(
                 settingRepo,
                 tenantId,
@@ -736,6 +736,7 @@ public static partial class PitakoStoreSuiteEndpoints
             WhatsAppSupportService waSvc,
             IGlobalSettingRepository settingRepo,
             ITenantRepository tenantRepo,
+            IConfiguration configuration,
             IClock clock,
             HttpContext http,
             CancellationToken ct) =>
@@ -794,6 +795,15 @@ public static partial class PitakoStoreSuiteEndpoints
                 await PitakoBotTrainingHelper.SaveEncryptedAiKeyAsync(settingRepo, protector, tenantId, req.GeminiApiKey.Trim(), clock.UtcNow, ct);
             }
             await SaveBotOpsStateAsync(settingRepo, tenantId, botState, clock.UtcNow, ct);
+
+            var (bridgeCfg, bridgeKey, _) = await PitakoBotTrainingHelper.LoadBridgeConfigAsync(
+                settingRepo, protector, configuration, tenantId, tenant?.Slug, ct);
+            if (!string.IsNullOrWhiteSpace(bridgeCfg.BridgeUrl) && !string.IsNullOrWhiteSpace(bridgeKey))
+            {
+                var webhookUrl = BuildEvolutionWebhookUrl(http, tenant?.Slug, tenantId, configuration);
+                await PitakoBotTrainingHelper.EnsureEvolutionWebhookAsync(
+                    bridgeCfg.BridgeUrl, bridgeKey, bridgeCfg.InstanceName, webhookUrl, ct);
+            }
 
             return Results.Ok(new { updated = true, existing.Id, existing.IsActive, botState.AiEnabled, botState.GeminiApiKeyMasked });
         });
@@ -1926,6 +1936,7 @@ public static partial class PitakoStoreSuiteEndpoints
             IDeliveryDispatchRunRepository runRepo,
             IGlobalSettingRepository settingRepo,
             ITenantRepository tenantRepo,
+            IConfiguration configuration,
             IClock clock,
             HttpContext http,
             CancellationToken ct) =>

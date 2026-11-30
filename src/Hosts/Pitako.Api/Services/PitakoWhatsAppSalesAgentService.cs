@@ -133,16 +133,27 @@ public sealed class PitakoWhatsAppSalesAgentService(
                         ctx.CreatedOrderNumber,
                         ctx.SentImageUrls);
                 }
+                ctx.LastLlmFailureDetail = $"Grounding ({validation.Error.Message})";
+            }
+            else if (string.IsNullOrWhiteSpace(ctx.LastLlmFailureDetail))
+            {
+                ctx.LastLlmFailureDetail = provider;
             }
         }
 
         // Fallback determinístico completo usando exatamente os mesmos serviços reais do PITAKO
         var localReply = await RunLocalSalesFallbackAsync(ctx, ct);
         await SaveAgentStateAsync(ctx, ct);
+        var engineLabel = ctx.RequestedHumanHandoff
+            ? "Transbordo Humano"
+            : (!string.IsNullOrWhiteSpace(ctx.LastLlmFailureDetail)
+                ? $"Agente Local Integrado (IA fallback: {ctx.LastLlmFailureDetail})"
+                : "Agente Local Integrado");
+
         return new SalesAgentTurnResult(
             localReply,
             false,
-            ctx.RequestedHumanHandoff ? "Transbordo Humano" : "Agente Local Integrado",
+            engineLabel,
             ctx.RequestedHumanHandoff,
             ctx.CreatedOrderNumber,
             ctx.SentImageUrls);
@@ -164,6 +175,14 @@ public sealed class PitakoWhatsAppSalesAgentService(
         var identity = await identityRepo.FindByTenantIdForPublicViewAsync(tenant.Id, ct);
         var pub = identity?.GetPublishedView();
         var opStatus = StoreOperatingHoursHelper.Evaluate(pub?.OperatingHoursJson, pub?.IsTemporarilyPaused ?? false, pub?.PauseReason, utcNow);
+
+        var (pixKey, autoOpenCloseBySchedule) = await LoadStoreOpsSummaryAsync(settingRepo, tenant.Id, ct);
+        var isOpenEffective = autoOpenCloseBySchedule
+            ? opStatus.IsOpenNow
+            : !(pub?.IsTemporarilyPaused ?? false);
+        var detailEffective = autoOpenCloseBySchedule
+            ? opStatus.DetailText
+            : (isOpenEffective ? "Atendimento aberto manualmente." : (pub?.PauseReason ?? "Loja pausada temporariamente."));
 
         var categories = (await categoryRepo.ListOrderedAsync(ct)).Where(c => c.Status == CatalogItemStatus.Active).ToList();
         var products = (await productRepo.ListAllOrderedAsync(ct))
@@ -191,7 +210,7 @@ public sealed class PitakoWhatsAppSalesAgentService(
             .Take(10)
             .ToList();
 
-        var pixKey = await PitakoPixPayloadGenerator.ResolveConfiguredPixKeyAsync(settingRepo, tenant.Id, ct);
+        var pixKeyUnused = pixKey;
         var cartSessionKey = $"wa:{tenant.Id:N}:{phoneDigits}";
         var cartRes = await cartService.GetOrCreateCartAsync(cartSessionKey, phoneDigits, ct);
         var cart = cartRes.IsSuccess ? cartRes.Value : null;
@@ -205,8 +224,8 @@ public sealed class PitakoWhatsAppSalesAgentService(
             menuUrl,
             utcNow,
             training,
-            opStatus.IsOpenNow,
-            opStatus.DetailText,
+            isOpenEffective,
+            detailEffective,
             categories,
             products,
             modifierGroups,
@@ -386,21 +405,24 @@ public sealed class PitakoWhatsAppSalesAgentService(
         };
         var declarations = BuildGeminiToolDeclarations();
 
-        var activeModel = "gemini-3-flash-preview";
-        foreach (var modelCandidate in new[] { "gemini-3-flash-preview", "gemini-2.5-flash", "gemini-flash-latest" })
+        foreach (var modelCandidate in PitakoWhatsAppMediaAndSecurityHelper.GetGeminiCandidateModels(apiKey))
         {
-            activeModel = modelCandidate;
+            var url = PitakoWhatsAppMediaAndSecurityHelper.BuildGeminiGenerateContentUrl(apiKey, modelCandidate);
             var modelUnavailable = false;
+            var useThinkingConfig = true;
 
             for (var step = 0; step < 6; step++)
             {
-                var url = $"https://generativelanguage.googleapis.com/v1beta/models/{activeModel}:generateContent?key={Uri.EscapeDataString(apiKey)}";
+                object genCfg = useThinkingConfig
+                    ? new { temperature = 0.45, maxOutputTokens = 1024, thinkingConfig = new { thinkingBudget = 0 } }
+                    : new { temperature = 0.45, maxOutputTokens = 1024 };
+
                 var payload = JsonSerializer.Serialize(new
                 {
                     systemInstruction = new { parts = new[] { new { text = systemPrompt } } },
                     contents,
                     tools = new[] { new { functionDeclarations = declarations } },
-                    generationConfig = new { temperature = 0.45, maxOutputTokens = 1024, thinkingConfig = new { thinkingBudget = 0 } }
+                    generationConfig = genCfg
                 });
 
                 using var req = new HttpRequestMessage(HttpMethod.Post, url);
@@ -410,20 +432,34 @@ public sealed class PitakoWhatsAppSalesAgentService(
                 using var resp = await PitakoWhatsAppMediaAndSecurityHelper.GetSharedHttp().SendAsync(req, ct);
                 if (!resp.IsSuccessStatusCode)
                 {
-                    if ((resp.StatusCode == System.Net.HttpStatusCode.NotFound || (int)resp.StatusCode == 503) && step == 0)
+                    if (resp.StatusCode == System.Net.HttpStatusCode.BadRequest && useThinkingConfig)
+                    {
+                        useThinkingConfig = false;
+                        step--;
+                        continue;
+                    }
+
+                    var errBody = await resp.Content.ReadAsStringAsync(ct);
+                    ctx.LastLlmFailureDetail = $"Gemini {modelCandidate} HTTP {(int)resp.StatusCode}";
+                    if (resp.StatusCode == System.Net.HttpStatusCode.NotFound ||
+                        resp.StatusCode == System.Net.HttpStatusCode.BadRequest ||
+                        (int)resp.StatusCode == 503)
                     {
                         modelUnavailable = true;
                         break;
                     }
-                    return (false, null, $"Gemini ({(int)resp.StatusCode})");
+                    return (false, null, ctx.LastLlmFailureDetail);
                 }
 
                 using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
                 var (pt, ctok) = PitakoWhatsAppMediaAndSecurityHelper.ExtractGeminiUsageTokens(doc.RootElement);
-                await PitakoWhatsAppMediaAndSecurityHelper.RecordAiUsageAsync(settingRepo, ctx.Tenant.Id, pt, ctok, $"Gemini ({activeModel})", ctx.UtcNow, ct);
+                await PitakoWhatsAppMediaAndSecurityHelper.RecordAiUsageAsync(settingRepo, ctx.Tenant.Id, pt, ctok, $"Gemini ({modelCandidate})", ctx.UtcNow, ct);
 
                 if (!doc.RootElement.TryGetProperty("candidates", out var cands) || cands.GetArrayLength() == 0)
-                    return (false, null, $"Gemini ({activeModel})");
+                {
+                    ctx.LastLlmFailureDetail = $"Gemini {modelCandidate} sem resposta";
+                    return (false, null, ctx.LastLlmFailureDetail);
+                }
 
                 var contentEl = cands[0].GetProperty("content");
                 var partsEl = contentEl.GetProperty("parts");
@@ -463,14 +499,14 @@ public sealed class PitakoWhatsAppSalesAgentService(
                 }
 
                 if (!string.IsNullOrWhiteSpace(textResponse))
-                    return (true, textResponse, $"Google Gemini ({activeModel})");
+                    return (true, textResponse, $"Google Gemini ({modelCandidate})");
             }
 
             if (!modelUnavailable)
                 break;
         }
 
-        return (false, null, "Gemini (Fallback Local)");
+        return (false, null, ctx.LastLlmFailureDetail ?? "Gemini (Fallback Local)");
     }
 
     private async Task<string> DispatchToolCallAsync(TurnContext ctx, string toolName, JsonElement args, CancellationToken ct)
@@ -1069,7 +1105,36 @@ public sealed class PitakoWhatsAppSalesAgentService(
             ct);
 
         if (quoteRes.IsFailure)
-            return new { ok = false, erro = quoteRes.Error.Message, bairrosDisponiveis = ctx.DeliveryPolicy.ZoneRules.Where(z => !z.IsBlocked).Select(z => new { z.ZoneName, taxa = z.Fee.Amount }) };
+        {
+            if (quoteRes.Error.Code == "Delivery.DestinationCoordinatesRequired" && ctx.DeliveryPolicy is not null)
+            {
+                var zoneFallback = !string.IsNullOrWhiteSpace(bairro)
+                    ? ctx.DeliveryPolicy.ZoneRules.FirstOrDefault(z => !z.IsBlocked && z.Matches(bairro, cep.Length == 8 ? cep : null))
+                    : null;
+                var freeByThreshold = ctx.DeliveryPolicy.FreeShippingThreshold is not null &&
+                                      ctx.DeliveryPolicy.FreeShippingThreshold.Amount > 0m &&
+                                      cart.ItemsSubtotal.Amount >= ctx.DeliveryPolicy.FreeShippingThreshold.Amount;
+                var estFee = freeByThreshold ? 0m : (zoneFallback?.Fee.Amount ?? ctx.DeliveryPolicy.BaseFee.Amount);
+                var estMins = zoneFallback?.EstimatedMinutes ?? ctx.DeliveryPolicy.BaseEstimatedMinutes;
+
+                await cartService.SetDeliveryFeeAsync(ctx.CartSessionKey, estFee, ct);
+                ctx.Cart = (await cartService.GetOrCreateCartAsync(ctx.CartSessionKey, ctx.PhoneDigits, ct)).Value;
+                return new
+                {
+                    ok = true,
+                    modo = "Entrega",
+                    bairro = bairro,
+                    taxaEntrega = estFee,
+                    freteGratisAplicado = freeByThreshold,
+                    prazoEstimadoMinutos = estMins,
+                    regra = zoneFallback is not null ? $"Zona '{zoneFallback.ZoneName}'" : "Taxa base estimada (sem coordenadas GPS)",
+                    subtotalItens = ctx.Cart.ItemsSubtotal.Amount,
+                    totalComFrete = ctx.Cart.TotalAmount.Amount
+                };
+            }
+
+            return new { ok = false, erro = quoteRes.Error.Message, bairrosDisponiveis = ctx.DeliveryPolicy?.ZoneRules.Where(z => !z.IsBlocked).Select(z => new { z.ZoneName, taxa = z.Fee.Amount }) };
+        }
 
         var q = quoteRes.Value;
         await cartService.SetDeliveryFeeAsync(ctx.CartSessionKey, q.FinalDeliveryFee.Amount, ct);
@@ -1164,6 +1229,9 @@ public sealed class PitakoWhatsAppSalesAgentService(
 
         var idempotencyKey = $"wa-{ctx.Tenant.Id:N}-{ctx.PhoneDigits}-{cart.Id:N}-{cart.Items.Sum(i => i.Quantity)}-{decimal.Round(cart.ItemsSubtotal.Amount, 2)}";
 
+        var needsPrecomputedKmFallback = !isPickup &&
+            ctx.DeliveryPolicy?.CalculationMode is FreightCalculationMode.FixedPlusPerKm or FreightCalculationMode.DistanceTiered;
+
         var checkoutRes = await orderService.CheckoutCartAsync(
             actor,
             new CheckoutCartRequest(
@@ -1176,6 +1244,7 @@ public sealed class PitakoWhatsAppSalesAgentService(
                 DeliveryAddressSummary: isPickup ? "Retirada no Balcão" : address!.Trim(),
                 Neighborhood: neighborhood,
                 ZipCode: zip.Length == 8 ? zip : null,
+                PrecomputedDistanceKm: needsPrecomputedKmFallback ? 0m : null,
                 IdempotencyKey: idempotencyKey,
                 PaymentMethod: paymentMethod.Trim(),
                 LgpdConsentAccepted: true,
@@ -1186,14 +1255,23 @@ public sealed class PitakoWhatsAppSalesAgentService(
         if (checkoutRes.IsFailure)
             return new { pedidoCriado = false, erro = checkoutRes.Error.Message };
 
-        await catalogService.ValidateAndDecrementCatalogStockAsync(stockItems, ct);
-        await cartService.ClearCartAsync(ctx.CartSessionKey, ct);
-
         var order = checkoutRes.Value;
         ctx.CreatedOrderNumber = order.OrderNumber;
+        ctx.CreatedOrderTotal = order.TotalAmount.Amount;
+        ctx.CreatedOrderDeliveryFee = order.NetDeliveryFee.Amount;
+        ctx.CreatedOrderDiscount = order.ItemsDiscount.Amount + order.DeliveryDiscount.Amount;
         ctx.State.AwaitingOrderConfirmation = false;
+        ctx.State.PendingVariationProductId = null;
+        ctx.State.PendingFulfillmentMode = null;
+        ctx.State.PendingAddress = null;
+        ctx.State.PendingNeighborhood = null;
+        ctx.State.PendingZipCode = null;
+        ctx.State.PendingPaymentMethod = null;
         ctx.State.LastOrderNumber = order.OrderNumber;
         ctx.State.LastOrderCreatedAtUtc = ctx.UtcNow;
+
+        await catalogService.ValidateAndDecrementCatalogStockAsync(stockItems, ct);
+        await cartService.ClearCartAsync(ctx.CartSessionKey, ct);
 
         var isPix = paymentMethod.Contains("pix", StringComparison.OrdinalIgnoreCase);
         var pixCode = isPix ? PitakoPixPayloadGenerator.BuildBrCode(ctx.Tenant, order.OrderNumber, order.TotalAmount.Amount, ctx.PixKey) : null;
@@ -1297,6 +1375,35 @@ public sealed class PitakoWhatsAppSalesAgentService(
             return $"{lead}Quase lá! {err}";
         }
 
+        // 0b. Cliente respondendo qual variação/tamanho deseja de um produto pendente
+        if (ctx.State.PendingVariationProductId.HasValue)
+        {
+            var pendingProd = ctx.Products.FirstOrDefault(p => p.Id == ctx.State.PendingVariationProductId.Value);
+            var activeVars = pendingProd?.Variations.Where(v => v.IsActive).OrderBy(v => v.DisplayOrder).ToList() ?? [];
+            if (pendingProd is not null && activeVars.Count > 0)
+            {
+                var chosen = activeVars.FirstOrDefault(v => norm.Contains(PitakoBotTrainingHelper.NormalizeSearchText(v.Name), StringComparison.Ordinal));
+                if (chosen is null && int.TryParse(norm, out var varIdx) && varIdx >= 1 && varIdx <= activeVars.Count)
+                    chosen = activeVars[varIdx - 1];
+
+                if (chosen is not null)
+                {
+                    ctx.State.PendingVariationProductId = null;
+                    var varAdd = await ToolAddToCartAsync(ctx, JsonSerializer.SerializeToElement(new
+                    {
+                        produto_id_ou_nome = pendingProd.Id.ToString(),
+                        quantidade = 1,
+                        variacao_nome_ou_id = chosen.Id.ToString()
+                    }), ct);
+                    using var vDoc = JsonDocument.Parse(JsonSerializer.Serialize(varAdd, JsonOpts));
+                    if (vDoc.RootElement.TryGetProperty("adicionado", out var adOk) && adOk.GetBoolean())
+                    {
+                        return $"Adicionei *1x {pendingProd.Name} ({chosen.Name})* ao seu carrinho! 🛒\n\n{FormatCartText(ctx.Cart)}\n\nQuer mais alguma coisa ou já podemos fechar? (Pode mandar endereço e pagamento ou dizer *fechar pedido*!)";
+                    }
+                }
+            }
+        }
+
         // 1. Foto de produto solicitada
         if (norm.Contains("foto", StringComparison.Ordinal) || norm.Contains("imagem", StringComparison.Ordinal))
         {
@@ -1340,9 +1447,18 @@ public sealed class PitakoWhatsAppSalesAgentService(
             return $"{lead}Não encontrei pedido recente para este número aqui na {ctx.Tenant.TradeName}. Se tiver o número do pedido (ex: #0001), me envie que eu consulto na hora!";
         }
 
-        // 4. Pagamento / PIX
-        if ((norm.Contains("pix", StringComparison.Ordinal) || norm.Contains("forma de pagamento", StringComparison.Ordinal) || norm.Contains("formas de pagamento", StringComparison.Ordinal) || norm.Contains("como pago", StringComparison.Ordinal))
-            && !norm.Contains("cardapio", StringComparison.Ordinal) && !norm.Contains("fechar", StringComparison.Ordinal) && !norm.Contains("finalizar", StringComparison.Ordinal) && !norm.Contains("quero ", StringComparison.Ordinal))
+        // 4. Pagamento / PIX (pergunta informativa explícita; durante fechamento vai direto pro resumo)
+        var mentionsPaymentTopic = norm.Contains("pix", StringComparison.Ordinal)
+            || norm.Contains("pagamento", StringComparison.Ordinal)
+            || norm.Contains("pagar", StringComparison.Ordinal)
+            || norm.Contains("pago", StringComparison.Ordinal);
+        var isExplicitPaymentQuestion = mentionsPaymentTopic
+            && (norm.Contains("qual", StringComparison.Ordinal) || norm.Contains("quais", StringComparison.Ordinal) || norm.Contains("chave", StringComparison.Ordinal) || norm.Contains("como pago", StringComparison.Ordinal) || norm.Contains("formas de pagamento", StringComparison.Ordinal) || norm.Contains("forma de pagamento", StringComparison.Ordinal))
+            && !norm.Contains("fechar", StringComparison.Ordinal) && !norm.Contains("finalizar", StringComparison.Ordinal) && !norm.Contains("concluir", StringComparison.Ordinal)
+            && !norm.Contains("pagando", StringComparison.Ordinal) && !norm.Contains("rua ", StringComparison.Ordinal) && !norm.Contains("entrega", StringComparison.Ordinal) && !norm.Contains("retirada", StringComparison.Ordinal);
+
+        if ((isExplicitPaymentQuestion || ((norm == "pix" || norm.Contains("chave pix", StringComparison.Ordinal)) && (ctx.Cart is null || ctx.Cart.Items.Count == 0)))
+            && !norm.Contains("cardapio", StringComparison.Ordinal) && !norm.Contains("quero ", StringComparison.Ordinal))
         {
             if (norm.Contains("pix", StringComparison.Ordinal))
                 ctx.State.PendingPaymentMethod = "PIX";
@@ -1395,10 +1511,10 @@ public sealed class PitakoWhatsAppSalesAgentService(
             return $"{lead}{FormatCartText(ctx.Cart)}";
         }
 
-        // 8. Calcular frete / endereço / retirada
-        if (norm.Contains("frete", StringComparison.Ordinal) || norm.Contains("taxa de entrega", StringComparison.Ordinal) || norm.Contains("valor da entrega", StringComparison.Ordinal)
-            || Regex.IsMatch(norm, @"\b\d{5}-?\d{3}\b")
-            || norm.Contains("retirar", StringComparison.Ordinal) || norm.Contains("retirada", StringComparison.Ordinal))
+        // 8. Calcular frete explícito ("qual o frete", "cep", etc.)
+        var isExplicitFreightQuestion = (norm.Contains("frete", StringComparison.Ordinal) || norm.Contains("taxa de entrega", StringComparison.Ordinal) || norm.Contains("valor da entrega", StringComparison.Ordinal) || Regex.IsMatch(norm, @"\b\d{5}-?\d{3}\b"))
+            && !norm.Contains("fechar", StringComparison.Ordinal) && !norm.Contains("finalizar", StringComparison.Ordinal);
+        if (isExplicitFreightQuestion)
         {
             var cepM = Regex.Match(norm, @"\b(\d{5}-?\d{3})\b");
             var isPickup = norm.Contains("retirar", StringComparison.Ordinal) || norm.Contains("retirada", StringComparison.Ordinal);
@@ -1423,13 +1539,57 @@ public sealed class PitakoWhatsAppSalesAgentService(
             return $"{lead}{ferr}";
         }
 
-        // 9. Fechar / Finalizar pedido -> mostra resumo completo + pede confirmação explícita
-        if (norm.Contains("fechar pedido", StringComparison.Ordinal) || norm.Contains("finalizar", StringComparison.Ordinal) || norm.Contains("concluir pedido", StringComparison.Ordinal))
+        // 9. Fluxo natural de fechamento do pedido (aceita "fechar pedido" OU envio direto de entrega/retirada/endereço/pagamento quando há itens no carrinho!)
+        var wantsAdd = norm.StartsWith("quero ", StringComparison.Ordinal)
+            || norm.StartsWith("vou querer", StringComparison.Ordinal)
+            || norm.StartsWith("vou levar", StringComparison.Ordinal)
+            || norm.StartsWith("adiciona", StringComparison.Ordinal)
+            || norm.StartsWith("coloca", StringComparison.Ordinal)
+            || norm.StartsWith("bota", StringComparison.Ordinal)
+            || norm.StartsWith("me ve ", StringComparison.Ordinal)
+            || norm.StartsWith("me manda", StringComparison.Ordinal)
+            || norm.StartsWith("manda ", StringComparison.Ordinal)
+            || norm.StartsWith("pode ser ", StringComparison.Ordinal)
+            || norm.StartsWith("gostaria ", StringComparison.Ordinal)
+            || norm.Contains("no carrinho", StringComparison.Ordinal)
+            || Regex.IsMatch(norm, @"^\d+\s+[a-z]");
+
+        var hasCheckoutKeywords = norm.Contains("fechar pedido", StringComparison.Ordinal)
+            || norm.Contains("finalizar", StringComparison.Ordinal)
+            || norm.Contains("concluir pedido", StringComparison.Ordinal)
+            || norm.Contains("pode fechar", StringComparison.Ordinal)
+            || (ctx.Cart?.Items.Count > 0 && !wantsAdd &&
+                (norm.Contains("entrega", StringComparison.Ordinal) || norm.Contains("retirada", StringComparison.Ordinal) || norm.Contains("retirar", StringComparison.Ordinal)
+                 || norm.Contains("balcao", StringComparison.Ordinal) || norm.Contains("rua ", StringComparison.Ordinal) || norm.Contains("av ", StringComparison.Ordinal)
+                 || norm.Contains("avenida ", StringComparison.Ordinal) || norm.Contains("bairro ", StringComparison.Ordinal)
+                 || norm.Contains("pix", StringComparison.Ordinal) || norm.Contains("cartao", StringComparison.Ordinal) || norm.Contains("credito", StringComparison.Ordinal)
+                 || norm.Contains("debito", StringComparison.Ordinal) || norm.Contains("dinheiro", StringComparison.Ordinal)));
+
+        if (hasCheckoutKeywords)
         {
             if (ctx.Cart is null || ctx.Cart.Items.Count == 0)
                 return $"{lead}Seu carrinho ainda está vazio! Me diga qual produto você quer adicionar primeiro ou acesse: {link}";
 
             CaptureAddressAndPaymentFromText(ctx, msg);
+
+            // Calcula frete automaticamente se já informou retirada ou bairro/endereço
+            if (ctx.State.PendingFulfillmentMode == "Retirada")
+            {
+                await ToolQuoteFreightAsync(ctx, JsonSerializer.SerializeToElement(new { modo_entrega = "Retirada" }), ct);
+            }
+            else if (ctx.State.PendingFulfillmentMode == "Entrega" && (!string.IsNullOrWhiteSpace(ctx.State.PendingAddress) || !string.IsNullOrWhiteSpace(ctx.State.PendingNeighborhood)))
+            {
+                var bairroGuess = ctx.State.PendingNeighborhood ?? ExtractBairroGuess(ctx.State.PendingAddress ?? msg, ctx.DeliveryPolicy);
+                if (!string.IsNullOrWhiteSpace(bairroGuess))
+                    ctx.State.PendingNeighborhood = bairroGuess;
+                await ToolQuoteFreightAsync(ctx, JsonSerializer.SerializeToElement(new
+                {
+                    modo_entrega = "Entrega",
+                    bairro_ou_zona = bairroGuess,
+                    cep = ctx.State.PendingZipCode,
+                    endereco_texto = ctx.State.PendingAddress
+                }), ct);
+            }
 
             if (string.IsNullOrWhiteSpace(ctx.State.PendingFulfillmentMode))
                 return $"Para fechar seu pedido, me informe se será *Entrega* (com endereço completo e bairro) ou *Retirada no balcão*, e como prefere pagar (*PIX, Cartão ou Dinheiro*).";
@@ -1438,26 +1598,20 @@ public sealed class PitakoWhatsAppSalesAgentService(
                 return $"Anotado que será para Entrega! Agora me envie seu *endereço completo (rua, número e bairro)* para calcularmos certinho.";
 
             if (string.IsNullOrWhiteSpace(ctx.State.PendingPaymentMethod))
-                return $"Qual será a *forma de pagamento*? (*PIX, Cartão ou Dinheiro*)";
+                return $"Anotado ({ctx.State.PendingFulfillmentMode}{(string.IsNullOrWhiteSpace(ctx.State.PendingAddress) ? "" : $": {ctx.State.PendingAddress}")})! Agora qual será a *forma de pagamento*? (*PIX, Cartão ou Dinheiro*)";
 
             ctx.State.AwaitingOrderConfirmation = true;
             return $"Confira o resumo do seu pedido antes de confirmarmos:\n{FormatCartText(ctx.Cart)}\n• *Modalidade:* {ctx.State.PendingFulfillmentMode}{(string.IsNullOrWhiteSpace(ctx.State.PendingAddress) ? "" : $" — {ctx.State.PendingAddress}")}\n• *Pagamento:* {ctx.State.PendingPaymentMethod}\n\nSe estiver tudo certinho, responda *CONFIRMO* que eu já envio para a cozinha! ✅";
         }
 
-        // 10. Adicionar produto ao carrinho por pedido direto ("quero ...", "adiciona ...", "coloca ...", "me ve ...")
-        var wantsAdd = norm.StartsWith("quero ", StringComparison.Ordinal)
-            || norm.StartsWith("adiciona", StringComparison.Ordinal)
-            || norm.StartsWith("coloca", StringComparison.Ordinal)
-            || norm.StartsWith("me ve ", StringComparison.Ordinal)
-            || norm.StartsWith("manda ", StringComparison.Ordinal)
-            || norm.Contains("no carrinho", StringComparison.Ordinal);
-
-        if (wantsAdd)
+        // 10. Adicionar produto ao carrinho por pedido direto ou menção afirmativa de item
+        var isQuestion = msg.Contains('?') || norm.StartsWith("quanto", StringComparison.Ordinal) || norm.StartsWith("tem ", StringComparison.Ordinal) || norm.StartsWith("quais", StringComparison.Ordinal) || norm.StartsWith("qual ", StringComparison.Ordinal);
+        if (wantsAdd || (!isQuestion && FindBestMatchingProduct(ctx.Products, msg) is not null))
         {
             var matchedProd = FindBestMatchingProduct(ctx.Products, msg);
             if (matchedProd is not null)
             {
-                var qtyM = Regex.Match(norm, @"\b(\d+)\s*(?:x|un|copo|unidade)?\b");
+                var qtyM = Regex.Match(norm, @"\b(\d+)\s*(?:x|un|copo|unidade|garrafa|lata)?\b");
                 var qty = qtyM.Success ? int.Parse(qtyM.Groups[1].Value, CultureInfo.InvariantCulture) : 1;
                 var varName = matchedProd.Variations.FirstOrDefault(v => v.IsActive && norm.Contains(PitakoBotTrainingHelper.NormalizeSearchText(v.Name), StringComparison.Ordinal))?.Name;
 
@@ -1471,10 +1625,12 @@ public sealed class PitakoWhatsAppSalesAgentService(
                 using var addDoc = JsonDocument.Parse(JsonSerializer.Serialize(addRes, JsonOpts));
                 if (addDoc.RootElement.TryGetProperty("adicionado", out var adOk) && adOk.GetBoolean())
                 {
-                    return $"Adicionei *{qty}x {matchedProd.Name}*{(string.IsNullOrWhiteSpace(varName) ? "" : $" ({varName})")} ao seu carrinho! 🛒\n\n{FormatCartText(ctx.Cart)}\n\nQuer mais alguma coisa ou já podemos fechar seu pedido? (Pode me dizer *fechar pedido* quando quiser!)";
+                    ctx.State.PendingVariationProductId = null;
+                    return $"Adicionei *{qty}x {matchedProd.Name}*{(string.IsNullOrWhiteSpace(varName) ? "" : $" ({varName})")} ao seu carrinho! 🛒\n\n{FormatCartText(ctx.Cart)}\n\nQuer adicionar mais algo ou já deseja fechar? Pode me mandar se é *Entrega (com endereço) ou Retirada* e a forma de pagamento (*PIX, Cartão ou Dinheiro*)!";
                 }
                 if (addDoc.RootElement.TryGetProperty("precisaConfirmarOpcoes", out var needOpt) && needOpt.GetBoolean())
                 {
+                    ctx.State.PendingVariationProductId = matchedProd.Id;
                     var varList = matchedProd.Variations.Where(v => v.IsActive).OrderBy(v => v.DisplayOrder)
                         .Select(v => $"• {v.Name} — R$ {v.Price.Amount.ToString("0.00", PtBr)}")
                         .ToList();
@@ -1619,6 +1775,9 @@ public sealed class PitakoWhatsAppSalesAgentService(
         {
             items.Add(new GroundedMenuItem("CartSubtotal", ctx.Cart.ItemsSubtotal.Amount, true));
             items.Add(new GroundedMenuItem("CartDelivery", ctx.Cart.DeliveryFee.Amount, true));
+            items.Add(new GroundedMenuItem("CartItemsDiscount", ctx.Cart.ItemsDiscount.Amount, true));
+            items.Add(new GroundedMenuItem("CartDeliveryDiscount", ctx.Cart.DeliveryDiscount.Amount, true));
+            items.Add(new GroundedMenuItem("CartTotalDiscount", ctx.Cart.ItemsDiscount.Amount + ctx.Cart.DeliveryDiscount.Amount, true));
             items.Add(new GroundedMenuItem("CartTotal", ctx.Cart.TotalAmount.Amount, true));
             foreach (var ci in ctx.Cart.Items)
             {
@@ -1627,13 +1786,27 @@ public sealed class PitakoWhatsAppSalesAgentService(
             }
         }
 
+        if (ctx.CreatedOrderTotal.HasValue)
+            items.Add(new GroundedMenuItem("CreatedOrderTotal", ctx.CreatedOrderTotal.Value, true));
+        if (ctx.CreatedOrderDeliveryFee.HasValue)
+            items.Add(new GroundedMenuItem("CreatedOrderDelivery", ctx.CreatedOrderDeliveryFee.Value, true));
+        if (ctx.CreatedOrderDiscount.HasValue)
+            items.Add(new GroundedMenuItem("CreatedOrderDiscount", ctx.CreatedOrderDiscount.Value, true));
+
+        // Permite citar de volta valores informados explicitamente pelo cliente (ex.: "Tenho R$ 50,00")
+        foreach (Match m in Regex.Matches(ctx.Request.MessageText ?? string.Empty, @"R\$\s*(\d+(?:[.,]\d{2}))", RegexOptions.IgnoreCase))
+        {
+            if (decimal.TryParse(m.Groups[1].Value.Replace(',', '.'), NumberStyles.Any, CultureInfo.InvariantCulture, out var userVal))
+                items.Add(new GroundedMenuItem("UserBudget", userVal, true));
+        }
+
         GroundedOrderFact? orderFact = null;
         if (!string.IsNullOrWhiteSpace(ctx.CreatedOrderNumber))
         {
             var matchedCreated = ctx.CustomerOrders.FirstOrDefault(o => o.OrderNumber == ctx.CreatedOrderNumber);
             orderFact = matchedCreated is not null
                 ? new GroundedOrderFact(matchedCreated.OrderNumber, TranslateOrderStatus(matchedCreated.Status), matchedCreated.TotalAmount.Amount)
-                : new GroundedOrderFact(ctx.CreatedOrderNumber, "Recebido", ctx.Cart?.TotalAmount.Amount ?? 0m);
+                : new GroundedOrderFact(ctx.CreatedOrderNumber, "Recebido", ctx.CreatedOrderTotal ?? ctx.Cart?.TotalAmount.Amount ?? 0m);
         }
         else if (ctx.CustomerOrders.FirstOrDefault() is { } lastOrd)
         {
@@ -1656,9 +1829,8 @@ public sealed class PitakoWhatsAppSalesAgentService(
         if (string.IsNullOrWhiteSpace(norm))
             return null;
 
-        // Exact or substring match scored cleanly
         var words = norm.Split(' ', StringSplitOptions.RemoveEmptyEntries)
-            .Where(w => w.Length >= 3 && w is not ("foto" or "imagem" or "quero" or "manda" or "enviar" or "adiciona" or "coloca" or "carrinho" or "quanto" or "custa"))
+            .Where(w => w.Length >= 3 && w is not ("foto" or "imagem" or "quero" or "vou" or "levar" or "manda" or "enviar" or "adiciona" or "coloca" or "bota" or "pode" or "ser" or "gostaria" or "carrinho" or "quanto" or "custa" or "favor"))
             .ToList();
 
         Product? best = null;
@@ -1674,7 +1846,13 @@ public sealed class PitakoWhatsAppSalesAgentService(
             }
             if (words.Count > 0)
             {
-                var hits = words.Count(w => pNorm.Contains(w, StringComparison.Ordinal));
+                var pWords = pNorm.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                var hits = 0;
+                foreach (var qw in words)
+                {
+                    if (pNorm.Contains(qw, StringComparison.Ordinal) || pWords.Any(pw => IsFuzzyWordMatch(qw, pw)))
+                        hits++;
+                }
                 if (hits > 0)
                 {
                     var score = hits * 20;
@@ -1683,6 +1861,28 @@ public sealed class PitakoWhatsAppSalesAgentService(
             }
         }
         return bestScore >= 20 ? best : null;
+    }
+
+    private static bool IsFuzzyWordMatch(string a, string b)
+    {
+        if (a == b) return true;
+        if (a.Length < 4 || b.Length < 4) return false;
+        var maxDist = Math.Max(a.Length, b.Length) >= 7 ? 2 : 1;
+        if (Math.Abs(a.Length - b.Length) > maxDist) return false;
+        var prev = new int[b.Length + 1];
+        var curr = new int[b.Length + 1];
+        for (var j = 0; j <= b.Length; j++) prev[j] = j;
+        for (var i = 1; i <= a.Length; i++)
+        {
+            curr[0] = i;
+            for (var j = 1; j <= b.Length; j++)
+            {
+                var cost = a[i - 1] == b[j - 1] ? 0 : 1;
+                curr[j] = Math.Min(Math.Min(curr[j - 1] + 1, prev[j] + 1), prev[j - 1] + cost);
+            }
+            (prev, curr) = (curr, prev);
+        }
+        return prev[b.Length] <= maxDist;
     }
 
     private static ShoppingCartItem? FindCartItem(ShoppingCart cart, string? refText)
@@ -1718,8 +1918,14 @@ public sealed class PitakoWhatsAppSalesAgentService(
         else if (norm.Contains("entrega", StringComparison.Ordinal) || norm.Contains("entregar", StringComparison.Ordinal) || norm.Contains("rua ", StringComparison.Ordinal) || norm.Contains("av ", StringComparison.Ordinal))
             ctx.State.PendingFulfillmentMode = "Entrega";
 
-        if (norm.Contains("rua ", StringComparison.Ordinal) || norm.Contains("av ", StringComparison.Ordinal) || norm.Contains("avenida ", StringComparison.Ordinal) || Regex.IsMatch(norm, @"\bn[oº]?\s*\d+"))
+        if (norm.Contains("rua ", StringComparison.Ordinal) || norm.Contains("av ", StringComparison.Ordinal) || norm.Contains("avenida ", StringComparison.Ordinal)
+            || norm.Contains("alameda ", StringComparison.Ordinal) || norm.Contains("travessa ", StringComparison.Ordinal)
+            || Regex.IsMatch(norm, @"\bn[oº]?\s*\d+") || Regex.IsMatch(norm, @",\s*\d{1,5}\b"))
+        {
             ctx.State.PendingAddress = msg.Trim();
+            if (string.IsNullOrWhiteSpace(ctx.State.PendingFulfillmentMode))
+                ctx.State.PendingFulfillmentMode = "Entrega";
+        }
 
         if (norm.Contains("pix", StringComparison.Ordinal))
             ctx.State.PendingPaymentMethod = "PIX";
@@ -1815,6 +2021,37 @@ public sealed class PitakoWhatsAppSalesAgentService(
         OrderStatus.Cancelled => "Cancelado",
         _ => st.ToString()
     };
+
+    private static async Task<(string? PixKey, bool AutoOpenCloseBySchedule)> LoadStoreOpsSummaryAsync(
+        IGlobalSettingRepository repo,
+        Guid tenantId,
+        CancellationToken ct)
+    {
+        var setting = await repo.FindByKeyAsync($"store_ops:{tenantId:N}", ct);
+        if (setting is null || string.IsNullOrWhiteSpace(setting.Value))
+            return (null, true);
+        try
+        {
+            using var doc = JsonDocument.Parse(setting.Value);
+            string? pixKey = null;
+            var autoSchedule = true;
+            if (doc.RootElement.TryGetProperty("pixKey", out var pEl) && pEl.ValueKind == JsonValueKind.String)
+            {
+                var v = pEl.GetString()?.Trim();
+                if (!string.IsNullOrWhiteSpace(v)) pixKey = v;
+            }
+            if (doc.RootElement.TryGetProperty("autoOpenCloseBySchedule", out var aEl) &&
+                (aEl.ValueKind == JsonValueKind.False || aEl.ValueKind == JsonValueKind.True))
+            {
+                autoSchedule = aEl.GetBoolean();
+            }
+            return (pixKey, autoSchedule);
+        }
+        catch
+        {
+            return (null, true);
+        }
+    }
 
     private static string NormalizeDigits(string? raw) =>
         string.IsNullOrWhiteSpace(raw) ? string.Empty : new string(raw.Where(char.IsDigit).ToArray());
@@ -1949,6 +2186,7 @@ public sealed class PitakoWhatsAppSalesAgentService(
     private sealed class AgentConversationState
     {
         public string? LastCategoryName { get; set; }
+        public Guid? PendingVariationProductId { get; set; }
         public string? PendingFulfillmentMode { get; set; }
         public string? PendingAddress { get; set; }
         public string? PendingNeighborhood { get; set; }
@@ -2016,5 +2254,9 @@ public sealed class PitakoWhatsAppSalesAgentService(
         public bool RequestedHumanHandoff { get; set; }
         public string? HandoffReason { get; set; }
         public string? CreatedOrderNumber { get; set; }
+        public decimal? CreatedOrderTotal { get; set; }
+        public decimal? CreatedOrderDeliveryFee { get; set; }
+        public decimal? CreatedOrderDiscount { get; set; }
+        public string? LastLlmFailureDetail { get; set; }
     }
 }

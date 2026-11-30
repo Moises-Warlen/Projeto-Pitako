@@ -161,18 +161,33 @@ public sealed class WhatsAppSalesAgentIntegrationTests : IAsyncLifetime
         }));
         Assert.Equal(HttpStatusCode.OK, opsRes.StatusCode);
 
-        // Criar DeliveryPolicy por bairro via serviço (reutilizando módulo existente)
+        // Criar ou atualizar DeliveryPolicy por bairro via serviço (reutilizando módulo existente sem duplicar)
         using (var scope = _app!.Services.CreateScope())
         {
             var setter = scope.ServiceProvider.GetRequiredService<ITenantContextSetter>();
             setter.SetTenant(tenantId, TenantResolutionSource.PublicStoreSlug);
             var delSvc = scope.ServiceProvider.GetRequiredService<Modules.DeliveryLogistics.Application.Services.DeliveryPolicyAndFreightService>();
+            var polRepo = scope.ServiceProvider.GetRequiredService<Modules.DeliveryLogistics.Application.Abstractions.IDeliveryPolicyRepository>();
             var actor = User.CreateEstablishmentUser(tenantId, "Admin", adminEmail, "Store@123456", EstablishmentRole.Manager).Value;
-            var polRes = await delSvc.CreatePolicyAsync(
-                actor, -20.5386, -47.4008, 12m, FreightCalculationMode.ByNeighborhoodOrZone, 7.00m, 0m, 0m, 35, 0m, 100m, null, true, true);
-            Assert.True(polRes.IsSuccess);
-            await delSvc.AddZoneRuleAsync(actor, polRes.Value.Id, "Centro", null, 6.50m, 25, false);
-            await delSvc.AddZoneRuleAsync(actor, polRes.Value.Id, "Vila Nova", null, 9.00m, 40, false);
+
+            var existingPol = await polRepo.FindEffectivePolicyAsync(null);
+            Guid policyId;
+            if (existingPol is null)
+            {
+                var polRes = await delSvc.CreatePolicyAsync(
+                    actor, -20.5386, -47.4008, 12m, FreightCalculationMode.ByNeighborhoodOrZone, 7.00m, 0m, 0m, 35, 0m, 100m, null, true, true);
+                Assert.True(polRes.IsSuccess);
+                policyId = polRes.Value.Id;
+            }
+            else
+            {
+                var updRes = await delSvc.UpdatePolicyAsync(
+                    actor, existingPol.Id, -20.5386, -47.4008, 12m, FreightCalculationMode.ByNeighborhoodOrZone, 7.00m, 0m, 0m, 35, 0m, 100m, true, true);
+                Assert.True(updRes.IsSuccess);
+                policyId = existingPol.Id;
+            }
+            Assert.True((await delSvc.AddZoneRuleAsync(actor, policyId, "Centro", null, 6.50m, 25, false)).IsSuccess);
+            Assert.True((await delSvc.AddZoneRuleAsync(actor, policyId, "Vila Nova", null, 9.00m, 40, false)).IsSuccess);
         }
 
         var cfg = _app.Services.GetRequiredService<IConfiguration>();
@@ -523,6 +538,104 @@ public sealed class WhatsAppSalesAgentIntegrationTests : IAsyncLifetime
         Assert.DoesNotContain("acai-wa-iso", msgPixB);
     }
 
+    [Fact]
+    public async Task NaturalConversationFlow_VariationMemory_NoFecharKeyword_KanbanArrival_AndVertexAqKey_ShouldWork()
+    {
+        var masterToken = await LoginMasterAsync();
+        var plansRes = await _client!.SendAsync(AuthReq(HttpMethod.Get, "/api/v1/master/plans", masterToken));
+        var planId = (await plansRes.Content.ReadFromJsonAsync<JsonElement>())
+            .EnumerateArray().First(p => p.GetProperty("unlimitedEstablishments").GetBoolean()).GetProperty("id").GetGuid();
+
+        var custRes = await _client.SendAsync(AuthReq(HttpMethod.Post, "/api/v1/master/customers-subscriptions", masterToken, new
+        {
+            customerName = "Loja Kanban Nat",
+            documentNumber = "44555666000181",
+            billingEmail = "kanban@nat.com.br",
+            phone = "16992223344",
+            planId,
+            startWithTrial = false
+        }));
+        Assert.Equal(HttpStatusCode.Created, custRes.StatusCode);
+        var customerId = (await custRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("customerId").GetGuid();
+
+        var (storeId, token, secret) = await ProvisionIsolatedStoreAsync(
+            masterToken, customerId, "Adega Natural WA LTDA", "Adega Natural WA", "adega-nat-wa", "55.666.777/0001-81",
+            "adega", "admin@adeganat.local", "pix@adeganat.com.br", "inst-nat");
+
+        var catRes = await _client.SendAsync(AuthReq(HttpMethod.Post, "/api/v1/catalog/categories", token, new { name = "Cervejas" }));
+        Assert.Equal(HttpStatusCode.Created, catRes.StatusCode);
+        var catId = (await catRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var prodRes = await _client.SendAsync(AuthReq(HttpMethod.Post, "/api/v1/catalog/products", token, new
+        {
+            categoryId = catId,
+            name = "Heineken Gelada",
+            description = "Cerveja trincando",
+            basePrice = 12.00m,
+            trackInventory = true,
+            stockQuantity = 20
+        }));
+        Assert.Equal(HttpStatusCode.Created, prodRes.StatusCode);
+        var prodId = (await prodRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        using (var scope = _app!.Services.CreateScope())
+        {
+            scope.ServiceProvider.GetRequiredService<ITenantContextSetter>().SetTenant(storeId, TenantResolutionSource.PublicStoreSlug);
+            var catSvc = scope.ServiceProvider.GetRequiredService<Modules.Catalog.Application.Services.CatalogManagementService>();
+            var actor = User.CreateEstablishmentUser(storeId, "Admin", "admin@adeganat.local", "Store@123456", EstablishmentRole.Manager).Value;
+            Assert.True((await catSvc.AddProductVariationAsync(actor, prodId, "Long Neck 330ml", 12.00m, null, 0)).IsSuccess);
+            Assert.True((await catSvc.AddProductVariationAsync(actor, prodId, "Latão 473ml", 14.00m, null, 1)).IsSuccess);
+        }
+
+        const string phone = "5516993334455";
+
+        // 1. Cliente pede de forma natural ("vou querer ...") -> bot pergunta variação e salva produto pendente
+        var m1 = await PostSignedWebhookAsync("adega-nat-wa", secret, phone, "nat-1", "vou querer heneken gelada");
+        Assert.Equal(HttpStatusCode.OK, m1.StatusCode);
+        Assert.Contains("Latão 473ml", _externalMockHandler.LastTextSentTo("inst-nat")!);
+
+        // 2. Cliente responde SÓ o tamanho ("Latão 473ml") -> lembra do produto e adiciona ao carrinho!
+        var m2 = await PostSignedWebhookAsync("adega-nat-wa", secret, phone, "nat-2", "Latão 473ml");
+        Assert.Equal(HttpStatusCode.OK, m2.StatusCode);
+        Assert.Contains("Heineken Gelada (Latão 473ml)", _externalMockHandler.LastTextSentTo("inst-nat")!);
+
+        // 3. Cliente manda endereço + pagamento SEM dizer "fechar pedido" -> gera resumo + calcula frete Centro (6,50 + 14,00 = 20,50)
+        var m3 = await PostSignedWebhookAsync("adega-nat-wa", secret, phone, "nat-3", "Entrega na Rua Brasil 450, Centro, pagando no PIX");
+        Assert.Equal(HttpStatusCode.OK, m3.StatusCode);
+        var txt3 = _externalMockHandler.LastTextSentTo("inst-nat")!;
+        Assert.Contains("CONFIRMO", txt3);
+        Assert.True(txt3.Contains("20,50", StringComparison.Ordinal), $"Resumo inesperado:\n{txt3}");
+
+        // 4. Cliente confirma ("Sim, pode fechar") -> cria pedido real e aparece no KANBAN da loja!
+        var m4 = await PostSignedWebhookAsync("adega-nat-wa", secret, phone, "nat-4", "Sim, pode fechar");
+        Assert.Equal(HttpStatusCode.OK, m4.StatusCode);
+        Assert.Contains("Pedido confirmado", _externalMockHandler.LastTextSentTo("inst-nat")!);
+
+        var kanbanRes = await _client.SendAsync(AuthReq(HttpMethod.Get, "/api/v1/orders/kanban", token));
+        Assert.Equal(HttpStatusCode.OK, kanbanRes.StatusCode);
+        var kanbanJson = await kanbanRes.Content.ReadFromJsonAsync<JsonElement>();
+        var receivedArr = kanbanJson.GetProperty("received").EnumerateArray().ToList();
+        Assert.Contains(receivedArr, o =>
+            o.GetProperty("customerPhone").GetString() == phone &&
+            o.GetProperty("totalAmount").GetProperty("amount").GetDecimal() == 20.50m);
+
+        // 5. Configurar chave Vertex Express ("AQ.Ab8...") -> deve chamar aiplatform.googleapis.com, fazer retry sem thinkingConfig se der 400 e passar grounding!
+        var chRes = await _client.SendAsync(AuthReq(HttpMethod.Put, "/api/v1/whatsapp/channel", token, new
+        {
+            displayPhoneNumber = "5516991098863",
+            isActive = true,
+            aiEnabled = true,
+            geminiApiKey = "AQ.MockExpressTestKey123456"
+        }));
+        Assert.Equal(HttpStatusCode.OK, chRes.StatusCode);
+
+        _externalMockHandler.MockVertexExpressReply = "Olha que legal, a Heineken Gelada sai por R$ 14,00 e o seu pedido já chegou no Kanban!";
+        var mAq = await PostSignedWebhookAsync("adega-nat-wa", secret, "5516994445566", "nat-aq-1", "Oi, tem heineken?");
+        Assert.Equal(HttpStatusCode.OK, mAq.StatusCode);
+        Assert.True(_externalMockHandler.HitVertexExpressEndpoint);
+        Assert.Contains("Kanban", _externalMockHandler.LastTextSentTo("inst-nat")!);
+    }
+
     private sealed class RecordingHttpMessageHandler : HttpMessageHandler
     {
         public record SentMediaRecord(string Instance, string MimeType, string MediaPayload);
@@ -534,6 +647,8 @@ public sealed class WhatsAppSalesAgentIntegrationTests : IAsyncLifetime
         public string? MockWhisperTranscript { get; set; }
         public bool FailOpenAiChatCompletion { get; set; }
         public (string ToolName, string FinalReply)? MockOpenAiToolCallThenReply { get; set; }
+        public string? MockVertexExpressReply { get; set; }
+        public bool HitVertexExpressEndpoint { get; private set; }
 
         public string? LastTextSentTo(string instance) =>
             SentTexts.Where(x => x.Instance == instance).Select(x => x.Text).LastOrDefault();
@@ -577,6 +692,32 @@ public sealed class WhatsAppSalesAgentIntegrationTests : IAsyncLifetime
             if (url.Contains("api.openai.com/v1/audio/transcriptions", StringComparison.OrdinalIgnoreCase))
             {
                 return JsonOk(new { text = MockWhisperTranscript ?? "Olá" });
+            }
+
+            if (url.Contains("aiplatform.googleapis.com/v1/publishers/google/models/", StringComparison.OrdinalIgnoreCase))
+            {
+                HitVertexExpressEndpoint = true;
+                var raw = await request.Content!.ReadAsStringAsync(cancellationToken);
+                if (raw.Contains("thinkingConfig", StringComparison.Ordinal))
+                    return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("thinkingConfig unsupported") };
+
+                return JsonOk(new
+                {
+                    usageMetadata = new { promptTokenCount = 80, candidatesTokenCount = 24 },
+                    candidates = new[]
+                    {
+                        new
+                        {
+                            content = new
+                            {
+                                parts = new[]
+                                {
+                                    new { text = MockVertexExpressReply ?? "Tudo certo aqui na loja!" }
+                                }
+                            }
+                        }
+                    }
+                });
             }
 
             if (url.Contains("api.openai.com/v1/chat/completions", StringComparison.OrdinalIgnoreCase))

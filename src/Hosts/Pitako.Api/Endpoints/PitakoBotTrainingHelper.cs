@@ -1615,9 +1615,9 @@ internal static class PitakoBotTrainingHelper
                     generationConfig = new { temperature = 0.65, maxOutputTokens = 1024 }
                 });
 
-                foreach (var modelId in new[] { "gemini-3-flash-preview", "gemini-3.1-flash-lite-preview", "gemini-2.5-flash", "gemini-flash-latest" })
+                foreach (var modelId in PitakoWhatsAppMediaAndSecurityHelper.GetGeminiCandidateModels(cleanKey))
                 {
-                    var url = $"https://generativelanguage.googleapis.com/v1beta/models/{modelId}:generateContent?key={Uri.EscapeDataString(cleanKey)}";
+                    var url = PitakoWhatsAppMediaAndSecurityHelper.BuildGeminiGenerateContentUrl(cleanKey, modelId);
                     using var req = new HttpRequestMessage(HttpMethod.Post, url);
                     req.Headers.TryAddWithoutValidation("x-goog-api-key", cleanKey);
                     req.Content = new StringContent(payloadNoThink, Encoding.UTF8, "application/json");
