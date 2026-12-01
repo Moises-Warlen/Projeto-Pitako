@@ -204,7 +204,7 @@ export default function AdminStorePage() {
   const refreshStoreData = useCallback(async () => {
     const session = loadSession();
     if (!session || session.scope !== "Establishment") {
-      router.replace("/login");
+      router.replace(session?.storeSlug ? `/portal/${encodeURIComponent(session.storeSlug)}` : "/login");
       return;
     }
     setToken(session.accessToken);
