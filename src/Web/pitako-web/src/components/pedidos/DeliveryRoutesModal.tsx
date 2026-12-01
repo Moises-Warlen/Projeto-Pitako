@@ -460,6 +460,26 @@ export function DeliveryRoutesModal({
     };
   }, []);
 
+  useEffect(() => {
+    if (!open && isFullscreenTv) {
+      setIsFullscreenTv(false);
+      if (typeof document !== "undefined" && document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    }
+  }, [open, isFullscreenTv]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onFsChange = () => {
+      if (!document.fullscreenElement && isFullscreenTv) {
+        setIsFullscreenTv(false);
+      }
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, [isFullscreenTv]);
+
   const activeOrderSet = useMemo(() => {
     const set = new Set<string>(activeOrderIds);
     for (const run of recentRuns) {
@@ -1312,15 +1332,6 @@ export function DeliveryRoutesModal({
     const top = Math.min(96, Math.max(4, ((pt.ty - (centerTile.y - 1)) / 3) * 100));
     return { left, top };
   }
-
-  useEffect(() => {
-    if (!open && isFullscreenTv) {
-      setIsFullscreenTv(false);
-      if (typeof document !== "undefined" && document.fullscreenElement) {
-        document.exitFullscreen?.().catch(() => {});
-      }
-    }
-  }, [open, isFullscreenTv]);
 
   function toggleFullscreenTv() {
     const next = !isFullscreenTv;
