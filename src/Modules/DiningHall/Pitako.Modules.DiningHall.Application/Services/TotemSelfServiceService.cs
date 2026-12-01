@@ -327,7 +327,7 @@ public sealed class TotemSelfServiceService
                 TotemPaymentChoice.PayAtCashier => "Pagar no Caixa",
                 _ => paymentChoice.ToString()
             };
-        var confirmNow = isTestOrder || paymentChoice is TotemPaymentChoice.OnlineCreditCard or TotemPaymentChoice.OnlineDebitCard;
+        var confirmNow = isTestOrder;
 
         var dispatchRes = await _orderDispatcher.DispatchAsync(new SelfServiceOrderDispatchRequest(
             session.TenantId,

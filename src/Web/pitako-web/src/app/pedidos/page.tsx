@@ -1,6 +1,6 @@
 "use client";
 
-import { BellRing, Printer, Radio, Volume2, VolumeX } from "lucide-react";
+import { BellRing, Clock, Minimize2, Monitor, Printer, Radio, Tv, Volume2, VolumeX } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StoreBrandShell } from "@/components/StoreBrandShell";
@@ -101,6 +101,8 @@ export default function OrdersKanbanPage() {
 
   // View mode & filters (aligned with reference screenshots)
   const [viewMode, setViewMode] = useState<"LIVE4" | "ALL7">("LIVE4");
+  const [tvMode, setTvMode] = useState<"OFF" | "KDS" | "SENHAS">("OFF");
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
   const [sourceFilter, setSourceFilter] = useState<string>("ALL");
   const [dateFilter, setDateFilter] = useState<"ALL" | "TODAY" | "7D" | "30D">("ALL");
@@ -269,6 +271,32 @@ export default function OrdersKanbanPage() {
   }, [loadBoardData, realtimeState]);
 
   useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 30000);
+    return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    function onKeyDown(ev: KeyboardEvent) {
+      if (ev.key === "Escape" && tvMode !== "OFF") {
+        setTvMode("OFF");
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [tvMode]);
+
+  function enterOrExitTvMode(next: "OFF" | "KDS" | "SENHAS") {
+    setTvMode(next);
+    if (typeof document !== "undefined") {
+      if (next !== "OFF" && !document.fullscreenElement) {
+        document.documentElement.requestFullscreen?.().catch(() => {});
+      } else if (next === "OFF" && document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    }
+  }
+
+  useEffect(() => {
     if (!msg || !token) return;
     const t = setTimeout(() => setMsg(null), 2500);
     return () => clearTimeout(t);
@@ -412,7 +440,101 @@ export default function OrdersKanbanPage() {
   }
 
   return (
-    <StoreBrandShell activeSection="/pedidos">
+    <StoreBrandShell activeSection="/pedidos" wideLayout hideTopHeader={tvMode !== "OFF"}>
+      {tvMode !== "OFF" && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-700 bg-slate-950 px-5 py-3 text-white shadow-xl">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="inline-flex items-center gap-2 rounded-xl bg-violet-600 px-3 py-1 text-xs font-black uppercase tracking-wider">
+              <Tv className="h-4 w-4" /> {tvMode === "KDS" ? "Modo TV Cozinha (KDS)" : "Painel TV de Retirada"}
+            </span>
+            <span className="text-sm font-bold text-slate-200">{storeMeta.tradeName}</span>
+            {token && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-xs font-bold text-emerald-300">
+                <Radio className="h-3.5 w-3.5" /> {realtimeState === "connected" ? "SignalR Ao Vivo" : "Sincronizando"}
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => enterOrExitTvMode(tvMode === "KDS" ? "SENHAS" : "KDS")}
+              className="rounded-xl border border-slate-700 bg-slate-900 px-3.5 py-2 text-xs font-bold text-slate-100 hover:bg-slate-800"
+            >
+              {tvMode === "KDS" ? "Alternar p/ Painel Senhas" : "Alternar p/ Cozinha (KDS)"}
+            </button>
+            <button
+              type="button"
+              onClick={() => enterOrExitTvMode("OFF")}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-3.5 py-2 text-xs font-bold text-white hover:bg-rose-700"
+            >
+              <Minimize2 className="h-3.5 w-3.5" /> Sair do Modo TV (ESC)
+            </button>
+          </div>
+        </div>
+      )}
+
+      {tvMode === "SENHAS" ? (
+        <div className="grid min-h-[78vh] gap-6 md:grid-cols-2">
+          <section className="flex flex-col rounded-3xl border-2 border-amber-500/40 bg-slate-950 p-6 text-white shadow-2xl">
+            <h2 className="mb-5 border-b border-slate-800 pb-4 text-center text-2xl font-black uppercase tracking-wider text-amber-400 2xl:text-4xl">
+              Em Preparo ({orders.filter((o) => o.statusCode === 2 || o.statusCode === 3).length})
+            </h2>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 2xl:grid-cols-3">
+              {orders
+                .filter((o) => o.statusCode === 2 || o.statusCode === 3)
+                .slice(0, 18)
+                .map((o) => (
+                  <div
+                    key={o.id}
+                    className="flex flex-col items-center justify-center rounded-2xl border border-amber-400/30 bg-slate-900 p-5 text-center"
+                  >
+                    <span className="font-mono text-4xl font-black tracking-wider text-amber-300 2xl:text-5xl">
+                      {o.orderNumber}
+                    </span>
+                    <span className="mt-2 truncate text-base font-bold text-slate-200 2xl:text-xl">
+                      {(o.customerName || "Cliente").split(" ")[0]}
+                    </span>
+                  </div>
+                ))}
+              {orders.filter((o) => o.statusCode === 2 || o.statusCode === 3).length === 0 && (
+                <p className="col-span-full py-16 text-center text-lg font-semibold text-slate-500">
+                  Nenhum pedido em preparo no momento.
+                </p>
+              )}
+            </div>
+          </section>
+
+          <section className="flex flex-col rounded-3xl border-2 border-emerald-500/50 bg-slate-950 p-6 text-white shadow-2xl">
+            <h2 className="mb-5 border-b border-slate-800 pb-4 text-center text-2xl font-black uppercase tracking-wider text-emerald-400 2xl:text-4xl">
+              Pronto p/ Retirada ({orders.filter((o) => o.statusCode === 4).length})
+            </h2>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 2xl:grid-cols-3">
+              {orders
+                .filter((o) => o.statusCode === 4)
+                .slice(0, 18)
+                .map((o) => (
+                  <div
+                    key={o.id}
+                    className="flex flex-col items-center justify-center rounded-2xl border-2 border-emerald-400 bg-emerald-950/60 p-6 text-center shadow-lg"
+                  >
+                    <span className="font-mono text-5xl font-black tracking-wider text-emerald-300 2xl:text-6xl">
+                      {o.orderNumber}
+                    </span>
+                    <span className="mt-2 truncate text-lg font-extrabold text-white 2xl:text-2xl">
+                      {(o.customerName || "Cliente").split(" ")[0]}
+                    </span>
+                  </div>
+                ))}
+              {orders.filter((o) => o.statusCode === 4).length === 0 && (
+                <p className="col-span-full py-16 text-center text-lg font-semibold text-slate-500">
+                  Aguardando pedidos prontos para chamada.
+                </p>
+              )}
+            </div>
+          </section>
+        </div>
+      ) : (
+      <>
       {/* Banner Urgente de Campainha Contínua iFood para Novos Pedidos */}
       {token && pendingAcceptanceOrders.length > 0 && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-amber-400 bg-amber-50 px-4 py-3 text-xs text-amber-950 shadow-md">
@@ -454,6 +576,7 @@ export default function OrdersKanbanPage() {
       )}
 
       {/* Header & Top Action Filters */}
+      {tvMode === "OFF" && (
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
@@ -546,6 +669,24 @@ export default function OrdersKanbanPage() {
             Ver Rotas & GPS
           </button>
 
+          <button
+            type="button"
+            onClick={() => enterOrExitTvMode("KDS")}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-violet-300 bg-violet-50 px-3 py-2 text-xs font-bold text-violet-900 hover:bg-violet-100"
+            title="Tela cheia de alto contraste para TV na cozinha (KDS)"
+          >
+            <Monitor className="h-3.5 w-3.5" /> Modo TV Cozinha
+          </button>
+
+          <button
+            type="button"
+            onClick={() => enterOrExitTvMode("SENHAS")}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
+            title="Painel gigante para TV de chamada de senhas no balcão"
+          >
+            <Tv className="h-3.5 w-3.5" /> Painel Senhas TV
+          </button>
+
           {token && (
             <button
               onClick={() => void loadBoardData()}
@@ -556,8 +697,10 @@ export default function OrdersKanbanPage() {
           )}
         </div>
       </div>
+      )}
 
       {/* Mode Switch + Filter Summary */}
+      {tvMode === "OFF" && (
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
           <button
@@ -583,8 +726,9 @@ export default function OrdersKanbanPage() {
           {" "}(de {orders.length} no total)
         </div>
       </div>
+      )}
 
-      {originSummary.length > 0 && (
+      {tvMode === "OFF" && originSummary.length > 0 && (
         <div className="mb-4 flex flex-wrap items-center gap-1.5">
           <button
             type="button"
@@ -638,16 +782,21 @@ export default function OrdersKanbanPage() {
       {/* Kanban Grid */}
       <div
         className={`grid gap-3 ${
-          viewMode === "LIVE4" ? "grid-cols-1 md:grid-cols-2 xl:grid-cols-4" : "grid-cols-1 md:grid-cols-3 xl:grid-cols-7"
+          tvMode === "KDS"
+            ? "grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-5"
+            : viewMode === "LIVE4"
+              ? "grid-cols-1 md:grid-cols-2 xl:grid-cols-4"
+              : "grid-cols-1 md:grid-cols-3 xl:grid-cols-7"
         }`}
       >
         {visibleColumns.map((col) => {
           const cards = filteredOrders.filter((o) => o.statusCode === col.code);
-          const totalPages = Math.max(1, Math.ceil(cards.length / KANBAN_PAGE_SIZE));
+          const effectivePageSize = tvMode === "KDS" ? 8 : KANBAN_PAGE_SIZE;
+          const totalPages = Math.max(1, Math.ceil(cards.length / effectivePageSize));
           const currentPage = Math.min(colPageMap[col.code] ?? 1, totalPages);
           const paginatedCards = cards.slice(
-            (currentPage - 1) * KANBAN_PAGE_SIZE,
-            currentPage * KANBAN_PAGE_SIZE
+            (currentPage - 1) * effectivePageSize,
+            currentPage * effectivePageSize
           );
           const setColPage = (nextPage: number) =>
             setColPageMap((prev) => ({ ...prev, [col.code]: Math.max(1, Math.min(totalPages, nextPage)) }));
@@ -690,10 +839,24 @@ export default function OrdersKanbanPage() {
                   <div className="space-y-2.5">
                     {paginatedCards.map((o) => {
                     const action = nextStepFor(o.statusCode, o.fulfillmentMode);
+                    const elapsedMin = Math.max(
+                      0,
+                      Math.floor((nowMs - (new Date(o.placedAtUtc).getTime() || nowMs)) / 60000)
+                    );
+                    const slaClass =
+                      o.statusCode >= 5
+                        ? "bg-slate-100 text-slate-600"
+                        : elapsedMin >= 20
+                          ? "animate-pulse bg-rose-600 text-white"
+                          : elapsedMin >= 10
+                            ? "bg-amber-100 text-amber-900"
+                            : "bg-emerald-100 text-emerald-800";
                     return (
                       <article
                         key={o.id}
-                        className={`relative overflow-hidden rounded-xl border p-3 text-xs shadow-sm ${
+                        className={`relative overflow-hidden rounded-xl border p-3 shadow-sm ${
+                          tvMode === "KDS" ? "text-sm" : "text-xs"
+                        } ${
                           o.isTestOrder || o.orderNumber.toUpperCase().startsWith("TESTE-")
                             ? "border-amber-400 bg-amber-50/40"
                             : "border-slate-200 bg-white"
@@ -713,11 +876,16 @@ export default function OrdersKanbanPage() {
                         )}
                         <div className="flex flex-wrap items-center justify-between gap-1">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-mono text-xs font-bold text-slate-900">{o.orderNumber}</span>
+                            <span className={`font-mono font-bold text-slate-900 ${tvMode === "KDS" ? "text-base font-black" : "text-xs"}`}>
+                              {o.orderNumber}
+                            </span>
                             <span
                               className={`rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${originBadgeClasses(o.sourceCategory || o.channel)}`}
                             >
                               {o.sourceLabel || o.channel}
+                            </span>
+                            <span className={`inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-bold ${slaClass}`}>
+                              <Clock className="h-2.5 w-2.5" /> {elapsedMin}m
                             </span>
                           </div>
                           <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
@@ -904,6 +1072,8 @@ export default function OrdersKanbanPage() {
         token={token}
         onClose={() => setPrintState(null)}
       />
+      </>
+      )}
     </StoreBrandShell>
   );
 }

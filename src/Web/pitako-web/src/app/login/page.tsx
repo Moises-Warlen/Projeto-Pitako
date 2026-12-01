@@ -13,10 +13,11 @@ interface LoginApiResponse {
 }
 
 export default function LoginPage() {
+  const isDevDefaults = process.env.NODE_ENV !== "production";
   const router = useRouter();
   const [mode, setMode] = useState<"store" | "saas">("store");
-  const [storeSlug, setStoreSlug] = useState("acai-demo");
-  const [email, setEmail] = useState("admin@tropicalexpress.com.br");
+  const [storeSlug, setStoreSlug] = useState(isDevDefaults ? "acai-demo" : "");
+  const [email, setEmail] = useState(isDevDefaults ? "admin@tropicalexpress.com.br" : "");
   const [password, setPassword] = useState("");
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);

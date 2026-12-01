@@ -73,6 +73,12 @@ public static class PitakoApiHostBuilder
                 opt.Window = TimeSpan.FromMinutes(1);
                 opt.QueueLimit = 0;
             });
+            options.AddFixedWindowLimiter("auth-password-recovery", opt =>
+            {
+                opt.PermitLimit = 10;
+                opt.Window = TimeSpan.FromMinutes(1);
+                opt.QueueLimit = 0;
+            });
         });
 
         builder.Services.AddPitakoModularMonolith(builder.Configuration, builder.Environment, sharedSqliteConnection);
@@ -115,7 +121,8 @@ public partial class Program
 
         await PitakoDevDemoSeeder.BootstrapProductionMasterIfConfiguredAsync(app.Services, app.Configuration);
 
-        if (app.Configuration.GetValue<bool>("SeedDemoData"))
+        if (app.Configuration.GetValue<bool>("SeedDemoData") &&
+            (app.Environment.IsDevelopment() || app.Environment.IsEnvironment("Testing")))
             await PitakoDevDemoSeeder.SeedIfNeededAsync(app.Services);
         else
             await PitakoDevDemoSeeder.EnsureDefaultPlansForAnyMasterAsync(app.Services);

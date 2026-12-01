@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { Package, Plus, Search, ShoppingCart, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StoreBrandShell } from "@/components/StoreBrandShell";
 import { apiFetch as rawApiFetch, loadSession, resolveMediaUrl } from "@/lib/api";
 
@@ -175,6 +175,8 @@ export default function PdvPage() {
   } | null>(null);
 
   const [msg, setMsg] = useState<{ type: "ok" | "err" | "info"; text: string } | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const discountInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!msg || !authenticated) return;
@@ -228,6 +230,27 @@ export default function PdvPage() {
   useEffect(() => {
     void loadPdvState();
   }, [loadPdvState]);
+
+  useEffect(() => {
+    function handlePdvShortcut(ev: KeyboardEvent) {
+      if (ev.key === "F2") {
+        ev.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (ev.key === "F4") {
+        ev.preventDefault();
+        discountInputRef.current?.focus();
+        discountInputRef.current?.select();
+      } else if (ev.key === "F8") {
+        ev.preventDefault();
+        setPayments((prev) => [...prev, { id: `pay-${Date.now()}`, method: 1, amount: "" }]);
+      } else if (ev.key === "F12") {
+        ev.preventDefault();
+        document.querySelector<HTMLButtonElement>('[data-testid="pdv-finalize-btn"]')?.click();
+      }
+    }
+    window.addEventListener("keydown", handlePdvShortcut);
+    return () => window.removeEventListener("keydown", handlePdvShortcut);
+  }, []);
 
   const searchQueryNorm = normalizeSearchTerm(catalogSearch);
   const isSearchingCatalog = searchQueryNorm.length > 0;
@@ -510,7 +533,7 @@ export default function PdvPage() {
   const storeLogoUrl = branding?.draft?.logoUrl;
 
   return (
-    <StoreBrandShell activeSection="/pdv" showCurrentUserMenu>
+    <StoreBrandShell activeSection="/pdv" showCurrentUserMenu wideLayout>
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900">Frente de Caixa (PDV)</h1>
@@ -659,9 +682,10 @@ export default function PdvPage() {
               <div className="relative flex-1 sm:max-w-[210px]">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
                 <input
+                  ref={searchInputRef}
                   value={catalogSearch}
                   onChange={(e) => setCatalogSearch(e.target.value)}
-                  placeholder="Buscar produto..."
+                  placeholder="Buscar produto... (F2)"
                   aria-label="Buscar produto"
                   data-testid="pdv-catalog-search"
                   className="w-full rounded-lg border border-slate-300 bg-white py-1.5 pl-8 pr-7 text-xs focus:border-slate-900 focus:outline-none"
@@ -908,8 +932,9 @@ export default function PdvPage() {
               <span className="font-mono font-semibold">{brl(basketGross)}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span>Desconto (R$)</span>
+              <span>Desconto (R$) <kbd className="ml-1 rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] text-slate-500">F4</kbd></span>
               <input
+                ref={discountInputRef}
                 value={discountStr}
                 onChange={(e) => setDiscountStr(e.target.value)}
                 className="w-24 rounded border border-slate-300 px-2 py-1 text-right font-mono"
@@ -932,7 +957,7 @@ export default function PdvPage() {
                 }
                 className="font-semibold text-indigo-700 hover:underline"
               >
-                + Dividir Pagamento
+                + Dividir Pagamento (F8)
               </button>
             </div>
 
@@ -993,10 +1018,12 @@ export default function PdvPage() {
           </div>
 
           <button
+            type="button"
+            data-testid="pdv-finalize-btn"
             onClick={() => void handleFinalizeSale()}
             className="mt-4 w-full rounded-xl bg-slate-900 py-3 text-xs font-bold text-white hover:bg-slate-800"
           >
-            Finalizar Venda & Emitir Cupom Não Fiscal
+            Finalizar Venda & Emitir Cupom Não Fiscal (F12)
           </button>
 
           {sessionSales.length > 0 && (

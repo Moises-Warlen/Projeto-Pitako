@@ -37,7 +37,7 @@ public static partial class PitakoStoreSuiteEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Catalog, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Catalog, PermissionAction.Create, ct);
             if (err is not null) return err;
 
             var stored = await StoreUploadedImageAsync(settingRepo, user!.TenantId!.Value, req.Base64DataUrl, clock.UtcNow, ct);
@@ -62,7 +62,7 @@ public static partial class PitakoStoreSuiteEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Tenants, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Tenants, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
             var tenantId = user!.TenantId!.Value;
@@ -128,6 +128,10 @@ public static partial class PitakoStoreSuiteEndpoints
             {
                 var bytes = Convert.FromBase64String(sb.ToString());
                 http.Response.Headers.CacheControl = "public, max-age=31536000";
+                http.Response.Headers["X-Content-Type-Options"] = "nosniff";
+                http.Response.Headers["Content-Security-Policy"] = "default-src 'none'; sandbox";
+                if (parts[0].Contains("svg", StringComparison.OrdinalIgnoreCase))
+                    http.Response.Headers["Content-Disposition"] = $"attachment; filename=\"{cleanId}.svg\"";
                 return Results.Bytes(bytes, parts[0]);
             }
             catch
@@ -156,7 +160,7 @@ public static partial class PitakoStoreSuiteEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Catalog, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Catalog, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
             var prod = await productRepo.FindByIdAsync(id, ct);
@@ -509,11 +513,13 @@ public static partial class PitakoStoreSuiteEndpoints
             string slug,
             string token,
             QrPayTableReq req,
+            ApiSecurityGuard guard,
             ITenantRepository tenantRepo,
             ITenantContextSetter setter,
             QrTableSelfServiceService qrSvc,
             DiningHallManagementService diningSvc,
             IGlobalSettingRepository settingRepo,
+            HttpContext http,
             CancellationToken ct) =>
         {
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
@@ -557,8 +563,20 @@ public static partial class PitakoStoreSuiteEndpoints
                 });
             }
 
-            var actor = User.CreateEstablishmentUser(tenant.Id, "Autoatendimento QR", $"qr@{tenant.Slug}.local", "QrPay!2026", EstablishmentRole.Administrator).Value;
-            var payRes = await diningSvc.RegisterTabPaymentAsync(actor, tab.Id, amountToPay, ct);
+            var operatorUser = await guard.TryGetAuthenticatedStoreOperatorAsync(http, tenant.Id, ct);
+            var isAuthorizedOperator = operatorUser is not null &&
+                (operatorUser.HasPermission(SystemModules.Orders, PermissionAction.Edit) ||
+                 operatorUser.HasPermission(SystemModules.Pdv, PermissionAction.Create) ||
+                 operatorUser.HasPermission(SystemModules.Finance, PermissionAction.Edit) ||
+                 operatorUser.HasPermission(SystemModules.DiningHall, PermissionAction.Edit));
+            if (!isAuthorizedOperator)
+            {
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden(
+                    "Payment.OperatorOrGatewayRequired",
+                    "Confirmação de quitação imediata da comanda exige operador autenticado da loja ou callback do gateway PIX."));
+            }
+
+            var payRes = await diningSvc.RegisterTabPaymentAsync(operatorUser!, tab.Id, amountToPay, ct);
             if (payRes.IsFailure)
                 return ApiSecurityGuard.ProblemFromError(payRes.Error);
 
@@ -784,12 +802,26 @@ public static partial class PitakoStoreSuiteEndpoints
 
         var m = DataUrlRegex().Match(base64DataUrl.Trim());
         if (!m.Success)
-            return Result.Failure<(string, string)>(Error.Validation("Media.InvalidFormat", "Formato de imagem inválido (use PNG, JPG, WebP ou SVG)."));
+            return Result.Failure<(string, string)>(Error.Validation("Media.InvalidFormat", "Formato de imagem inválido (use PNG, JPG ou WebP)."));
 
-        var contentType = m.Groups[1].Value;
+        var contentType = m.Groups[1].Value.ToLowerInvariant();
+        if (contentType == "image/jpg") contentType = "image/jpeg";
         var base64Payload = m.Groups[2].Value;
         if (base64Payload.Length > 900_000)
             return Result.Failure<(string, string)>(Error.Validation("Media.TooLarge", "Imagem excede o limite máximo permitido."));
+
+        byte[] rawBytes;
+        try
+        {
+            rawBytes = Convert.FromBase64String(base64Payload);
+        }
+        catch
+        {
+            return Result.Failure<(string, string)>(Error.Validation("Media.InvalidBase64", "Imagem Base64 malformada."));
+        }
+
+        if (!HasValidRasterMagicBytes(rawBytes, contentType))
+            return Result.Failure<(string, string)>(Error.Validation("Media.InvalidMagicBytes", "Conteúdo binário da imagem não corresponde ao formato declarado (PNG/JPG/WebP)."));
 
         var mediaId = $"m{tenantId:N}"[..9] + Guid.NewGuid().ToString("N")[..10];
         const int chunkSize = 1800;
@@ -851,8 +883,21 @@ public static partial class PitakoStoreSuiteEndpoints
             """;
     }
 
-    [GeneratedRegex("^data:(image/(?:png|jpeg|jpg|webp|svg\\+xml));base64,([A-Za-z0-9+/=]+)$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex("^data:(image/(?:png|jpeg|jpg|webp));base64,([A-Za-z0-9+/=]+)$", RegexOptions.IgnoreCase)]
     private static partial Regex DataUrlRegex();
+
+    private static bool HasValidRasterMagicBytes(byte[] bytes, string contentType)
+    {
+        if (bytes.Length < 12) return false;
+        return contentType switch
+        {
+            "image/png" => bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47,
+            "image/jpeg" => bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF,
+            "image/webp" => bytes[0] == 'R' && bytes[1] == 'I' && bytes[2] == 'F' && bytes[3] == 'F' &&
+                            bytes[8] == 'W' && bytes[9] == 'E' && bytes[10] == 'B' && bytes[11] == 'P',
+            _ => false
+        };
+    }
 
     public sealed record UploadMediaReq(string Base64DataUrl, string? FileName = null);
     public sealed record ProductSizeConfigDto(

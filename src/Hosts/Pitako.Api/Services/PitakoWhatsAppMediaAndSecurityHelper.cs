@@ -61,13 +61,16 @@ public static class PitakoWhatsAppMediaAndSecurityHelper
 
     public static string ComputeEvolutionWebhookSecret(IConfiguration? configuration, Guid tenantId, string? slug)
     {
-        var passphrase =
-            configuration?["Security:DataEncryptionPassphrase"]
-            ?? configuration?["DATA_ENCRYPTION_PASSPHRASE"]
-            ?? Environment.GetEnvironmentVariable("DATA_ENCRYPTION_PASSPHRASE")
-            ?? "pitako-dev-only-aes-gcm-passphrase";
+        var candidates = new[]
+        {
+            configuration?["Security:DataEncryptionPassphrase"],
+            configuration?["DATA_ENCRYPTION_PASSPHRASE"],
+            Environment.GetEnvironmentVariable("DATA_ENCRYPTION_PASSPHRASE"),
+            "pitako-dev-only-aes-gcm-passphrase"
+        };
+        var passphrase = candidates.First(c => !string.IsNullOrWhiteSpace(c))!.Trim();
 
-        var keyBytes = SHA256.HashData(Encoding.UTF8.GetBytes($"pitako-wa-wh:{passphrase.Trim()}"));
+        var keyBytes = SHA256.HashData(Encoding.UTF8.GetBytes($"pitako-wa-wh:{passphrase}"));
         var message = $"{tenantId:N}:{(slug ?? string.Empty).Trim().ToLowerInvariant()}";
         using var hmac = new HMACSHA256(keyBytes);
         var mac = hmac.ComputeHash(Encoding.UTF8.GetBytes(message));

@@ -108,24 +108,30 @@ public static class PitakoV1Endpoints
             });
         });
 
-        app.MapGet("/openapi/v1.json", () => Results.Ok(new
+        app.MapGet("/openapi/v1.json", (IHostEnvironment env) =>
         {
-            openapi = "3.0.3",
-            info = new { title = "PITAKO SaaS Modular Monolith API", version = "1.0.0" },
-            servers = new[] { new { url = "/api/v1" } },
-            paths = new Dictionary<string, object>
+            if (!env.IsDevelopment() && !env.IsEnvironment("Testing"))
+                return Results.NotFound();
+
+            return Results.Ok(new
             {
-                ["/api/v1/auth/login-saas"] = new { post = new { summary = "Autenticação SaaS Painel Master" } },
-                ["/api/v1/auth/login-store"] = new { post = new { summary = "Autenticação de Usuário do Estabelecimento" } },
-                ["/api/v1/master/dashboard"] = new { get = new { summary = "Indicadores executivos SaaS" } },
-                ["/api/v1/public/store/{slug}"] = new { get = new { summary = "Identidade visual exclusiva da loja" } },
-                ["/api/v1/public/store/{slug}/menu"] = new { get = new { summary = "Cardápio digital e Açaíteria da loja" } },
-                ["/api/v1/orders/kanban"] = new { get = new { summary = "Painel Kanban em tempo real" } },
-                ["/api/v1/finance/dre"] = new { get = new { summary = "Demonstrativo DRE Gerencial" } },
-                ["/api/v1/reports/export"] = new { post = new { summary = "Exportação auditada PDF/XLSX/CSV" } },
-                ["/api/v1/offline/sync"] = new { post = new { summary = "Sincronização idempotente offline" } }
-            }
-        }));
+                openapi = "3.0.3",
+                info = new { title = "PITAKO SaaS Modular Monolith API", version = "1.0.0" },
+                servers = new[] { new { url = "/api/v1" } },
+                paths = new Dictionary<string, object>
+                {
+                    ["/api/v1/auth/login-saas"] = new { post = new { summary = "Autenticação SaaS Painel Master" } },
+                    ["/api/v1/auth/login-store"] = new { post = new { summary = "Autenticação de Usuário do Estabelecimento" } },
+                    ["/api/v1/master/dashboard"] = new { get = new { summary = "Indicadores executivos SaaS" } },
+                    ["/api/v1/public/store/{slug}"] = new { get = new { summary = "Identidade visual exclusiva da loja" } },
+                    ["/api/v1/public/store/{slug}/menu"] = new { get = new { summary = "Cardápio digital e Açaíteria da loja" } },
+                    ["/api/v1/orders/kanban"] = new { get = new { summary = "Painel Kanban em tempo real" } },
+                    ["/api/v1/finance/dre"] = new { get = new { summary = "Demonstrativo DRE Gerencial" } },
+                    ["/api/v1/reports/export"] = new { post = new { summary = "Exportação auditada PDF/XLSX/CSV" } },
+                    ["/api/v1/offline/sync"] = new { post = new { summary = "Sincronização idempotente offline" } }
+                }
+            });
+        });
     }
 
     private static void MapAuthEndpoints(RouteGroupBuilder v1)
@@ -229,12 +235,21 @@ public static class PitakoV1Endpoints
             ITenantRepository tenantRepo,
             SecurityDbContext secDb,
             PitakoEmailService emailSvc,
+            IConfiguration configuration,
+            IHostEnvironment env,
             HttpContext http,
             CancellationToken ct) =>
         {
+            const string uniformRecoveryMessage = "Se o e-mail existir, enviamos as instruções de redefinição.";
+            var exposeOutboxInResponse = env.IsDevelopment() || env.IsEnvironment("Testing");
+
             var smtpCfg = await emailSvc.GetSettingsAsync(ct);
-            var webBase = !string.IsNullOrWhiteSpace(req.WebBaseUrl)
-                ? req.WebBaseUrl.Trim().TrimEnd('/')
+            var safeRequestedBase = PitakoUriSafetyValidator.ValidateAllowedWebOriginOrNull(
+                req.WebBaseUrl,
+                configuration,
+                smtpCfg.PublicWebBaseUrl);
+            var webBase = !string.IsNullOrWhiteSpace(safeRequestedBase)
+                ? safeRequestedBase
                 : emailSvc.ResolveWebBaseUrl(smtpCfg, http.Request);
             var resetBase = $"{webBase}/reset-password";
             var ip = http.Connection.RemoteIpAddress?.ToString() ?? "127.0.0.1";
@@ -257,7 +272,12 @@ public static class PitakoV1Endpoints
                             $"Olá!\n\nRecebemos uma solicitação para redefinir sua senha da loja {tenant.TradeName} ({tenant.Slug}).\n\nAcesse o link abaixo para criar uma nova senha:\n{estRes.GeneratedSecureLink}\n\nValidade: 30 minutos.",
                             kind: "PasswordReset",
                             ct: ct);
-                        return Results.Ok(new { accepted = true, message = "Se a conta existir, enviamos o link de redefinição para o e-mail informado.", resetLinkOutbox = devLinkPreview });
+                        return Results.Ok(new
+                        {
+                            accepted = true,
+                            message = uniformRecoveryMessage,
+                            resetLinkOutbox = exposeOutboxInResponse ? devLinkPreview : null
+                        });
                     }
                 }
             }
@@ -272,7 +292,12 @@ public static class PitakoV1Endpoints
                     $"Olá!\n\nAcesse o link abaixo para redefinir sua senha:\n{saasRes.GeneratedSecureLink}\n\nValidade: 30 minutos.",
                     kind: "PasswordReset",
                     ct: ct);
-                return Results.Ok(new { accepted = true, message = "Enviamos o link de redefinição de senha para o e-mail cadastrado.", resetLinkOutbox = devLinkPreview });
+                return Results.Ok(new
+                {
+                    accepted = true,
+                    message = uniformRecoveryMessage,
+                    resetLinkOutbox = exposeOutboxInResponse ? devLinkPreview : null
+                });
             }
 
             var normalized = User.NormalizeEmail(cleanEmail);
@@ -297,8 +322,13 @@ public static class PitakoV1Endpoints
                 }
             }
 
-            return Results.Ok(new { accepted = true, message = "Se o e-mail estiver cadastrado, enviamos as instruções de redefinição.", resetLinkOutbox = devLinkPreview });
-        });
+            return Results.Ok(new
+            {
+                accepted = true,
+                message = uniformRecoveryMessage,
+                resetLinkOutbox = exposeOutboxInResponse ? devLinkPreview : null
+            });
+        }).RequireRateLimiting("auth-password-recovery");
 
         auth.MapPost("/password-reset/complete", async (
             CompletePasswordResetReq req,
@@ -2332,6 +2362,7 @@ public static class PitakoV1Endpoints
         pub.MapPost("/checkout", async (
             string slug,
             PublicCheckoutReq req,
+            ApiSecurityGuard guard,
             ITenantRepository tenantRepo,
             IStoreVisualIdentityRepository identityRepo,
             ITenantContextSetter setter,
@@ -2507,10 +2538,16 @@ public static class PitakoV1Endpoints
                 }
                 catch { /* geocodificação best-effort não bloqueia checkout */ }
             }
-            if (!wantsTestOrder && !string.IsNullOrWhiteSpace(req.CardLast4) && IsOnlineCardMethod(req.PaymentMethod))
+            var operatorUser = await guard.TryGetAuthenticatedStoreOperatorAsync(http, tenant.Id, ct);
+            var isAuthorizedOperator = operatorUser is not null &&
+                (operatorUser.HasPermission(SystemModules.Orders, PermissionAction.Edit) ||
+                 operatorUser.HasPermission(SystemModules.Pdv, PermissionAction.Create) ||
+                 operatorUser.HasPermission(SystemModules.Finance, PermissionAction.Edit));
+
+            if (isAuthorizedOperator && !wantsTestOrder && !string.IsNullOrWhiteSpace(req.CardLast4) && IsOnlineCardMethod(req.PaymentMethod))
             {
                 await orderSvc.ConfirmPaymentAsync(
-                    transientActorRes.Value,
+                    operatorUser!,
                     order.Id,
                     $"Pagamento online aprovado ({effectivePaymentMethod})",
                     ct);

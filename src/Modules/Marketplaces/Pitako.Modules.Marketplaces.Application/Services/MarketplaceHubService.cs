@@ -195,7 +195,7 @@ public sealed class MarketplaceHubService
         var secret = _secretProtector.Unprotect(account.EncryptedCredentialsBlob);
         var signatureValid = connector.VerifyWebhookSignature(rawPayloadJson, signatureHeader, secret);
 
-        if (!signatureValid && (connector.Capabilities.SupportsWebhookHmacSignature || !string.IsNullOrWhiteSpace(signatureHeader)))
+        if (!signatureValid)
         {
             return Result.Failure<MarketplaceInboundEvent>(Error.Unauthorized(
                 "Marketplace.InvalidWebhookSignature",

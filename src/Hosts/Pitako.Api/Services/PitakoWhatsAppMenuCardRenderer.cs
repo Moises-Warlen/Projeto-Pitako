@@ -565,7 +565,16 @@ public static class PitakoWhatsAppMenuCardRenderer
 
             if (resolved.SourceKind == "ExternalUrl")
             {
-                using var req = new HttpRequestMessage(HttpMethod.Get, resolved.Base64OrUrl);
+                if (!Pitako.Api.Security.PitakoUriSafetyValidator.TryValidateExternalHttpUri(
+                        resolved.Base64OrUrl,
+                        allowLocalAddresses: false,
+                        out var safeUri,
+                        out _) || safeUri is null)
+                {
+                    return null;
+                }
+
+                using var req = new HttpRequestMessage(HttpMethod.Get, safeUri);
                 using var resp = await PitakoWhatsAppMediaAndSecurityHelper.GetSharedHttp().SendAsync(req, ct);
                 if (!resp.IsSuccessStatusCode)
                     return null;
@@ -619,9 +628,6 @@ public static class PitakoWhatsAppMenuCardRenderer
             candidate = candidate[..^1].TrimEnd();
         return candidate + "…";
     }
-
-    private static string ClampText(string text, int maxLen) =>
-        text.Length <= maxLen ? text : text[..(maxLen - 1)] + "…";
 
     private static string BuildInitials(string name)
     {

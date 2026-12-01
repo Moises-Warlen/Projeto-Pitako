@@ -296,12 +296,20 @@ public static partial class PitakoStoreSuiteEndpoints
             IGlobalSettingRepository settingRepo,
             IWhatsAppSecretProtector protector,
             IConfiguration configuration,
+            IHostEnvironment env,
             IClock clock,
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, PermissionAction.Edit, ct);
             if (err is not null) return err;
+
+            if (!string.IsNullOrWhiteSpace(req.BridgeUrl))
+            {
+                var allowLocal = env.IsDevelopment() || env.IsEnvironment("Testing");
+                if (!PitakoUriSafetyValidator.TryValidateExternalHttpUri(req.BridgeUrl, allowLocal, out _, out var ssrfErr))
+                    return ApiSecurityGuard.ProblemFromError(Error.Validation("WhatsApp.InvalidBridgeUrl", ssrfErr ?? "URL da Bridge inválida."));
+            }
 
             var tenantId = user!.TenantId!.Value;
             await PitakoBotTrainingHelper.SaveBridgeConfigAsync(

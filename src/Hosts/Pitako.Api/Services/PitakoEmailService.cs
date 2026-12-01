@@ -2,8 +2,11 @@ using System.Net;
 using System.Net.Mail;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
+using Pitako.Api.Security;
 using Pitako.Modules.MasterPanel.Application.Abstractions;
 using Pitako.Modules.MasterPanel.Domain;
+using Pitako.Modules.WhatsAppSupport.Application.Abstractions;
 using Pitako.SharedKernel.Time;
 
 namespace Pitako.Api.Services;
@@ -33,9 +36,12 @@ public sealed record EmailOutboxEntry(
 public sealed class PitakoEmailService(
     IGlobalSettingRepository settingRepo,
     IConfiguration configuration,
+    IWhatsAppSecretProtector secretProtector,
+    IHostEnvironment hostEnvironment,
     IClock clock,
     ILogger<PitakoEmailService> logger)
 {
+    private const string EncryptedPrefix = "pitako-enc:";
     public const string SmtpSettingKey = "email:smtp";
     public const string OutboxSettingKey = "email:outbox";
 
@@ -71,7 +77,13 @@ public sealed class PitakoEmailService(
             {
                 var parsed = JsonSerializer.Deserialize<EmailSmtpSettingsDto>(saved.Value, JsonOpts);
                 if (parsed is not null)
-                    return parsed;
+                {
+                    return parsed with
+                    {
+                        Password = UnprotectIfEncrypted(parsed.Password),
+                        HttpApiKeyOrUrl = UnprotectIfEncrypted(parsed.HttpApiKeyOrUrl ?? string.Empty)
+                    };
+                }
             }
             catch
             {
@@ -122,19 +134,21 @@ public sealed class PitakoEmailService(
     public async Task SaveSettingsAsync(EmailSmtpSettingsDto settings, Guid? updatedByUserId, CancellationToken ct = default)
     {
         var cleanHost = (settings.Host ?? string.Empty).Trim();
+        var cleanPass = NormalizeSmtpPassword(cleanHost, settings.Password);
+        var cleanHttp = (settings.HttpApiKeyOrUrl ?? string.Empty).Trim();
         var normalized = settings with
         {
             Host = cleanHost,
             Port = settings.Port > 0 ? settings.Port : 587,
             Username = (settings.Username ?? string.Empty).Trim(),
-            Password = NormalizeSmtpPassword(cleanHost, settings.Password),
+            Password = ProtectIfNonEmpty(cleanPass),
             FromEmail = string.IsNullOrWhiteSpace(settings.FromEmail) ? "noreply@pitako.com.br" : settings.FromEmail.Trim(),
             FromName = string.IsNullOrWhiteSpace(settings.FromName) ? "Plataforma PITAKO" : settings.FromName.Trim(),
             PublicWebBaseUrl = string.IsNullOrWhiteSpace(settings.PublicWebBaseUrl)
                 ? "http://localhost:3000"
                 : settings.PublicWebBaseUrl.Trim().TrimEnd('/'),
             ProviderMode = string.IsNullOrWhiteSpace(settings.ProviderMode) ? "Smtp" : settings.ProviderMode.Trim(),
-            HttpApiKeyOrUrl = (settings.HttpApiKeyOrUrl ?? string.Empty).Trim()
+            HttpApiKeyOrUrl = ProtectIfNonEmpty(cleanHttp)
         };
 
         var json = JsonSerializer.Serialize(normalized, JsonOpts);
@@ -199,7 +213,11 @@ public sealed class PitakoEmailService(
             {
                 if (mode == "Webhook")
                 {
-                    using var req = new HttpRequestMessage(HttpMethod.Post, httpCred);
+                    var allowLocal = hostEnvironment.IsDevelopment() || hostEnvironment.IsEnvironment("Testing");
+                    if (!PitakoUriSafetyValidator.TryValidateExternalHttpUri(httpCred, allowLocal, out var safeWebhookUri, out var ssrfErr) || safeWebhookUri is null)
+                        throw new InvalidOperationException(ssrfErr ?? "Webhook HTTP inválido.");
+
+                    using var req = new HttpRequestMessage(HttpMethod.Post, safeWebhookUri);
                     req.Content = new StringContent(
                         JsonSerializer.Serialize(new
                         {
@@ -341,11 +359,12 @@ public sealed class PitakoEmailService(
         else
         {
             status = "DeliveredToOutbox";
-            logger.LogInformation("E-mail [{Kind}] para {Email}: {Subject}\n{Body}", kind, cleanTo, subject, bodyText);
+            logger.LogInformation("E-mail [{Kind}] para {Email}: {Subject}", kind, cleanTo, subject);
         }
 
         // GlobalPlatformSetting.Value has MaxLength(2000) in PostgreSQL: compact outbox so persistence NEVER overflows
-        var compactBody = (bodyText ?? string.Empty).Trim();
+        var sanitizedBody = Regex.Replace(bodyText ?? string.Empty, @"([?&]token=)[^&\s]+", "$1[REDACTED]", RegexOptions.IgnoreCase);
+        var compactBody = sanitizedBody.Trim();
         if (compactBody.Length > 260) compactBody = compactBody[..257] + "...";
         var compactErr = string.IsNullOrWhiteSpace(errorDetail)
             ? null
@@ -394,9 +413,31 @@ public sealed class PitakoEmailService(
         if (req is not null)
         {
             var origin = req.Headers.Origin.ToString();
-            if (!string.IsNullOrWhiteSpace(origin))
-                return origin.TrimEnd('/');
+            var safeOrigin = PitakoUriSafetyValidator.ValidateAllowedWebOriginOrNull(origin, configuration, cfg.PublicWebBaseUrl);
+            if (!string.IsNullOrWhiteSpace(safeOrigin))
+                return safeOrigin;
         }
         return string.IsNullOrWhiteSpace(cfg.PublicWebBaseUrl) ? "http://localhost:3000" : cfg.PublicWebBaseUrl.TrimEnd('/');
+    }
+
+    private string ProtectIfNonEmpty(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+        if (value.StartsWith(EncryptedPrefix, StringComparison.Ordinal)) return value;
+        return EncryptedPrefix + secretProtector.Protect(value);
+    }
+
+    private string UnprotectIfEncrypted(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+        if (!value.StartsWith(EncryptedPrefix, StringComparison.Ordinal)) return value;
+        try
+        {
+            return secretProtector.Unprotect(value[EncryptedPrefix.Length..]);
+        }
+        catch
+        {
+            return string.Empty;
+        }
     }
 }

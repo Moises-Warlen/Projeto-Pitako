@@ -62,6 +62,7 @@ export function StoreBrandShell({
   hideTopHeader = false,
   hideCnpjInHeader = true,
   showCurrentUserMenu = false,
+  wideLayout = false,
   onStoreStatusChanged,
   children
 }: {
@@ -71,9 +72,13 @@ export function StoreBrandShell({
   hideTopHeader?: boolean;
   hideCnpjInHeader?: boolean;
   showCurrentUserMenu?: boolean;
+  wideLayout?: boolean;
   onStoreStatusChanged?: (isPaused: boolean) => void;
   children: React.ReactNode;
 }) {
+  const containerWidthClass = wideLayout
+    ? "max-w-7xl 2xl:max-w-[1680px] min-[1920px]:max-w-[96vw]"
+    : "max-w-7xl";
   const router = useRouter();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [loadedTheme, setLoadedTheme] = useState<StoreBrandTheme | null>(null);
@@ -532,7 +537,7 @@ export function StoreBrandShell({
     <div style={styleVars} className="min-h-screen w-full max-w-full overflow-x-hidden bg-slate-50 text-slate-900">
       {!hideTopHeader && (
       <header style={{ backgroundColor: "var(--store-primary)" }} className="w-full text-white shadow print:hidden">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-3 py-3 sm:gap-4 sm:px-6 sm:py-4">
+        <div className={`mx-auto flex ${containerWidthClass} flex-wrap items-center justify-between gap-3 px-3 py-3 sm:gap-4 sm:px-6 sm:py-4`}>
           <div className="order-1 flex min-w-0 items-center gap-3">
             {resolveMediaUrl(resolvedTheme.logoUrl) ? (
               <img
@@ -972,9 +977,9 @@ export function StoreBrandShell({
       </header>
       )}
 
-      {!hideOpsNav && pendingWaiterCalls.length > 0 && (
+      {!hideOpsNav && !hideTopHeader && pendingWaiterCalls.length > 0 && (
         <div className="border-b border-amber-300 bg-amber-50 px-6 py-2.5 text-xs text-amber-950 shadow-sm print:hidden">
-          <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2">
+          <div className={`mx-auto flex ${containerWidthClass} flex-wrap items-center justify-between gap-2`}>
             <div className="flex flex-wrap items-center gap-2 font-extrabold">
               <UtensilsCrossed className="h-4 w-4 text-amber-700" />
               <span>Chamados de Mesa Pendentes ({pendingWaiterCalls.length}):</span>
@@ -1032,7 +1037,7 @@ export function StoreBrandShell({
         </div>
       )}
 
-      <main className="mx-auto w-full max-w-7xl px-3 py-4 sm:px-6 sm:py-8">{children}</main>
+      <main className={`mx-auto w-full ${containerWidthClass} px-3 py-4 sm:px-6 sm:py-8`}>{children}</main>
     </div>
   );
 }

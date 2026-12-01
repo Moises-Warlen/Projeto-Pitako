@@ -246,11 +246,11 @@ export default function SelfServiceTotemPage() {
       : menu?.categories.find((c) => c.id === activeCatId)?.name || "Categorias";
 
   return (
-    <StoreBrandShell theme={theme} hideOpsNav hideCnpjInHeader>
+    <StoreBrandShell theme={theme} hideOpsNav hideCnpjInHeader wideLayout>
       <div
         onClick={() => setIdleSeconds(TOTEM_IDLE_SECONDS)}
         onTouchStart={() => setIdleSeconds(TOTEM_IDLE_SECONDS)}
-        className="relative mx-auto w-full max-w-6xl space-y-5 overflow-x-hidden"
+        className="relative mx-auto w-full max-w-7xl space-y-5 overflow-x-hidden 2xl:max-w-[1640px] min-[1920px]:max-w-[94vw]"
       >
         {testModeToken && (
           <>

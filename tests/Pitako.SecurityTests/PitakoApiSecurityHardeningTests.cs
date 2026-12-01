@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Pitako.Api;
 using Pitako.Api.Bootstrap;
@@ -305,5 +306,81 @@ public sealed class PitakoApiSecurityHardeningTests : IAsyncLifetime
         Assert.False(firstGps.GetProperty("hasLiveGps").GetBoolean());
         Assert.Equal(JsonValueKind.Null, firstGps.GetProperty("latitude").ValueKind);
         Assert.Equal(JsonValueKind.Null, firstGps.GetProperty("longitude").ValueKind);
+    }
+
+    [Fact]
+    public async Task Phase2_AuditHardening_ShouldBlockSsrf_SvgUploads_FakeOnlinePayment_AndUnsignedMarketplaceWebhooks()
+    {
+        // 1. SSRF validator bloqueia IPs privados/loopback/metadata em produção
+        Assert.False(Pitako.Api.Security.PitakoUriSafetyValidator.TryValidateExternalHttpUri("http://169.254.169.254/latest/meta-data", false, out _, out _));
+        Assert.False(Pitako.Api.Security.PitakoUriSafetyValidator.TryValidateExternalHttpUri("http://127.0.0.1:8080/hook", false, out _, out _));
+        Assert.False(Pitako.Api.Security.PitakoUriSafetyValidator.TryValidateExternalHttpUri("http://10.0.0.5/internal", false, out _, out _));
+
+        // 2. Passphrase vazia em config NÃO deve curto-circuitar variável DATA_ENCRYPTION_PASSPHRASE
+        var cfgWithEmpty = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Security:DataEncryptionPassphrase"] = "",
+                ["DATA_ENCRYPTION_PASSPHRASE"] = "super-strong-env-passphrase-2026"
+            })
+            .Build();
+        var secWithEnv = Pitako.Api.Services.PitakoWhatsAppMediaAndSecurityHelper.ComputeEvolutionWebhookSecret(cfgWithEmpty, Guid.Empty, "acai-demo");
+        var cfgEmptyAll = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Security:DataEncryptionPassphrase"] = "" })
+            .Build();
+        var secFallback = Pitako.Api.Services.PitakoWhatsAppMediaAndSecurityHelper.ComputeEvolutionWebhookSecret(cfgEmptyAll, Guid.Empty, "acai-demo");
+        Assert.NotEqual(secFallback, secWithEnv);
+
+        // 3. Login Admin Açaí Demo
+        var loginAdmin = await _client!.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "acai-demo",
+            email = "admin@tropicalexpress.com.br",
+            password = "Store@12345"
+        });
+        var adminToken = (await loginAdmin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        // 4. Upload de SVG XSS e PNG com magic bytes falsos são rejeitados (400 BadRequest)
+        using var svgReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/catalog/upload-image");
+        svgReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        var svgB64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>"));
+        svgReq.Content = JsonContent.Create(new { base64DataUrl = $"data:image/svg+xml;base64,{svgB64}" });
+        Assert.Equal(HttpStatusCode.BadRequest, (await _client!.SendAsync(svgReq)).StatusCode);
+
+        using var fakePngReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/catalog/upload-image");
+        fakePngReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        var fakeB64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("<html><script>alert(1)</script></html>"));
+        fakePngReq.Content = JsonContent.Create(new { base64DataUrl = $"data:image/png;base64,{fakeB64}" });
+        Assert.Equal(HttpStatusCode.BadRequest, (await _client.SendAsync(fakePngReq)).StatusCode);
+
+        // 5. Webhook de marketplace sem assinatura (mesmo Aiqfome/DeliveryMuch) é bloqueado (401 Unauthorized)
+        var whRes = await _client!.PostAsync(
+            "/api/v1/public/webhooks/marketplaces/Aiqfome/acai-demo",
+            new StringContent("""{"pedido_id":"AQ-FAKE","codigo":"9999","cliente_nome":"Invasor","valor_total":50,"itens":[{"codigo_pdv":"SKU","nome":"Teste","quantidade":1,"valor_unitario":50}]}""", System.Text.Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.Unauthorized, whRes.StatusCode);
+
+        // 6. Checkout público com CardLast4 preenchido anônimo NÃO marca pedido como pago automaticamente
+        var menuJson = await (await _client.GetAsync("/api/v1/public/store/acai-demo/menu")).Content.ReadFromJsonAsync<JsonElement>();
+        var firstProd = menuJson.GetProperty("products")[0];
+        var prodId = firstProd.GetProperty("id").GetGuid();
+        Guid? varId = firstProd.TryGetProperty("variations", out var vars) && vars.GetArrayLength() > 0 ? vars[0].GetProperty("id").GetGuid() : null;
+        var sk = $"spoof-{Guid.NewGuid():N}"[..16];
+        var ckRes = await _client.PostAsJsonAsync("/api/v1/public/store/acai-demo/checkout", new
+        {
+            cartSessionKey = sk,
+            idempotencyKey = sk,
+            customerName = "Cliente Teste CardSpoof",
+            customerPhone = "16997776655",
+            fulfillmentMode = 2,
+            paymentMethod = "Crédito Online",
+            cardLast4 = "4242",
+            cardBrand = "VISA",
+            installments = 1,
+            lgpdConsentAccepted = true,
+            items = new[] { new { productId = prodId, variationId = varId, quantity = 1 } }
+        });
+        Assert.Equal(HttpStatusCode.Created, ckRes.StatusCode);
+        var ckJson = await ckRes.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.False(ckJson.GetProperty("isPaymentConfirmed").GetBoolean());
     }
 }

@@ -28,6 +28,9 @@ public sealed class PitakoSecurityHeadersMiddleware(RequestDelegate next)
         context.Response.Headers["X-XSS-Protection"] = "0";
         context.Response.Headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(self)";
 
+        if (context.Request.IsHttps)
+            context.Response.Headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains";
+
         if (context.Request.Path.StartsWithSegments("/api"))
             context.Response.Headers["Cache-Control"] = "no-store";
 

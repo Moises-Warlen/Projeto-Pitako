@@ -1947,40 +1947,6 @@ public static class PitakoOperationsEndpoints
         PitakoDeliveryFleetEndpoints.MapDeliveryFleetAndCourierEndpoints(delivery, v1, v1.MapGroup("/master"));
     }
 
-    private static async Task AdvanceOrderUpToAsync(
-        OrderManagementService orderSvc,
-        IOrderRepository orderRepo,
-        User actor,
-        Guid orderId,
-        OrderStatus targetStatus,
-        bool confirmPayment,
-        CancellationToken ct)
-    {
-        var ord = await orderRepo.FindByIdAsync(orderId, ct);
-        if (ord is null || ord.Status == OrderStatus.Cancelled) return;
-
-        if (confirmPayment && !ord.IsPaymentConfirmed)
-            await orderSvc.ConfirmPaymentAsync(actor, ord.Id, "Pagamento baixado pelo entregador", ct);
-
-        var chain = new[]
-        {
-            OrderStatus.Accepted,
-            OrderStatus.InPreparation,
-            OrderStatus.Ready,
-            OrderStatus.Dispatched,
-            OrderStatus.Completed
-        };
-
-        foreach (var step in chain)
-        {
-            if (step > targetStatus) break;
-            ord = await orderRepo.FindByIdAsync(orderId, ct);
-            if (ord is null || ord.Status >= step) continue;
-            if (step == OrderStatus.Dispatched && ord.FulfillmentMode != FulfillmentMode.Delivery) continue;
-            await orderSvc.TransitionKanbanStatusAsync(actor, ord.Id, step, "Atualizado via romaneio de entrega", ct);
-        }
-    }
-
     private static void MapMarketplacesExtendedEndpoints(RouteGroupBuilder v1)
     {
         var mp = v1.MapGroup("/marketplaces");
@@ -2259,12 +2225,11 @@ public static class PitakoOperationsEndpoints
                 ?? http.Request.Headers["X-Api-Key"].FirstOrDefault()
                 ?? http.Request.Headers.Authorization.FirstOrDefault()?.Replace("Bearer ", string.Empty, StringComparison.OrdinalIgnoreCase).Trim();
 
-            if ((parsedProvider == MarketplaceProvider.MenuDino || parsedProvider == MarketplaceProvider.OwnDeliveryWebhook)
-                && string.IsNullOrWhiteSpace(signature))
+            if (string.IsNullOrWhiteSpace(signature))
             {
                 return ApiSecurityGuard.ProblemFromError(Error.Unauthorized(
                     "Marketplace.ApiKeyRequired",
-                    $"Envie o cabeçalho X-Api-Key (ou Authorization: Bearer) com o segredo cadastrado em {parsedProvider}."));
+                    $"Envie o cabeçalho de assinatura/chave (X-Hub-Signature-256, X-Signature, X-Api-Key ou Authorization: Bearer) para {parsedProvider}."));
             }
 
             string? extractedPhone = null;

@@ -1323,8 +1323,11 @@ public sealed class PitakoWhatsAppSalesAgentService(
         if (!string.IsNullOrWhiteSpace(orderNum))
         {
             var found = await orderRepo.FindByOrderNumberAsync(orderNum.Trim(), ct);
+            var hasVerifiedPhone = !string.IsNullOrWhiteSpace(ctx.PhoneDigits) &&
+                                   !string.Equals(ctx.PhoneDigits, "anon", StringComparison.OrdinalIgnoreCase);
             if (found is not null &&
-                (ctx.PhoneDigits == "anon" || NormalizeDigits(found.CustomerPhone).EndsWith(ctx.PhoneDigits.Length >= 8 ? ctx.PhoneDigits[^8..] : ctx.PhoneDigits, StringComparison.Ordinal)))
+                hasVerifiedPhone &&
+                NormalizeDigits(found.CustomerPhone).EndsWith(ctx.PhoneDigits.Length >= 8 ? ctx.PhoneDigits[^8..] : ctx.PhoneDigits, StringComparison.Ordinal))
             {
                 order = found;
             }

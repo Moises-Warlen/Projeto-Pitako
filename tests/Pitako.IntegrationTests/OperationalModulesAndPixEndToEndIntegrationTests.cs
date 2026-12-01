@@ -593,12 +593,23 @@ public sealed class OperationalModulesAndPixEndToEndIntegrationTests : IAsyncLif
         var qrPixJson = await qrPixGen.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Contains("BR.GOV.BCB.PIX", qrPixJson.GetProperty("pixBrCode").GetString(), StringComparison.OrdinalIgnoreCase);
 
-        var qrPixPay = await client.PostAsJsonAsync($"/api/v1/public/qr/acai-demo/{qrToken}/pay", new
+        var qrPixPayAnon = await client.PostAsJsonAsync($"/api/v1/public/qr/acai-demo/{qrToken}/pay", new
         {
             paymentMethod = "PIX",
             splitCount = 1,
             confirmImmediatePayment = true
         });
+        Assert.Equal(HttpStatusCode.Forbidden, qrPixPayAnon.StatusCode);
+
+        using var qrPixPayReq = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/public/qr/acai-demo/{qrToken}/pay");
+        qrPixPayReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", storeToken);
+        qrPixPayReq.Content = JsonContent.Create(new
+        {
+            paymentMethod = "PIX",
+            splitCount = 1,
+            confirmImmediatePayment = true
+        });
+        var qrPixPay = await client.SendAsync(qrPixPayReq);
         Assert.Equal(HttpStatusCode.OK, qrPixPay.StatusCode);
         Assert.True((await qrPixPay.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("alreadyPaid").GetBoolean());
 

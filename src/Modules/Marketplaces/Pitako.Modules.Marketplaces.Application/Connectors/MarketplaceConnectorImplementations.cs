@@ -41,20 +41,22 @@ public abstract class MarketplaceConnectorBase : IMarketplaceConnector
 
     public virtual bool VerifyWebhookSignature(string rawBody, string? signatureHeader, string secretKey)
     {
-        if (string.IsNullOrWhiteSpace(signatureHeader))
-            return !Capabilities.SupportsWebhookHmacSignature;
+        if (string.IsNullOrWhiteSpace(signatureHeader) || string.IsNullOrWhiteSpace(secretKey))
+            return false;
 
-        if (string.IsNullOrWhiteSpace(secretKey))
-            return !Capabilities.SupportsWebhookHmacSignature;
-
-        // Aceita ApiKey / Bearer Token direto para conectores de API Key (ex.: MenuDino e Delivery Próprio)
-        if (Capabilities.AuthKind == MarketplaceAuthKind.ApiKey)
+        // Aceita ApiKey / Bearer Token direto para conectores sem HMAC dedicado ou via ApiKey (ex.: MenuDino, Delivery Próprio, Aiqfome, Delivery Much, Food To Save)
+        if (Capabilities.AuthKind == MarketplaceAuthKind.ApiKey || !Capabilities.SupportsWebhookHmacSignature)
         {
             var tokenCandidate = signatureHeader.Trim()
                 .Replace("Bearer ", string.Empty, StringComparison.OrdinalIgnoreCase)
                 .Trim();
-            if (string.Equals(tokenCandidate, secretKey.Trim(), StringComparison.Ordinal))
+            var expectedBytes = Encoding.UTF8.GetBytes(secretKey.Trim());
+            var candidateBytes = Encoding.UTF8.GetBytes(tokenCandidate);
+            if (candidateBytes.Length == expectedBytes.Length &&
+                CryptographicOperations.FixedTimeEquals(candidateBytes, expectedBytes))
+            {
                 return true;
+            }
         }
 
         var keyBytes = Encoding.UTF8.GetBytes(secretKey.Trim());

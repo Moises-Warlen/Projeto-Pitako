@@ -56,7 +56,7 @@ public static partial class PitakoStoreSuiteEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Catalog, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Catalog, PermissionAction.Create, ct);
             if (err is not null) return err;
 
             var tenantId = user!.TenantId!.Value;
