@@ -12,13 +12,11 @@ import {
   Kanban,
   Layers,
   Monitor,
-  QrCode,
   ShieldCheck,
   Smartphone,
   Tablet,
   Truck,
   Users,
-  Utensils,
   Wallet
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";

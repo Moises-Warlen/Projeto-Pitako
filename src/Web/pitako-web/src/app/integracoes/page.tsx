@@ -1,8 +1,10 @@
 "use client";
 
+import { PlugZap, RefreshCw } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { StoreBrandShell } from "@/components/StoreBrandShell";
+import { StorePageHeader } from "@/components/StorePageHeader";
 import { API_BASE_URL, apiFetch, loadSession } from "@/lib/api";
 
 interface CapabilityDto {
@@ -292,43 +294,39 @@ export default function StoreMarketplacesPage() {
     }
   }
 
-  const webhookBase = overview?.storeSlug
-    ? `${API_BASE_URL}/api/v1/public/webhooks/marketplaces/{provedor}/${overview.storeSlug}`
-    : `${API_BASE_URL}/api/v1/public/webhooks/marketplaces/{provedor}/{slug-da-loja}`;
-
   return (
-    <StoreBrandShell activeSection="/integracoes">
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-xl font-extrabold text-slate-900">Integrações & Marketplaces da Loja</h1>
-            {overview?.storeTradeName && (
-              <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-700">
-                {overview.storeTradeName}
-              </span>
-            )}
-          </div>
-          <p className="text-xs text-slate-500">
-            Cada estabelecimento possui suas próprias credenciais cifradas (AES-GCM), vinculações iFood, 99Food, Rappi, Aiqfome, Delivery Much, Keeta, Food To Save, <strong>MenuDino</strong> e <strong>Delivery Próprio (Webhook / API)</strong> com entrada direta no Kanban.
-          </p>
-        </div>
-        {token && (
-          <div className="flex flex-wrap gap-2">
-            <Link
-              href="/pedidos"
-              className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 hover:bg-slate-50"
-            >
-              Ver Pedidos no Kanban (/pedidos)
-            </Link>
-            <button
-              onClick={() => void loadData()}
-              className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800"
-            >
-              Atualizar
-            </button>
-          </div>
-        )}
-      </div>
+    <StoreBrandShell activeSection="/integracoes" wideLayout>
+      <StorePageHeader
+        icon={<PlugZap className="h-6 w-6" />}
+        title="Integrações & Marketplaces da Loja"
+        subtitle="Credenciais cifradas (AES-GCM), vinculações iFood, 99Food, Rappi, Aiqfome, Delivery Much, Keeta, Food To Save, MenuDino e Delivery Próprio com entrada direta no Kanban."
+        badge={
+          overview?.storeTradeName ? (
+            <span className="rounded-full border border-slate-200 bg-slate-100 px-3 py-0.5 text-xs font-bold text-slate-700">
+              {overview.storeTradeName}
+            </span>
+          ) : undefined
+        }
+        rightSlot={
+          token ? (
+            <div className="flex flex-wrap gap-2">
+              <Link
+                href="/pedidos"
+                className="rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-800 shadow-sm hover:bg-slate-50"
+              >
+                Ver Pedidos no Kanban (/pedidos)
+              </Link>
+              <button
+                type="button"
+                onClick={() => void loadData()}
+                className="inline-flex items-center gap-1.5 rounded-full bg-slate-900 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-slate-800"
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Atualizar
+              </button>
+            </div>
+          ) : undefined
+        }
+      />
 
       {!token && (
         <div className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">

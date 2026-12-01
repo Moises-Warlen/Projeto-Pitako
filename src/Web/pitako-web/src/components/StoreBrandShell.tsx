@@ -61,7 +61,7 @@ export function StoreBrandShell({
   hideOpsNav = false,
   hideTopHeader = false,
   hideCnpjInHeader = true,
-  showCurrentUserMenu = false,
+  showCurrentUserMenu = true,
   wideLayout = false,
   onStoreStatusChanged,
   children
@@ -333,6 +333,21 @@ export function StoreBrandShell({
   }
 
   useEffect(() => {
+    if (typeof window === "undefined" || hideOpsNav) return;
+    window.dispatchEvent(new CustomEvent("pitako:chat-unread-sync", { detail: { unreadCount: unreadChatCount } }));
+  }, [unreadChatCount, hideOpsNav]);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || hideOpsNav) return;
+    const onOpenInbox = () => {
+      setChatInboxOpen(true);
+      void pollLiveAlerts();
+    };
+    window.addEventListener("pitako:open-chat-inbox", onOpenInbox);
+    return () => window.removeEventListener("pitako:open-chat-inbox", onOpenInbox);
+  }, [hideOpsNav, pollLiveAlerts]);
+
+  useEffect(() => {
     if (!chatInboxOpen && !userMenuOpen) return;
     const handleOutside = (ev: MouseEvent) => {
       if (chatInboxOpen && chatBoxRef.current && !chatBoxRef.current.contains(ev.target as Node)) {
@@ -527,17 +542,24 @@ export function StoreBrandShell({
     ? [{ href: "/entregador", label: "Minhas Entregas" }]
     : [
         { href: "/admin", label: "Painel Loja" },
-        { href: "/pdv", label: "PDV & Balança" },
-        { href: "/pedidos", label: "Kanban Pedidos" },
-        { href: "/salao", label: "Salão & Mesas" },
-        { href: "/integracoes", label: "Integrações" }
+        { href: "/pdv", label: "Frente de Caixa" },
+        { href: "/pedidos", label: "Pedidos" },
+        { href: "/salao", label: "Salão" },
+        { href: "/integracoes", label: "Integrações" },
+        { href: "/financeiro", label: "Financeiro" }
       ];
 
   return (
-    <div style={styleVars} className="min-h-screen w-full max-w-full overflow-x-hidden bg-slate-50 text-slate-900">
+    <div style={styleVars} className="min-h-screen w-full max-w-full overflow-x-hidden bg-[#F6F7FB] text-slate-900">
       {!hideTopHeader && (
-      <header style={{ backgroundColor: "var(--store-primary)" }} className="w-full text-white shadow print:hidden">
-        <div className={`mx-auto flex ${containerWidthClass} flex-wrap items-center justify-between gap-3 px-3 py-3 sm:gap-4 sm:px-6 sm:py-4`}>
+      <header
+        style={{
+          background:
+            "linear-gradient(90deg, var(--store-primary) 0%, color-mix(in srgb, var(--store-primary) 78%, #1e1b4b) 100%)"
+        }}
+        className="w-full text-white shadow-md print:hidden"
+      >
+        <div className={`mx-auto flex ${containerWidthClass} flex-wrap items-center justify-between gap-3 px-3 py-2.5 sm:gap-4 sm:px-6 sm:py-3`}>
           <div className="order-1 flex min-w-0 items-center gap-3">
             {resolveMediaUrl(resolvedTheme.logoUrl) ? (
               <img
@@ -566,12 +588,12 @@ export function StoreBrandShell({
           </div>
 
           {!hideOpsNav && showCurrentUserMenu && currentUser && (
-            <div ref={userMenuRef} className="relative order-2 ml-auto shrink-0">
+            <div ref={userMenuRef} className="relative order-2 ml-auto shrink-0 lg:order-4 lg:ml-0">
               <button
                 type="button"
                 data-testid="pdv-user-menu-btn"
                 onClick={() => setUserMenuOpen((prev) => !prev)}
-                className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/10 py-1 pl-1 pr-2.5 text-left text-xs font-bold text-white transition hover:bg-white/20"
+                className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-white/10 py-1 pl-1 pr-3 text-left text-xs font-bold text-white transition hover:bg-white/20"
                 title="Conta do usuário logado"
               >
                 {currentUser.avatarUrl && resolveMediaUrl(currentUser.avatarUrl) ? (
@@ -665,7 +687,7 @@ export function StoreBrandShell({
           )}
 
           {!hideOpsNav && (
-            <div className={`order-3 flex flex-wrap items-center gap-3 ${showCurrentUserMenu ? "w-full justify-between" : ""}`}>
+            <div className="order-3 flex flex-wrap items-center gap-2.5">
               {statusKnown && !isCourierRole && (
                 <button
                   type="button"
@@ -910,14 +932,14 @@ export function StoreBrandShell({
                 {mobileNavOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
               </button>
 
-              <nav className="hidden flex-wrap items-center gap-1.5 text-sm lg:flex">
+              <nav className="hidden flex-wrap items-center gap-1 text-xs font-semibold lg:flex">
                 {navItems.map((item) => (
                   <Link
                     key={item.href}
                     href={item.href}
-                    className={`rounded-lg px-3 py-1.5 transition ${
+                    className={`rounded-full px-3.5 py-1.5 transition ${
                       activeSection === item.href
-                        ? "bg-white/25 font-semibold text-white"
+                        ? "bg-white/25 font-bold text-white shadow-sm"
                         : "text-white/85 hover:bg-white/15 hover:text-white"
                     }`}
                   >
@@ -933,9 +955,9 @@ export function StoreBrandShell({
                     router.push(targetSlug ? `/portal/${targetSlug}` : "/login");
                   }}
                   title="Sair da sessão do estabelecimento"
-                  className="ml-1 inline-flex items-center gap-1.5 rounded-lg border border-white/25 bg-white/10 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-rose-600 hover:border-rose-500"
+                  className="ml-1 inline-flex items-center gap-1.5 rounded-full border border-white/25 bg-white/10 px-3.5 py-1.5 text-xs font-bold text-white transition hover:border-rose-500 hover:bg-rose-600"
                 >
-                  <LogOut className="h-3.5 w-3.5" /> Sair
+                  <LogOut className="h-3.5 w-3.5" /> Logoff
                 </button>
               </nav>
             </div>

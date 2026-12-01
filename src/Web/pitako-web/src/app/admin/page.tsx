@@ -1,12 +1,13 @@
 "use client";
 
-import { ExternalLink, Pause, Play } from "lucide-react";
+import { ExternalLink, LayoutDashboard, Pause, Play } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { StoreBrandShell, StoreBrandTheme } from "@/components/StoreBrandShell";
+import { StorePageHeader } from "@/components/StorePageHeader";
 import { AdminAcaiConfigDto, AdminAcaiTab, AdminTeamTab } from "@/components/admin/AdminAcaiAndTeamTabs";
-import { AdminCatalogAndSheetsExportModal, AdminComboExportDto } from "@/components/admin/AdminCatalogAndSheetsExportModal";
+import { AdminComboExportDto } from "@/components/admin/AdminCatalogAndSheetsExportModal";
 import { AdminCategoryDto, AdminCatalogTab, AdminProductDto } from "@/components/admin/AdminCatalogTab";
 import { AdminBrandingAndStoreTab, AdminCouponDto } from "@/components/admin/AdminCommercialAndStoreTab";
 import { AdminSupplyDto } from "@/components/admin/AdminInventoryTab";
@@ -347,7 +348,7 @@ export default function AdminStorePage() {
         ? `/totem?slug=${encodeURIComponent(slug)}&testeToken=${encodeURIComponent(res.data.testModeToken)}`
         : `/loja/${encodeURIComponent(slug)}?testeToken=${encodeURIComponent(res.data.testModeToken)}`;
     if (typeof window !== "undefined") {
-      window.open(url, "_blank", "noopener");
+      window.open(url, "_blank", "noopener,noreferrer");
     }
   }
 
@@ -418,82 +419,81 @@ export default function AdminStorePage() {
     <StoreBrandShell
       theme={theme}
       activeSection="/admin"
+      wideLayout
       onStoreStatusChanged={(paused) => setIsPaused(paused)}
     >
       {/* Cabeçalho Administrativo */}
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm print:hidden">
-        <div>
+      <StorePageHeader
+        icon={<LayoutDashboard className="h-6 w-6" />}
+        title="Painel do Estabelecimento"
+        subtitle="Gerencie cardápio multi-segmento, grupos de personalização, estoque com perdas, promoções, entrega e visual da loja."
+        badge={
+          theme.tradeName ? (
+            <span className="rounded-full border border-slate-200 bg-slate-100 px-3 py-0.5 text-xs font-bold text-slate-700">
+              {theme.tradeName}
+            </span>
+          ) : undefined
+        }
+        rightSlot={
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-lg font-extrabold text-slate-900">Painel do Estabelecimento</h1>
-            {theme.tradeName && (
-              <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-bold text-slate-700">
-                {theme.tradeName}
-              </span>
+            <button
+              type="button"
+              onClick={toggleStoreOpenPause}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-bold transition ${
+                isPaused ? "bg-emerald-600 text-white hover:bg-emerald-700" : "bg-rose-100 text-rose-800 hover:bg-rose-200"
+              }`}
+            >
+              {isPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+              {isPaused ? "Reabrir Cardápio" : "Pausar Cardápio"}
+            </button>
+
+            <Link
+              href={`/loja/${slug}`}
+              target="_blank"
+              style={{ backgroundColor: "var(--store-accent)" }}
+              className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-white shadow-sm"
+            >
+              Cardápio (/loja/{slug}) <ExternalLink className="h-3.5 w-3.5" />
+            </Link>
+
+            <Link
+              href={`/totem?slug=${slug}`}
+              target="_blank"
+              className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 shadow-sm hover:bg-slate-50"
+            >
+              Totem <ExternalLink className="h-3.5 w-3.5" />
+            </Link>
+
+            {isStoreAdmin && (
+              <>
+                <button
+                  type="button"
+                  disabled={launchingTestMode}
+                  onClick={() => void launchAdminTestMode("storefront")}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-extrabold text-amber-950 shadow-sm hover:bg-amber-100 disabled:opacity-50"
+                >
+                  Pedido Teste (Cardápio)
+                </button>
+                <button
+                  type="button"
+                  disabled={launchingTestMode}
+                  onClick={() => void launchAdminTestMode("totem")}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-extrabold text-amber-950 shadow-sm hover:bg-amber-100 disabled:opacity-50"
+                >
+                  Pedido Teste (Totem)
+                </button>
+              </>
             )}
+
+            <Link
+              href="/integracoes"
+              className="inline-flex items-center gap-1.5 rounded-full bg-slate-900 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-slate-800"
+            >
+              Marketplaces (iFood / 99Food)
+            </Link>
           </div>
-          <p className="text-xs text-slate-500">
-            Gerencie cardápio multi-segmento, grupos de personalização, estoque com perdas, promoções, entrega e visual da loja.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={toggleStoreOpenPause}
-            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold ${
-              isPaused ? "bg-emerald-600 text-white" : "bg-rose-100 text-rose-800"
-            }`}
-          >
-            {isPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
-            {isPaused ? "Reabrir Cardápio" : "Pausar Cardápio"}
-          </button>
-
-          <Link
-            href={`/loja/${slug}`}
-            target="_blank"
-            style={{ backgroundColor: "var(--store-accent)" }}
-            className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white shadow-sm"
-          >
-            Cardápio (/loja/{slug}) <ExternalLink className="h-3.5 w-3.5" />
-          </Link>
-
-          <Link
-            href={`/totem?slug=${slug}`}
-            target="_blank"
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 shadow-sm hover:bg-slate-50"
-          >
-            Totem desta Loja <ExternalLink className="h-3.5 w-3.5" />
-          </Link>
-
-          {isStoreAdmin && (
-            <>
-              <button
-                type="button"
-                disabled={launchingTestMode}
-                onClick={() => void launchAdminTestMode("storefront")}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400 bg-amber-50 px-3 py-2 text-xs font-extrabold text-amber-950 shadow-sm hover:bg-amber-100 disabled:opacity-50"
-              >
-                Pedido Teste (Cardápio)
-              </button>
-              <button
-                type="button"
-                disabled={launchingTestMode}
-                onClick={() => void launchAdminTestMode("totem")}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400 bg-amber-50 px-3 py-2 text-xs font-extrabold text-amber-950 shadow-sm hover:bg-amber-100 disabled:opacity-50"
-              >
-                Pedido Teste (Totem)
-              </button>
-            </>
-          )}
-
-          <Link
-            href="/integracoes"
-            className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white shadow-sm hover:bg-slate-800"
-          >
-            Marketplaces (iFood / 99Food)
-          </Link>
-        </div>
-      </div>
+        }
+      />
 
       {msg && (
         <div className="mb-5 flex items-center justify-between rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-900 print:hidden">
@@ -510,8 +510,8 @@ export default function AdminStorePage() {
             type="button"
             onClick={() => changeTab(t.key)}
             style={tab === t.key ? { backgroundColor: "var(--store-primary)", color: "#fff" } : undefined}
-            className={`rounded-xl border px-3.5 py-2 text-xs font-bold transition ${
-              tab === t.key ? "border-transparent shadow-sm" : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+            className={`rounded-full border px-4 py-2 text-xs font-bold transition ${
+              tab === t.key ? "border-transparent shadow-md" : "border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50"
             }`}
           >
             {t.label}

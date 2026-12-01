@@ -156,7 +156,7 @@ interface SegmentLabels {
   defaultUnit: string;
 }
 
-export function getSegmentLabels(segmentCode?: string): SegmentLabels {
+function getSegmentLabels(segmentCode?: string): SegmentLabels {
   const seg = (segmentCode || "acaiteria").toLowerCase();
   if (seg === "pizzaria") {
     return {

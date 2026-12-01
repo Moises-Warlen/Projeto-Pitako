@@ -1,9 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { Package, Plus, Search, ShoppingCart, X } from "lucide-react";
+import { Monitor, Package, Plus, Search, ShoppingCart, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StoreBrandShell } from "@/components/StoreBrandShell";
+import { StorePageHeader } from "@/components/StorePageHeader";
 import { apiFetch as rawApiFetch, loadSession, resolveMediaUrl } from "@/lib/api";
 
 async function authedApi<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -534,55 +535,50 @@ export default function PdvPage() {
 
   return (
     <StoreBrandShell activeSection="/pdv" showCurrentUserMenu wideLayout>
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900">Frente de Caixa (PDV)</h1>
-          <p className="text-xs text-slate-500">
-            Abertura/fechamento de caixa, pesagem com tara, múltiplos meios de pagamento e cupom não fiscal em tempo real.
-          </p>
-        </div>
-        {!authenticated ? (
-          <Link
-            href="/login"
-            className="rounded-lg bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800"
-          >
-            Entrar para operar Caixa (/login)
-          </Link>
-        ) : (
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            {activeSession ? (
-              <span className="rounded-full bg-emerald-100 px-3 py-1 font-bold text-emerald-800">
-                Caixa Aberto: {activeSession.terminalCode} · Saldo Dinheiro {brl(activeSession.expectedCashBalance)}
-              </span>
-            ) : (
-              <div className="flex items-center gap-2">
-                <input
-                  value={terminalCode}
-                  onChange={(e) => setTerminalCode(e.target.value)}
-                  className="w-24 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs"
-                  placeholder="PDV-01"
-                />
-                <input
-                  value={openingBalance}
-                  onChange={(e) => setOpeningBalance(e.target.value)}
-                  className="w-24 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono"
-                  placeholder="200.00"
-                />
-                <button
-                  onClick={() => void handleOpenRegister()}
-                  className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-slate-800"
-                >
-                  Abrir Caixa
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+      <StorePageHeader
+        icon={<Monitor className="h-6 w-6" />}
+        title="Frente de Caixa (PDV)"
+        subtitle="Abertura/fechamento de caixa, pesagem com tara, múltiplos meios de pagamento e cupom não fiscal em tempo real."
+        rightSlot={
+          !authenticated ? (
+            <Link
+              href="/login"
+              className="rounded-full bg-slate-900 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-slate-800"
+            >
+              Entrar para operar Caixa (/login)
+            </Link>
+          ) : activeSession ? (
+            <span className="rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-bold text-emerald-800">
+              Caixa Aberto: {activeSession.terminalCode} · Saldo Dinheiro {brl(activeSession.expectedCashBalance)}
+            </span>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <input
+                value={terminalCode}
+                onChange={(e) => setTerminalCode(e.target.value)}
+                className="w-24 rounded-full border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                placeholder="PDV-01"
+              />
+              <input
+                value={openingBalance}
+                onChange={(e) => setOpeningBalance(e.target.value)}
+                className="w-24 rounded-full border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono"
+                placeholder="200.00"
+              />
+              <button
+                onClick={() => void handleOpenRegister()}
+                className="rounded-full bg-slate-900 px-4 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-slate-800"
+              >
+                Abrir Caixa
+              </button>
+            </div>
+          )
+        }
+      />
 
       {msg && (
         <div
-          className={`mb-4 rounded-xl border p-3 text-xs font-medium ${
+          className={`mb-4 rounded-2xl border p-3 text-xs font-medium print:hidden ${
             msg.type === "ok"
               ? "border-emerald-200 bg-emerald-50 text-emerald-900"
               : msg.type === "err"
@@ -595,7 +591,7 @@ export default function PdvPage() {
       )}
 
       {closeReport && (
-        <div className="mb-5 rounded-xl border border-indigo-200 bg-indigo-50 p-4 text-xs text-indigo-950">
+        <div className="mb-5 rounded-2xl border border-indigo-200 bg-indigo-50 p-4 text-xs text-indigo-950 print:hidden">
           <div className="font-bold">Relatório de Fechamento · {closeReport.terminalCode}</div>
           <div className="mt-1 flex flex-wrap gap-4 font-mono">
             <span>Abertura: {brl(closeReport.openingBalance)}</span>
@@ -610,8 +606,8 @@ export default function PdvPage() {
 
       <div className="grid gap-6 lg:grid-cols-12">
         {/* Left column: Weighing + Quick Catalog */}
-        <div className="space-y-6 lg:col-span-5">
-          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="space-y-6 lg:col-span-5 print:hidden">
+          <section className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm">
             <h2 className="mb-3 text-base font-bold text-slate-900">Balança Toledo / Contingência Manual</h2>
             <div className="grid grid-cols-2 gap-3 text-xs">
               <label className="col-span-2 block">
@@ -880,7 +876,7 @@ export default function PdvPage() {
         </div>
 
         {/* Center column: Active Sale Basket + Multi-Payment */}
-        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-4">
+        <section className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm lg:col-span-4 print:hidden">
           <div className="mb-3 flex items-center justify-between">
             <h2 className="text-base font-bold text-slate-900">Cupom em Andamento</h2>
             {basket.length > 0 && (
@@ -908,14 +904,14 @@ export default function PdvPage() {
                   <div className="flex items-center gap-2">
                     <button
                       onClick={() => updateLineQty(line.id, -1)}
-                      className="h-6 w-6 rounded border border-slate-300 font-bold"
+                      className="h-8 w-8 rounded-lg border border-slate-300 font-bold hover:bg-slate-100"
                     >
                       -
                     </button>
-                    <span className="w-4 text-center font-mono">{line.quantity}</span>
+                    <span className="w-5 text-center font-mono">{line.quantity}</span>
                     <button
                       onClick={() => updateLineQty(line.id, 1)}
-                      className="h-6 w-6 rounded border border-slate-300 font-bold"
+                      className="h-8 w-8 rounded-lg border border-slate-300 font-bold hover:bg-slate-100"
                     >
                       +
                     </button>
@@ -1045,13 +1041,13 @@ export default function PdvPage() {
         </section>
 
         {/* Right column: Real Thermal Cupom Não Fiscal */}
-        <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-3">
-          <div className="mb-3 flex items-center justify-between">
+        <section className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm lg:col-span-3 print:col-span-12 print:border-0 print:p-0 print:shadow-none">
+          <div className="mb-3 flex items-center justify-between print:hidden">
             <h2 className="text-base font-bold text-slate-900">Cupom Não Fiscal</h2>
             {lastReceipt && (
               <button
                 onClick={() => window.print()}
-                className="rounded-lg border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                className="rounded-full border border-slate-300 px-3 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
               >
                 Imprimir
               </button>

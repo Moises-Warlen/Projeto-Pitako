@@ -403,22 +403,6 @@ export function AdminCatalogTab({
     }
   }
 
-  function startEditProduct(p: AdminProductDto) {
-    setEditingProdId(p.id);
-    setProdCatId(p.categoryId);
-    setProdName(p.name);
-    setProdPrice(String(p.basePrice));
-    setProdDesc(p.description || "");
-    setProdSku(p.sku || "");
-    setProdImgUrl(p.primaryImageUrl || "");
-    setProdPricingStrategy(String(p.pricingStrategy || 1));
-    setProdPrepMin(p.preparationMinutes ? String(p.preparationMinutes) : "15");
-    setProdFeatured(p.isFeatured);
-    setProdNew(p.isNew);
-    setProdRecommended(p.isRecommended);
-    setProdAllowsNotes(p.allowsNotes);
-  }
-
   async function saveProduct(e: React.FormEvent) {
     e.preventDefault();
     const catId = prodCatId || categories[0]?.id;

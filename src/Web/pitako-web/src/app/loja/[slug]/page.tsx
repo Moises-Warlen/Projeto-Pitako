@@ -730,7 +730,7 @@ export default function PublicStorefrontPage() {
   }
 
   return (
-    <StoreBrandShell theme={theme} hideOpsNav hideTopHeader>
+    <StoreBrandShell theme={theme} hideOpsNav hideTopHeader wideLayout>
       {testModeToken && (
         <>
           <div

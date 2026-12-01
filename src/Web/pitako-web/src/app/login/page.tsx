@@ -128,7 +128,7 @@ export default function LoginPage() {
             type="button"
             onClick={() => {
               setMode("store");
-              setEmail("admin@tropicalexpress.com.br");
+              setEmail(isDevDefaults ? "admin@tropicalexpress.com.br" : "");
             }}
             className={`rounded-md py-2 text-sm font-medium ${
               mode === "store" ? "bg-red-600 text-white" : "text-zinc-400 hover:text-white"
@@ -140,7 +140,7 @@ export default function LoginPage() {
             type="button"
             onClick={() => {
               setMode("saas");
-              setEmail("master@pitako.com.br");
+              setEmail(isDevDefaults ? "master@pitako.com.br" : "");
             }}
             className={`rounded-md py-2 text-sm font-medium ${
               mode === "saas" ? "bg-red-600 text-white" : "text-zinc-400 hover:text-white"

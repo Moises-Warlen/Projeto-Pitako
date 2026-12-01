@@ -1,10 +1,11 @@
 "use client";
 
-import { ArrowRightLeft, Bell, CalendarClock, Check, Minimize2, Monitor, Plus, QrCode, Split, Trash2, UtensilsCrossed } from "lucide-react";
+import { ArrowRightLeft, Bell, CalendarClock, Check, Minimize2, Monitor, Plus, QrCode, RefreshCw, Split, Trash2, UtensilsCrossed } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { QrCodeMatrix } from "@/components/QrCodeMatrix";
 import { StoreBrandShell } from "@/components/StoreBrandShell";
+import { StorePageHeader } from "@/components/StorePageHeader";
 import { apiFetch, loadSession } from "@/lib/api";
 
 interface SectorDto {
@@ -292,31 +293,35 @@ export default function DiningHallPage() {
 
   return (
     <StoreBrandShell activeSection="/salao" wideLayout hideTopHeader={tvMode}>
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-extrabold text-slate-900">Salão, Mesas, Comandas & QR Code</h1>
-          <p className="text-xs text-slate-500">
-            Reservas sem conflito, transferência de mesas, divisão exata em centavos e autoatendimento por QR Code.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={toggleSalaoTvMode}
-            className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-bold transition ${
-              tvMode
-                ? "border-rose-500 bg-rose-600 text-white hover:bg-rose-700"
-                : "border-slate-300 bg-white text-slate-800 hover:bg-slate-50"
-            }`}
-          >
-            {tvMode ? <Minimize2 className="h-3.5 w-3.5" /> : <Monitor className="h-3.5 w-3.5" />}
-            {tvMode ? "Sair do Modo TV Salão" : "Modo TV Salão"}
-          </button>
-          <button type="button" onClick={reloadAll} style={{ backgroundColor: "var(--store-primary)" }} className="rounded-xl px-4 py-2 text-xs font-bold text-white">
-            Atualizar Salão
-          </button>
-        </div>
-      </div>
+      <StorePageHeader
+        icon={<UtensilsCrossed className="h-6 w-6" />}
+        title="Salão, Mesas, Comandas & QR Code"
+        subtitle="Reservas sem conflito, transferência de mesas, divisão exata em centavos e autoatendimento por QR Code."
+        rightSlot={
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleSalaoTvMode}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-4 py-2 text-xs font-bold shadow-sm transition ${
+                tvMode
+                  ? "border-rose-500 bg-rose-600 text-white hover:bg-rose-700"
+                  : "border-slate-200 bg-white text-slate-800 hover:bg-slate-50"
+              }`}
+            >
+              {tvMode ? <Minimize2 className="h-3.5 w-3.5" /> : <Monitor className="h-3.5 w-3.5" />}
+              {tvMode ? "Sair do Modo TV Salão" : "Modo TV Salão"}
+            </button>
+            <button
+              type="button"
+              onClick={reloadAll}
+              style={{ backgroundColor: "var(--store-primary)" }}
+              className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-white shadow-sm"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Atualizar Salão
+            </button>
+          </div>
+        }
+      />
 
       {msg && (
         <div className="mb-5 flex items-center justify-between rounded-2xl border border-slate-300 bg-white px-4 py-3 text-xs font-semibold text-slate-800">

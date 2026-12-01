@@ -1,9 +1,36 @@
 "use client";
 
-import { BellRing, Clock, Minimize2, Monitor, Printer, Radio, Tv, Volume2, VolumeX } from "lucide-react";
+import {
+  Activity,
+  BellRing,
+  Calendar,
+  Check,
+  CheckCheck,
+  ChefHat,
+  ClipboardCheck,
+  ClipboardList,
+  Clock,
+  CreditCard,
+  Filter,
+  LayoutGrid,
+  List,
+  MapPin,
+  Minimize2,
+  Monitor,
+  Plus,
+  Printer,
+  Radio,
+  RefreshCw,
+  Truck,
+  Tv,
+  Volume2,
+  VolumeX,
+  XCircle
+} from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StoreBrandShell } from "@/components/StoreBrandShell";
+import { StorePageHeader } from "@/components/StorePageHeader";
 import {
   CourierDto,
   CourierUserOption,
@@ -53,14 +80,115 @@ interface StoreMetaDto {
 }
 
 const SEVEN_COLUMNS = [
-  { code: 1, key: "received", label: "Novos Pedidos", accent: "border-t-amber-500" },
-  { code: 2, key: "accepted", label: "Aceitos", accent: "border-t-blue-500" },
-  { code: 3, key: "preparing", label: "Em Preparo", accent: "border-t-indigo-500" },
-  { code: 4, key: "ready", label: "Prontos", accent: "border-t-emerald-500" },
-  { code: 5, key: "dispatched", label: "Em Entrega", accent: "border-t-violet-500" },
-  { code: 6, key: "completed", label: "Concluídos", accent: "border-t-slate-600" },
-  { code: 7, key: "cancelled", label: "Cancelados", accent: "border-t-rose-500" },
+  {
+    code: 1,
+    key: "received",
+    label: "Novos Pedidos",
+    accent: "border-t-rose-500",
+    headerBg: "bg-rose-50/75",
+    iconBg: "bg-rose-600 text-white",
+    badgeBg: "bg-rose-100 text-rose-700",
+    haloBg: "bg-rose-100/80 text-rose-600",
+    barColor: "bg-rose-500",
+  },
+  {
+    code: 2,
+    key: "accepted",
+    label: "Aceitos",
+    accent: "border-t-blue-500",
+    headerBg: "bg-blue-50/75",
+    iconBg: "bg-blue-600 text-white",
+    badgeBg: "bg-blue-100 text-blue-700",
+    haloBg: "bg-blue-100/80 text-blue-600",
+    barColor: "bg-blue-500",
+  },
+  {
+    code: 3,
+    key: "preparing",
+    label: "Em Preparo",
+    accent: "border-t-violet-500",
+    headerBg: "bg-violet-50/75",
+    iconBg: "bg-violet-600 text-white",
+    badgeBg: "bg-violet-100 text-violet-700",
+    haloBg: "bg-violet-100/80 text-violet-600",
+    barColor: "bg-violet-500",
+  },
+  {
+    code: 4,
+    key: "ready",
+    label: "Prontos",
+    accent: "border-t-emerald-500",
+    headerBg: "bg-emerald-50/75",
+    iconBg: "bg-emerald-600 text-white",
+    badgeBg: "bg-emerald-100 text-emerald-700",
+    haloBg: "bg-emerald-100/80 text-emerald-600",
+    barColor: "bg-emerald-500",
+  },
+  {
+    code: 5,
+    key: "dispatched",
+    label: "Em Entrega",
+    accent: "border-t-indigo-500",
+    headerBg: "bg-indigo-50/75",
+    iconBg: "bg-indigo-600 text-white",
+    badgeBg: "bg-indigo-100 text-indigo-700",
+    haloBg: "bg-indigo-100/80 text-indigo-600",
+    barColor: "bg-indigo-500",
+  },
+  {
+    code: 6,
+    key: "completed",
+    label: "Concluídos",
+    accent: "border-t-slate-600",
+    headerBg: "bg-slate-100/80",
+    iconBg: "bg-slate-700 text-white",
+    badgeBg: "bg-slate-200 text-slate-700",
+    haloBg: "bg-slate-200/70 text-slate-600",
+    barColor: "bg-slate-500",
+  },
+  {
+    code: 7,
+    key: "cancelled",
+    label: "Cancelados",
+    accent: "border-t-amber-500",
+    headerBg: "bg-amber-50/75",
+    iconBg: "bg-amber-600 text-white",
+    badgeBg: "bg-amber-100 text-amber-800",
+    haloBg: "bg-amber-100/80 text-amber-600",
+    barColor: "bg-amber-500",
+  },
 ];
+
+function renderColumnHeaderIcon(code: number) {
+  switch (code) {
+    case 1:
+      return <Plus className="h-3.5 w-3.5" />;
+    case 2:
+    case 4:
+      return <Check className="h-3.5 w-3.5" />;
+    case 3:
+      return <ChefHat className="h-3.5 w-3.5" />;
+    case 5:
+      return <Truck className="h-3.5 w-3.5" />;
+    case 6:
+      return <CheckCheck className="h-3.5 w-3.5" />;
+    default:
+      return <XCircle className="h-3.5 w-3.5" />;
+  }
+}
+
+function renderColumnEmptyIcon(code: number) {
+  switch (code) {
+    case 1:
+      return <ClipboardList className="h-8 w-8" />;
+    case 3:
+      return <ChefHat className="h-8 w-8" />;
+    case 5:
+      return <Truck className="h-8 w-8" />;
+    default:
+      return <ClipboardCheck className="h-8 w-8" />;
+  }
+}
 
 function brl(val: number): string {
   return val.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
@@ -577,151 +705,168 @@ export default function OrdersKanbanPage() {
 
       {/* Header & Top Action Filters */}
       {tvMode === "OFF" && (
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-xl font-bold text-slate-900">Gestor de Pedidos (Tempo Real SignalR & KDS)</h1>
-            {token && (
-              <span
-                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
-                  realtimeState === "connected"
-                    ? "bg-emerald-100 text-emerald-800"
-                    : "bg-amber-100 text-amber-800"
-                }`}
+        <>
+          <StorePageHeader
+            icon={<ClipboardList className="h-6 w-6" />}
+            title="Gestor de Pedidos"
+            subtitle="Acompanhe em tempo real, gerencie e organize todos os pedidos da sua loja."
+            badge={
+              token ? (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-extrabold ${
+                    realtimeState === "connected"
+                      ? "bg-emerald-100 text-emerald-800"
+                      : "bg-amber-100 text-amber-800"
+                  }`}
+                >
+                  <Radio className="h-3 w-3" />
+                  {realtimeState === "connected" ? "SignalR Ao Vivo" : "Sincronizando..."}
+                </span>
+              ) : undefined
+            }
+            showMessagesShortcut
+          />
+
+          <div className="mb-4 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => playContinuousOrderRingPulse()}
+              className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 shadow-sm transition hover:border-slate-300 hover:bg-slate-50"
+            >
+              <Volume2 className="h-3.5 w-3.5 text-slate-500" /> Testar Campainha
+            </button>
+
+            <div className="relative inline-flex items-center rounded-full border border-slate-200 bg-white pl-3.5 pr-3 shadow-sm">
+              <Filter className="mr-1.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+              <select
+                aria-label="Origem / Canal"
+                value={sourceFilter}
+                onChange={(e) => setSourceFilter(e.target.value)}
+                className="bg-transparent py-2 pr-1 text-xs font-bold text-slate-800 focus:outline-none"
               >
-                <Radio className="h-3 w-3" />
-                {realtimeState === "connected" ? "SignalR Ao Vivo" : "Sincronizando..."}
-              </span>
+                <option value="ALL">Canal / Unidade (Todos)</option>
+                {originSummary.map((orig) => (
+                  <option key={orig.key} value={orig.key}>
+                    {orig.label} ({orig.count})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="relative inline-flex items-center rounded-full border border-slate-200 bg-white pl-3.5 pr-3 shadow-sm">
+              <Activity className="mr-1.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+              <select
+                aria-label="Status Pedidos"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="bg-transparent py-2 pr-1 text-xs font-bold text-slate-800 focus:outline-none"
+              >
+                <option value="ALL">Status do pedido (Todos)</option>
+                {SEVEN_COLUMNS.map((c) => (
+                  <option key={c.code} value={String(c.code)}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="relative inline-flex items-center rounded-full border border-slate-200 bg-white pl-3.5 pr-3 shadow-sm">
+              <Calendar className="mr-1.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+              <select
+                aria-label="Período"
+                value={dateFilter}
+                onChange={(e) => setDateFilter(e.target.value as typeof dateFilter)}
+                className="bg-transparent py-2 pr-1 text-xs font-bold text-slate-800 focus:outline-none"
+              >
+                <option value="ALL">Período (Geral)</option>
+                <option value="TODAY">Hoje</option>
+                <option value="7D">Últimos 7 Dias</option>
+                <option value="30D">Últimos 30 Dias</option>
+              </select>
+            </div>
+
+            <div className="relative inline-flex items-center rounded-full border border-slate-200 bg-white pl-3.5 pr-3 shadow-sm">
+              <CreditCard className="mr-1.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+              <select
+                aria-label="Pagamento"
+                value={paymentFilter}
+                onChange={(e) => setPaymentFilter(e.target.value as typeof paymentFilter)}
+                className="bg-transparent py-2 pr-1 text-xs font-bold text-slate-800 focus:outline-none"
+              >
+                <option value="ALL">Formas de pagamento</option>
+                <option value="PIX">Pix (Online / Entrega)</option>
+                <option value="CASH">Dinheiro (com Troco)</option>
+                <option value="CARD">Cartão (Máquina / Online)</option>
+                <option value="CONFIRMED">Pagamento Confirmado</option>
+                <option value="COD">Cobrar na Entrega</option>
+                <option value="PENDING">Aguardando Pagamento</option>
+              </select>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setRoutesOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-bold text-amber-950 shadow-sm transition hover:bg-amber-100"
+            >
+              <MapPin className="h-3.5 w-3.5 text-amber-700" /> Rotas e entregas
+            </button>
+
+            <button
+              type="button"
+              onClick={() => enterOrExitTvMode("KDS")}
+              className="inline-flex items-center gap-1.5 rounded-full border border-violet-200 bg-violet-50 px-3.5 py-2 text-xs font-bold text-violet-900 shadow-sm transition hover:bg-violet-100"
+              title="Tela cheia de alto contraste para TV na cozinha (KDS)"
+            >
+              <Monitor className="h-3.5 w-3.5" /> Modo TV Cozinha
+            </button>
+
+            <button
+              type="button"
+              onClick={() => enterOrExitTvMode("SENHAS")}
+              className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-900 shadow-sm transition hover:bg-emerald-100"
+              title="Painel gigante para TV de chamada de senhas no balcão"
+            >
+              <Tv className="h-3.5 w-3.5" /> Painel Senhas TV
+            </button>
+
+            {token && (
+              <button
+                type="button"
+                onClick={() => void loadBoardData()}
+                className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 shadow-sm transition hover:border-slate-300 hover:bg-slate-50"
+              >
+                <RefreshCw className="h-3.5 w-3.5 text-slate-500" /> Atualizar dados
+              </button>
             )}
           </div>
-          <p className="text-xs text-slate-500">
-            Recebimento em tempo real, campainha contínua até o aceite, comandas 58mm/80mm e rotas GPS.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => playContinuousOrderRingPulse()}
-            className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
-          >
-            <Volume2 className="h-3.5 w-3.5" /> Testar Campainha
-          </button>
-          <select
-            aria-label="Origem / Canal"
-            value={sourceFilter}
-            onChange={(e) => setSourceFilter(e.target.value)}
-            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800"
-          >
-            <option value="ALL">Origem / Loja (Todos os Canais)</option>
-            {originSummary.map((orig) => (
-              <option key={orig.key} value={orig.key}>
-                {orig.label} ({orig.count})
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label="Status Pedidos"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value)}
-            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800"
-          >
-            <option value="ALL">Status Pedidos (Todos)</option>
-            {SEVEN_COLUMNS.map((c) => (
-              <option key={c.code} value={String(c.code)}>
-                {c.label}
-              </option>
-            ))}
-          </select>
-
-          <select
-            aria-label="Período"
-            value={dateFilter}
-            onChange={(e) => setDateFilter(e.target.value as typeof dateFilter)}
-            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800"
-          >
-            <option value="ALL">Todos os Dias (Geral)</option>
-            <option value="TODAY">Hoje</option>
-            <option value="7D">Últimos 7 Dias</option>
-            <option value="30D">Últimos 30 Dias</option>
-          </select>
-
-          <select
-            aria-label="Pagamento"
-            value={paymentFilter}
-            onChange={(e) => setPaymentFilter(e.target.value as typeof paymentFilter)}
-            className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800"
-          >
-            <option value="ALL">Pagamento (Todos)</option>
-            <option value="PIX">Pix (Online / Entrega)</option>
-            <option value="CASH">Dinheiro (com Troco)</option>
-            <option value="CARD">Cartão (Máquina / Online)</option>
-            <option value="CONFIRMED">Pagamento Confirmado</option>
-            <option value="COD">Cobrar na Entrega</option>
-            <option value="PENDING">Aguardando Pagamento</option>
-          </select>
-
-          <button
-            onClick={() => setRoutesOpen(true)}
-            className="rounded-xl border border-amber-400 bg-amber-50 px-3.5 py-2 text-xs font-bold text-amber-950 shadow-sm hover:bg-amber-100"
-          >
-            Ver Rotas & GPS
-          </button>
-
-          <button
-            type="button"
-            onClick={() => enterOrExitTvMode("KDS")}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-violet-300 bg-violet-50 px-3 py-2 text-xs font-bold text-violet-900 hover:bg-violet-100"
-            title="Tela cheia de alto contraste para TV na cozinha (KDS)"
-          >
-            <Monitor className="h-3.5 w-3.5" /> Modo TV Cozinha
-          </button>
-
-          <button
-            type="button"
-            onClick={() => enterOrExitTvMode("SENHAS")}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
-            title="Painel gigante para TV de chamada de senhas no balcão"
-          >
-            <Tv className="h-3.5 w-3.5" /> Painel Senhas TV
-          </button>
-
-          {token && (
-            <button
-              onClick={() => void loadBoardData()}
-              className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              Atualizar
-            </button>
-          )}
-        </div>
-      </div>
+        </>
       )}
 
       {/* Mode Switch + Filter Summary */}
       {tvMode === "OFF" && (
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1 shadow-sm">
+        <div className="inline-flex rounded-full border border-slate-200 bg-white p-1 shadow-sm">
           <button
+            type="button"
             onClick={() => setViewMode("LIVE4")}
-            className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition ${
-              viewMode === "LIVE4" ? "bg-violet-600 text-white shadow" : "text-slate-700 hover:bg-slate-100"
+            className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold transition ${
+              viewMode === "LIVE4" ? "bg-violet-600 text-white shadow-sm" : "text-slate-700 hover:bg-slate-100"
             }`}
           >
-            Operação Ao Vivo (4 Colunas)
+            <LayoutGrid className="h-3.5 w-3.5" /> Visão (4 Colunas)
           </button>
           <button
+            type="button"
             onClick={() => setViewMode("ALL7")}
-            className={`rounded-lg px-3.5 py-1.5 text-xs font-bold transition ${
-              viewMode === "ALL7" ? "bg-violet-600 text-white shadow" : "text-slate-700 hover:bg-slate-100"
+            className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold transition ${
+              viewMode === "ALL7" ? "bg-violet-600 text-white shadow-sm" : "text-slate-700 hover:bg-slate-100"
             }`}
           >
-            Todas as Colunas (7 Colunas)
+            <List className="h-3.5 w-3.5" /> Fluxo Completo (7 Colunas)
           </button>
         </div>
 
-        <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-1.5 text-xs text-slate-700">
+        <div className="rounded-full border border-slate-200 bg-white px-4 py-1.5 text-xs text-slate-600 shadow-sm">
           <strong className="text-slate-900">{filteredOrders.length} pedido(s)</strong> encontrado(s) com os filtros ativos
           {" "}(de {orders.length} no total)
         </div>
@@ -804,39 +949,54 @@ export default function OrdersKanbanPage() {
           return (
             <section
               key={col.key}
-              className={`flex min-h-[260px] flex-col rounded-xl border border-slate-200 border-t-4 ${col.accent} bg-slate-50/70 p-3 shadow-sm`}
+              className={`flex min-h-[330px] flex-col overflow-hidden rounded-2xl border border-slate-200/90 border-t-4 ${col.accent} bg-white shadow-sm`}
             >
-              <div className="mb-3 border-b border-slate-200 pb-2">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-xs font-bold text-slate-900">{col.label}</h2>
-                  <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-bold text-slate-800">
+              <div className={`${col.headerBg} border-b border-slate-200/70 px-3.5 py-3`}>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full shadow-sm ${col.iconBg}`}>
+                      {renderColumnHeaderIcon(col.code)}
+                    </span>
+                    <h2 className="text-sm font-extrabold text-slate-900">{col.label}</h2>
+                  </div>
+                  <span className={`flex h-6 min-w-[24px] items-center justify-center rounded-full px-2 text-xs font-extrabold ${col.badgeBg}`}>
                     {cards.length}
                   </span>
                 </div>
                 {printers.length > 0 && (
-                  <select
-                    value={colPrinterMap[col.key] || ""}
-                    onChange={(e) => updateColPrinter(col.key, e.target.value)}
-                    aria-label={`Impressora da coluna ${col.label}`}
-                    className="mt-1.5 w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10px] font-semibold text-slate-700"
-                  >
-                    <option value="">Impressora: Automática</option>
-                    {printers.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        🖨 {p.displayName} ({p.paperWidthMm}mm)
-                      </option>
-                    ))}
-                  </select>
+                  <div className="relative mt-2.5 flex items-center rounded-xl border border-slate-200/90 bg-white px-2.5 shadow-2xs">
+                    <Printer className="mr-1.5 h-3.5 w-3.5 shrink-0 text-slate-500" />
+                    <select
+                      value={colPrinterMap[col.key] || ""}
+                      onChange={(e) => updateColPrinter(col.key, e.target.value)}
+                      aria-label={`Impressora da coluna ${col.label}`}
+                      className="w-full bg-transparent py-1.5 text-[11px] font-semibold text-slate-700 focus:outline-none"
+                    >
+                      <option value="">Impressora: Automática</option>
+                      {printers.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.displayName} ({p.paperWidthMm}mm)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 )}
               </div>
 
-              {loading ? (
-                <p className="text-[11px] text-slate-400">Carregando...</p>
-              ) : cards.length === 0 ? (
-                <p className="py-8 text-center text-[11px] text-slate-400">Nenhum pedido nesta coluna.</p>
-              ) : (
-                <>
-                  <div className="space-y-2.5">
+              <div className="flex flex-1 flex-col p-3">
+                {loading ? (
+                  <p className="py-10 text-center text-xs text-slate-400">Carregando...</p>
+                ) : cards.length === 0 ? (
+                  <div className="flex flex-1 flex-col items-center justify-center py-8 text-center">
+                    <div className={`mb-3 flex h-16 w-16 items-center justify-center rounded-full ${col.haloBg} shadow-inner`}>
+                      {renderColumnEmptyIcon(col.code)}
+                    </div>
+                    <p className="text-xs font-medium text-slate-500">Nenhum pedido nesta coluna.</p>
+                    <div className={`mt-4 h-1 w-14 rounded-full ${col.barColor} opacity-80`} />
+                  </div>
+                ) : (
+                  <>
+                    <div className="space-y-2.5">
                     {paginatedCards.map((o) => {
                     const action = nextStepFor(o.statusCode, o.fulfillmentMode);
                     const elapsedMin = Math.max(
@@ -1040,6 +1200,7 @@ export default function OrdersKanbanPage() {
                   )}
                 </>
               )}
+              </div>
             </section>
           );
         })}

@@ -1,6 +1,6 @@
 "use client";
 
-import { Clock, Eye, Plus, Store, Tag, Trash2, Upload } from "lucide-react";
+import { Clock, Eye, Store, Upload } from "lucide-react";
 import { useState } from "react";
 import { apiFetch, compressImageFileToDataUrl, resolveMediaUrl } from "@/lib/api";
 import { StoreBannerSnapshot, StoreOperatingHoursEntry } from "@/types/menu";

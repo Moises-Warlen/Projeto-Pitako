@@ -1,8 +1,10 @@
 "use client";
 
+import { RefreshCw, Wallet } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { StoreBrandShell } from "@/components/StoreBrandShell";
+import { StorePageHeader } from "@/components/StorePageHeader";
 import { apiFetch as rawApiFetch, loadSession } from "@/lib/api";
 
 async function authedApi<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -274,23 +276,23 @@ export default function FinancePage() {
   }
 
   return (
-    <StoreBrandShell activeSection="/financeiro">
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold text-slate-900">Financeiro, Fluxo de Caixa, DRE & Gateways PCI-Safe</h1>
-          <p className="text-xs text-slate-500">
-            Conformidade PCI: somente token de gateway e 4 últimos dígitos autorizados; PAN completo é bloqueado no backend.
-          </p>
-        </div>
-        {authenticated && (
-          <button
-            onClick={() => void loadFinanceData()}
-            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            Atualizar Painel
-          </button>
-        )}
-      </div>
+    <StoreBrandShell activeSection="/financeiro" wideLayout>
+      <StorePageHeader
+        icon={<Wallet className="h-6 w-6" />}
+        title="Financeiro, Fluxo de Caixa, DRE & Gateways PCI-Safe"
+        subtitle="Conformidade PCI: somente token de gateway e 4 últimos dígitos autorizados; PAN completo é bloqueado no backend."
+        rightSlot={
+          authenticated ? (
+            <button
+              type="button"
+              onClick={() => void loadFinanceData()}
+              className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 shadow-sm hover:border-slate-300 hover:bg-slate-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Atualizar Painel
+            </button>
+          ) : undefined
+        }
+      />
 
       {!authenticated && (
         <div className="mb-6 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
