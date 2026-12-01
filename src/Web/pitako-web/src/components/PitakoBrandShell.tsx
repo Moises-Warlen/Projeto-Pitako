@@ -41,7 +41,7 @@ export function PitakoBrandShell({
             {menuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
           </button>
           <nav className="hidden flex-wrap items-center gap-3 text-sm md:flex">
-            <Link href="/master" className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-zinc-300 hover:bg-zinc-900 hover:text-white">
+            <Link href="/master/login" className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-zinc-300 hover:bg-zinc-900 hover:text-white">
               <ShieldCheck className="h-4 w-4 text-red-500" />
               Painel Master
             </Link>
@@ -57,7 +57,7 @@ export function PitakoBrandShell({
         </div>
         {menuOpen && (
           <nav className="flex flex-col gap-1.5 border-t border-zinc-800 bg-zinc-900/90 px-3 py-3 text-sm md:hidden">
-            <Link href="/master" onClick={() => setMenuOpen(false)} className="flex items-center gap-2 rounded-lg px-3 py-2 text-zinc-200 hover:bg-zinc-800">
+            <Link href="/master/login" onClick={() => setMenuOpen(false)} className="flex items-center gap-2 rounded-lg px-3 py-2 text-zinc-200 hover:bg-zinc-800">
               <ShieldCheck className="h-4 w-4 text-red-500" /> Painel Master
             </Link>
             <Link href="/admin" onClick={() => setMenuOpen(false)} className="flex items-center gap-2 rounded-lg px-3 py-2 text-zinc-200 hover:bg-zinc-800">

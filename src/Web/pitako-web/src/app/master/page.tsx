@@ -308,7 +308,8 @@ export default function MasterPanelPage() {
   async function refreshAll() {
     const session = loadSession();
     if (!session || session.scope !== "Saas") {
-      setFeedback("Entre como Administrador Master SaaS em /login para criar, editar e excluir lojas, modalidades, clientes e planos.");
+      setFeedback("Entre como Administrador Master SaaS em /master/login para criar, editar e excluir lojas, modalidades, clientes e planos.");
+      router.replace("/master/login");
       return;
     }
     setSaasToken(session.accessToken);
