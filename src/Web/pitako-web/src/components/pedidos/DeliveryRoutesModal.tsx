@@ -13,6 +13,8 @@ import {
   Link2,
   MapPin,
   MessageSquare,
+  Minimize2,
+  Monitor,
   Navigation,
   Plus,
   Printer,
@@ -342,6 +344,7 @@ export function DeliveryRoutesModal({
   onRoutesGenerated
 }: DeliveryRoutesModalProps) {
   const [activeHubTab, setActiveHubTab] = useState<HubTabKey>("routes");
+  const [isFullscreenTv, setIsFullscreenTv] = useState(false);
   const [filterMode, setFilterMode] = useState<"ACTIVE" | "READY" | "DISPATCHED">("ACTIVE");
   const [motoboyCount, setMotoboyCount] = useState(1);
   const [selectedCourierIds, setSelectedCourierIds] = useState<string[]>([]);
@@ -1310,6 +1313,27 @@ export function DeliveryRoutesModal({
     return { left, top };
   }
 
+  useEffect(() => {
+    if (!open && isFullscreenTv) {
+      setIsFullscreenTv(false);
+      if (typeof document !== "undefined" && document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    }
+  }, [open, isFullscreenTv]);
+
+  function toggleFullscreenTv() {
+    const next = !isFullscreenTv;
+    setIsFullscreenTv(next);
+    if (typeof document !== "undefined") {
+      if (next && !document.fullscreenElement) {
+        document.documentElement.requestFullscreen?.().catch(() => {});
+      } else if (!next && document.fullscreenElement) {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    }
+  }
+
   const gpsList = (hubOps?.gpsPositions || []).map((g) => {
     const live = liveGpsMap[g.courierId];
     return live
@@ -1326,8 +1350,18 @@ export function DeliveryRoutesModal({
   const courierHubPagination = paginateItems(couriers, courierHubPage, LIST_PAGE_SIZE);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-2 backdrop-blur-sm sm:p-4">
-      <div className="flex max-h-[95vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-rose-500/30 bg-[#140e24] text-white shadow-2xl">
+    <div
+      className={`fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-sm ${
+        isFullscreenTv ? "p-0" : "p-2 sm:p-3"
+      }`}
+    >
+      <div
+        className={`flex flex-col overflow-hidden bg-[#140e24] text-white shadow-2xl ${
+          isFullscreenTv
+            ? "h-screen w-screen max-w-none max-h-none rounded-none border-0"
+            : "h-[95vh] max-h-[95vh] w-full max-w-7xl rounded-2xl border border-rose-500/30 2xl:max-w-[1720px] min-[1920px]:max-w-[97vw]"
+        }`}
+      >
         {/* Top bar */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-4 py-3 sm:px-5">
           <div>
@@ -1391,7 +1425,26 @@ export function DeliveryRoutesModal({
               <Zap className="h-3.5 w-3.5" /> Despacho Automático
             </button>
             <button
-              onClick={onClose}
+              type="button"
+              onClick={toggleFullscreenTv}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-extrabold transition ${
+                isFullscreenTv
+                  ? "border-violet-400 bg-violet-600 text-white hover:bg-violet-500"
+                  : "border-violet-400/40 bg-violet-500/15 text-violet-200 hover:bg-violet-500/25"
+              }`}
+              title="Expandir Central Logística & Mapa em Tela Cheia para TV"
+            >
+              {isFullscreenTv ? <Minimize2 className="h-3.5 w-3.5" /> : <Monitor className="h-3.5 w-3.5" />}
+              {isFullscreenTv ? "Sair Tela Cheia" : "Tela Cheia / TV"}
+            </button>
+            <button
+              onClick={() => {
+                if (typeof document !== "undefined" && document.fullscreenElement) {
+                  document.exitFullscreen?.().catch(() => {});
+                }
+                setIsFullscreenTv(false);
+                onClose();
+              }}
               className="rounded-lg border border-white/15 bg-white/5 px-3 py-1.5 text-xs font-semibold text-slate-200 hover:bg-white/15"
             >
               × Fechar
@@ -1543,8 +1596,18 @@ export function DeliveryRoutesModal({
         {activeHubTab === "routes" && (
           <div className="grid flex-1 overflow-y-auto lg:grid-cols-12">
             {/* Map Canvas com aspect 1:1 para projeção exata dos pins OSM */}
-            <div className="relative flex min-h-[380px] items-center justify-center overflow-hidden bg-slate-200 lg:col-span-7">
-              <div className="relative aspect-square w-full max-w-[680px] overflow-hidden bg-slate-200">
+            <div
+              className={`relative flex min-h-[420px] items-center justify-center overflow-hidden bg-[#0e0a1a] ${
+                isFullscreenTv ? "lg:col-span-8" : "lg:col-span-7 2xl:col-span-8"
+              }`}
+            >
+              <div
+                className={`relative aspect-square w-full overflow-hidden bg-slate-200 ${
+                  isFullscreenTv
+                    ? "max-w-[min(85vh,1060px)]"
+                    : "max-w-[min(78vh,840px)] min-[1920px]:max-w-[min(82vh,960px)]"
+                }`}
+              >
                 <div className="absolute inset-0 grid grid-cols-3 grid-rows-3 opacity-95">
                   {[-1, 0, 1].flatMap((dy) =>
                     [-1, 0, 1].map((dx) => (
@@ -1891,7 +1954,11 @@ export function DeliveryRoutesModal({
             </div>
 
             {/* Right Routing Sidebar */}
-            <div className="flex flex-col gap-3 border-t border-white/10 p-4 sm:p-5 lg:col-span-5 lg:border-l lg:border-t-0">
+            <div
+              className={`flex flex-col gap-3 border-t border-white/10 p-4 sm:p-5 lg:border-l lg:border-t-0 ${
+                isFullscreenTv ? "lg:col-span-4 overflow-y-auto" : "lg:col-span-5 2xl:col-span-4"
+              }`}
+            >
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-amber-300">Roteirizador Frota Própria</h3>
                 <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-[11px] text-slate-200">
