@@ -953,6 +953,21 @@ public static class PitakoServiceCollectionExtensions
                     CREATE INDEX IF NOT EXISTS "IX_delivery_courier_settlements_tenant_id_courier_id_period_end_utc" ON "delivery_courier_settlements" ("tenant_id", "courier_id", "period_end_utc");
                     """, ct);
             }
+            else if (db is PdvCashierDbContext)
+            {
+                await EnsureSqliteColumnAsync(conn, "pdv_sales", "customer_name", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "pdv_sales", "customer_cpf", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "pdv_sales", "operator_name", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "pdv_sales", "items_snapshot_json", "TEXT NULL", ct);
+            }
+            else if (db is WeighingDbContext)
+            {
+                await EnsureSqliteColumnAsync(conn, "scale_devices", "connection_status", "INTEGER NOT NULL DEFAULT 0", ct);
+                await EnsureSqliteColumnAsync(conn, "scale_devices", "last_checked_at_utc", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "scale_devices", "last_connected_at_utc", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "scale_devices", "last_weight_grams", "REAL NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "scale_devices", "last_status_message", "TEXT NULL", ct);
+            }
         }
     }
 

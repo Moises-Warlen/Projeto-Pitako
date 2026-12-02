@@ -54,6 +54,11 @@ internal sealed class ScaleDeviceConfigConfiguration : IEntityTypeConfiguration<
         builder.Property(x => x.AllowManualFallback).HasColumnName("allow_manual_fallback").IsRequired();
         builder.Property(x => x.IsDefault).HasColumnName("is_default").IsRequired();
         builder.Property(x => x.IsActive).HasColumnName("is_active").IsRequired();
+        builder.Property(x => x.ConnectionStatus).HasColumnName("connection_status").IsRequired();
+        builder.Property(x => x.LastCheckedAtUtc).HasColumnName("last_checked_at_utc");
+        builder.Property(x => x.LastConnectedAtUtc).HasColumnName("last_connected_at_utc");
+        builder.Property(x => x.LastWeightGrams).HasColumnName("last_weight_grams").HasPrecision(18, 3);
+        builder.Property(x => x.LastStatusMessage).HasColumnName("last_status_message").HasMaxLength(320);
         builder.Property(x => x.CreatedAtUtc).HasColumnName("created_at_utc").IsRequired();
         builder.Property(x => x.UpdatedAtUtc).HasColumnName("updated_at_utc");
         builder.HasIndex(x => new { x.TenantId, x.IsActive });

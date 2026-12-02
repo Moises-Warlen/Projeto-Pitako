@@ -1175,4 +1175,159 @@ public sealed class PitakoApiSecurityHardeningTests : IAsyncLifetime
             Assert.Equal("4242", recJson.GetProperty("recurringCardLast4").GetString());
         }
     }
+
+    [Fact]
+    public async Task PdvSalesHistory_ScaleConfigAndTcpRead_ShouldIsolateTenantsAndTrackStatusAndReversals()
+    {
+        // Login Loja A (acai-demo) e Loja B (loja-b)
+        var loginA = await _client!.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "acai-demo",
+            email = "admin@tropicalexpress.com.br",
+            password = "Store@12345"
+        });
+        Assert.Equal(HttpStatusCode.OK, loginA.StatusCode);
+        var tokenA = (await loginA.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        var loginB = await _client.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "loja-b",
+            email = "admin@lojab.com",
+            password = "StoreB@123"
+        });
+        Assert.Equal(HttpStatusCode.OK, loginB.StatusCode);
+        var tokenB = (await loginB.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        // 1. Subir listener TCP simulando balança Toledo na rede local da Loja A
+        using var scaleListener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        scaleListener.Start();
+        var scalePort = ((IPEndPoint)scaleListener.LocalEndpoint).Port;
+        var listenerTask = Task.Run(async () =>
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                using var tcpClient = await scaleListener.AcceptTcpClientAsync();
+                var stream = tcpClient.GetStream();
+                var buf = new byte[16];
+                _ = await stream.ReadAsync(buf);
+                var payload = System.Text.Encoding.ASCII.GetBytes("\u000201.450\u0003");
+                await stream.WriteAsync(payload);
+                await stream.FlushAsync();
+            }
+        });
+
+        Guid scaleAId;
+        using (var createScaleReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/weighing/devices"))
+        {
+            createScaleReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            createScaleReq.Content = JsonContent.Create(new
+            {
+                name = "Balança Caixa 01",
+                manufacturer = 1,
+                connectionType = 3,
+                endpointOrPort = $"127.0.0.1:{scalePort}",
+                allowManualFallback = true
+            });
+            var createScaleRes = await _client.SendAsync(createScaleReq);
+            Assert.Equal(HttpStatusCode.Created, createScaleRes.StatusCode);
+            var json = await createScaleRes.Content.ReadFromJsonAsync<JsonElement>();
+            scaleAId = json.GetProperty("id").GetGuid();
+            Assert.False(json.GetProperty("isConnected").GetBoolean());
+        }
+
+        // Testar conexão real -> Connected com 1450g + auto-read
+        using (var testReq = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/weighing/devices/{scaleAId}/test"))
+        {
+            testReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            var testRes = await _client.SendAsync(testReq);
+            Assert.Equal(HttpStatusCode.OK, testRes.StatusCode);
+            var json = await testRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.True(json.GetProperty("connected").GetBoolean());
+            Assert.Equal(1450m, json.GetProperty("weightGrams").GetDecimal());
+        }
+
+        using (var autoReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/weighing/auto-read"))
+        {
+            autoReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            var autoRes = await _client.SendAsync(autoReq);
+            Assert.Equal(HttpStatusCode.OK, autoRes.StatusCode);
+            var json = await autoRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.True(json.GetProperty("hasScale").GetBoolean());
+            Assert.True(json.GetProperty("connected").GetBoolean());
+            Assert.Equal(1450m, json.GetProperty("weightGrams").GetDecimal());
+        }
+
+        await listenerTask;
+
+        // Plan entitlement + Cross-tenant isolation: Loja B (sem módulo Weighing) recebe 403 em /weighing/devices
+        using (var listBReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/weighing/devices"))
+        {
+            listBReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenB);
+            var listBRes = await _client.SendAsync(listBReq);
+            Assert.Equal(HttpStatusCode.Forbidden, listBRes.StatusCode);
+        }
+
+        // Cross-tenant isolation via forged X-Tenant-Id
+        using (var crossTestReq = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/weighing/devices/{scaleAId}/test"))
+        {
+            crossTestReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            crossTestReq.Headers.Add("X-Tenant-Id", _tenantBId.ToString());
+            var crossRes = await _client.SendAsync(crossTestReq);
+            Assert.Equal(HttpStatusCode.Forbidden, crossRes.StatusCode);
+        }
+
+        // 2. Fluxo PDV: Abrir sessão -> Vender com CPF e Snapshot -> Consultar Histórico -> Cancelar
+        Guid sessionId;
+        using (var openReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/pdv/sessions/open"))
+        {
+            openReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            openReq.Content = JsonContent.Create(new { terminalCode = "PDV-SEC-01", openingBalance = 150.00m });
+            var openRes = await _client.SendAsync(openReq);
+            Assert.Equal(HttpStatusCode.Created, openRes.StatusCode);
+            sessionId = (await openRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        }
+
+        Guid saleId;
+        using (var saleReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/pdv/sales"))
+        {
+            saleReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            saleReq.Content = JsonContent.Create(new
+            {
+                cashRegisterSessionId = sessionId,
+                grossAmount = 39.80m,
+                discountAmount = 0m,
+                payments = new[] { new { method = 2, allocatedAmount = 39.80m, tenderedAmount = 39.80m } },
+                customerName = "João da Silva",
+                customerCpf = "12345678900",
+                itemsSnapshotJson = "[{\"title\":\"Monte do Seu Jeito (300 ml)\",\"quantity\":2,\"unitPrice\":19.90,\"total\":39.80}]"
+            });
+            var saleRes = await _client.SendAsync(saleReq);
+            Assert.Equal(HttpStatusCode.Created, saleRes.StatusCode);
+            var saleJson = await saleRes.Content.ReadFromJsonAsync<JsonElement>();
+            saleId = saleJson.GetProperty("sale").GetProperty("id").GetGuid();
+            Assert.Equal("123.456.789-00", saleJson.GetProperty("receipt").GetProperty("customerCpf").GetString());
+        }
+
+        using (var histReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/pdv/sales/history?periodPreset=today&customerCpf=12345678900"))
+        {
+            histReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            var histRes = await _client.SendAsync(histReq);
+            Assert.Equal(HttpStatusCode.OK, histRes.StatusCode);
+            var histJson = await histRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.True(histJson.GetProperty("summary").GetProperty("totalSales").GetInt32() >= 1);
+            Assert.Contains(histJson.GetProperty("items").EnumerateArray(), x =>
+                x.GetProperty("id").GetGuid() == saleId &&
+                x.GetProperty("customerName").GetString() == "João da Silva");
+        }
+
+        using (var cancelReq = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/pdv/sales/{saleId}/cancel"))
+        {
+            cancelReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            cancelReq.Content = JsonContent.Create(new { reason = "Teste E2E estorno PDV" });
+            var cancelRes = await _client.SendAsync(cancelReq);
+            Assert.Equal(HttpStatusCode.OK, cancelRes.StatusCode);
+            var cancelJson = await cancelRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("Cancelled", cancelJson.GetProperty("status").GetString());
+        }
+    }
 }

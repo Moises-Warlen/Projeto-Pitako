@@ -8,7 +8,9 @@ public interface IScaleDeviceRepository
 {
     Task<ScaleDeviceConfig?> FindByIdAsync(Guid id, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<ScaleDeviceConfig>> ListActiveAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<ScaleDeviceConfig>> ListAllAsync(CancellationToken cancellationToken = default);
     Task AddAsync(ScaleDeviceConfig scale, CancellationToken cancellationToken = default);
+    void Remove(ScaleDeviceConfig scale);
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
 }
 
@@ -17,6 +19,7 @@ public interface ITarePresetRepository
     Task<TarePreset?> FindByIdAsync(Guid id, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<TarePreset>> ListActiveAsync(CancellationToken cancellationToken = default);
     Task AddAsync(TarePreset tarePreset, CancellationToken cancellationToken = default);
+    void Remove(TarePreset tarePreset);
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
 }
 

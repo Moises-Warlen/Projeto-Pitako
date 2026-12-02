@@ -1,6 +1,6 @@
 "use client";
 
-import { PlugZap, RefreshCw } from "lucide-react";
+import { CheckCircle2, PlugZap, RefreshCw, Scale, Trash2, WifiOff } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { StoreBrandShell } from "@/components/StoreBrandShell";
@@ -88,6 +88,34 @@ interface CatalogQuickProduct {
   basePrice: number;
 }
 
+interface ScaleDeviceDto {
+  id: string;
+  name: string;
+  manufacturer: string;
+  manufacturerCode: number;
+  connectionType: string;
+  connectionTypeCode: number;
+  protocolProfile: string;
+  endpointOrPort: string;
+  baudRate: number;
+  allowManualFallback: boolean;
+  isDefault: boolean;
+  isActive: boolean;
+  connectionStatus: string;
+  isConnected: boolean;
+  lastCheckedAtUtc?: string | null;
+  lastConnectedAtUtc?: string | null;
+  lastWeightGrams?: number | null;
+  lastStatusMessage?: string | null;
+}
+
+interface TarePresetDto {
+  id: string;
+  name: string;
+  tareWeightGrams: number;
+  isActive: boolean;
+}
+
 function brl(v?: number | null): string {
   return Number(v ?? 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 }
@@ -125,6 +153,22 @@ export default function StoreMarketplacesPage() {
   // Simulate order customer name
   const [simCustomer, setSimCustomer] = useState("");
 
+  // Store Scale (Balança) configuration state
+  const [scaleDevices, setScaleDevices] = useState<ScaleDeviceDto[]>([]);
+  const [tarePresets, setTarePresets] = useState<TarePresetDto[]>([]);
+  const [editingScaleId, setEditingScaleId] = useState<string | null>(null);
+  const [scaleName, setScaleName] = useState("Balança Balcão Principal");
+  const [scaleManufacturer, setScaleManufacturer] = useState<number>(1);
+  const [scaleConnType, setScaleConnType] = useState<number>(3);
+  const [scaleEndpoint, setScaleEndpoint] = useState("192.168.1.50:4001");
+  const [scaleBaudRate, setScaleBaudRate] = useState<number>(9600);
+  const [scaleProtocol, setScaleProtocol] = useState("TOLEDO_PRT");
+  const [scaleAllowFallback, setScaleAllowFallback] = useState(true);
+  const [scaleIsDefault, setScaleIsDefault] = useState(true);
+  const [testingScaleId, setTestingScaleId] = useState<string | null>(null);
+  const [tareName, setTareName] = useState("");
+  const [tareGrams, setTareGrams] = useState("30");
+
   const loadData = useCallback(async () => {
     const session = loadSession();
     if (!session || session.scope !== "Establishment") {
@@ -132,16 +176,17 @@ export default function StoreMarketplacesPage() {
       setLoading(false);
       setMsg({
         type: "info",
-        text: "Entre com o usuário da loja (/login ou /portal/[slug]) para gerenciar as integrações iFood, 99Food, Rappi e webhooks desta loja.",
+        text: "Entre com o usuário da loja (/login ou /portal/[slug]) para gerenciar as integrações iFood, 99Food, Rappi, Balança e webhooks desta loja.",
       });
       return;
     }
 
     setToken(session.accessToken);
     setLoading(true);
-    const [ovRes, catRes] = await Promise.all([
+    const [ovRes, catRes, scaleRes] = await Promise.all([
       apiFetch<OverviewDto>("/api/v1/marketplaces/overview", {}, session.accessToken),
       apiFetch<{ products: CatalogQuickProduct[] }>("/api/v1/catalog/products", {}, session.accessToken),
+      apiFetch<{ devices: ScaleDeviceDto[]; tarePresets: TarePresetDto[] }>("/api/v1/weighing/devices", {}, session.accessToken),
     ]);
 
     if (ovRes.ok && ovRes.data) {
@@ -155,6 +200,11 @@ export default function StoreMarketplacesPage() {
       setMsg(null);
     } else {
       setMsg({ type: "err", text: ovRes.errorMessage || "Erro ao carregar integrações da loja." });
+    }
+
+    if (scaleRes.ok && scaleRes.data) {
+      setScaleDevices(scaleRes.data.devices ?? []);
+      setTarePresets(scaleRes.data.tarePresets ?? []);
     }
 
     if (catRes.ok && catRes.data?.products) {
@@ -294,6 +344,110 @@ export default function StoreMarketplacesPage() {
     }
   }
 
+  async function handleSaveScale(e: React.FormEvent) {
+    e.preventDefault();
+    const path = editingScaleId ? `/api/v1/weighing/devices/${editingScaleId}` : "/api/v1/weighing/devices";
+    const method = editingScaleId ? "PUT" : "POST";
+    const res = await apiFetch<ScaleDeviceDto>(
+      path,
+      {
+        method,
+        body: JSON.stringify({
+          name: scaleName.trim(),
+          manufacturer: scaleManufacturer,
+          connectionType: scaleConnType,
+          endpointOrPort: scaleConnType === 4 ? "MANUAL" : scaleEndpoint.trim(),
+          protocolProfile: scaleProtocol,
+          baudRate: Number(scaleBaudRate) || 9600,
+          allowManualFallback: scaleAllowFallback,
+          isDefault: scaleIsDefault,
+          isActive: true,
+        }),
+      },
+      token
+    );
+    if (res.ok && res.data) {
+      setEditingScaleId(null);
+      setMsg({ type: "ok", text: `Balança "${res.data.name}" salva na loja com sucesso.` });
+      await loadData();
+    } else {
+      setMsg({ type: "err", text: res.errorMessage || "Erro ao salvar configuração da balança." });
+    }
+  }
+
+  async function handleTestScale(scaleId: string) {
+    setTestingScaleId(scaleId);
+    const res = await apiFetch<{
+      connected: boolean;
+      connectionStatus: string;
+      weightGrams?: number | null;
+      message: string;
+      device: ScaleDeviceDto;
+    }>(`/api/v1/weighing/devices/${scaleId}/test`, { method: "POST" }, token);
+    setTestingScaleId(null);
+    if (res.ok && res.data) {
+      setMsg({
+        type: res.data.connected ? "ok" : "info",
+        text: res.data.message,
+      });
+      await loadData();
+    } else {
+      setMsg({ type: "err", text: res.errorMessage || "Falha ao testar conexão da balança." });
+    }
+  }
+
+  async function handleDeleteScale(scaleId: string) {
+    const res = await apiFetch(`/api/v1/weighing/devices/${scaleId}`, { method: "DELETE" }, token);
+    if (res.ok) {
+      if (editingScaleId === scaleId) setEditingScaleId(null);
+      setMsg({ type: "ok", text: "Balança removida desta loja." });
+      await loadData();
+    } else {
+      setMsg({ type: "err", text: res.errorMessage || "Erro ao remover balança." });
+    }
+  }
+
+  async function handleAddTare(e: React.FormEvent) {
+    e.preventDefault();
+    const res = await apiFetch(
+      "/api/v1/weighing/tares",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          name: tareName.trim(),
+          tareWeightGrams: Number(tareGrams.replace(",", ".")) || 0,
+        }),
+      },
+      token
+    );
+    if (res.ok) {
+      setTareName("");
+      setMsg({ type: "ok", text: "Tara cadastrada para o PDV." });
+      await loadData();
+    } else {
+      setMsg({ type: "err", text: res.errorMessage || "Erro ao cadastrar tara." });
+    }
+  }
+
+  async function handleDeleteTare(tareId: string) {
+    const res = await apiFetch(`/api/v1/weighing/tares/${tareId}`, { method: "DELETE" }, token);
+    if (res.ok) {
+      await loadData();
+    }
+  }
+
+  function startEditScale(d: ScaleDeviceDto) {
+    setEditingScaleId(d.id);
+    setScaleName(d.name);
+    setScaleManufacturer(d.manufacturerCode || 1);
+    setScaleConnType(d.connectionTypeCode || 3);
+    setScaleEndpoint(d.endpointOrPort);
+    setScaleBaudRate(d.baudRate || 9600);
+    setScaleProtocol(d.protocolProfile || "TOLEDO_PRT");
+    setScaleAllowFallback(d.allowManualFallback);
+    setScaleIsDefault(d.isDefault);
+  }
+
   return (
     <StoreBrandShell activeSection="/integracoes" wideLayout>
       <StorePageHeader
@@ -400,6 +554,325 @@ export default function StoreMarketplacesPage() {
               </div>
             </details>
           </div>
+
+          {/* Balança Integrada por Loja (Puxa automático no PDV) */}
+          <section
+            data-testid="integracoes-scale-section"
+            className="mb-6 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+          >
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-violet-100 text-violet-700">
+                  <Scale className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-base font-extrabold text-slate-900">
+                    Balança da Loja (Leitura Automática no PDV)
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Configure a balança desta loja (Toledo, Filizola, Urano ou Genérica). O PDV puxa o status e o peso automaticamente sem precisar exibir configuração manual na frente de caixa.
+                  </p>
+                </div>
+              </div>
+              {(() => {
+                const defaultScale = scaleDevices.find((s) => s.isDefault) ?? scaleDevices[0];
+                if (!defaultScale) {
+                  return (
+                    <span
+                      data-testid="scale-global-status-badge"
+                      className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-100 px-3 py-1 text-xs font-bold text-slate-600"
+                    >
+                      <WifiOff className="h-3.5 w-3.5" /> Nenhuma balança configurada
+                    </span>
+                  );
+                }
+                return defaultScale.isConnected ? (
+                  <span
+                    data-testid="scale-global-status-badge"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Balança Conectada ({defaultScale.name})
+                  </span>
+                ) : (
+                  <span
+                    data-testid="scale-global-status-badge"
+                    className="inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-bold text-rose-700"
+                  >
+                    <WifiOff className="h-3.5 w-3.5" /> Balança Desconectada ({defaultScale.name})
+                  </span>
+                );
+              })()}
+            </div>
+
+            <div className="grid gap-5 lg:grid-cols-12">
+              <form
+                onSubmit={handleSaveScale}
+                className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4 text-xs lg:col-span-5"
+              >
+                <div className="flex items-center justify-between">
+                  <h3 className="font-extrabold text-slate-900">
+                    {editingScaleId ? "Editar Balança da Loja" : "Configurar Nova Balança"}
+                  </h3>
+                  {editingScaleId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingScaleId(null);
+                        setScaleName("Balança Balcão Principal");
+                        setScaleEndpoint("192.168.1.50:4001");
+                      }}
+                      className="text-[11px] font-semibold text-slate-600 hover:underline"
+                    >
+                      Cancelar edição
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <label className="col-span-2 block">
+                    <span className="mb-1 block font-semibold text-slate-700">Nome do Equipamento</span>
+                    <input
+                      required
+                      value={scaleName}
+                      onChange={(e) => setScaleName(e.target.value)}
+                      placeholder="Ex: Balança Checkout 01"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block font-semibold text-slate-700">Fabricante</span>
+                    <select
+                      value={scaleManufacturer}
+                      onChange={(e) => setScaleManufacturer(Number(e.target.value))}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2"
+                    >
+                      <option value={1}>Toledo (Prix)</option>
+                      <option value={2}>Filizola</option>
+                      <option value={3}>Urano</option>
+                      <option value={9}>Genérica (Serial/TCP)</option>
+                    </select>
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block font-semibold text-slate-700">Tipo de Conexão</span>
+                    <select
+                      value={scaleConnType}
+                      onChange={(e) => setScaleConnType(Number(e.target.value))}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2"
+                    >
+                      <option value={3}>TCP/IP (Rede Local / Ponte)</option>
+                      <option value={1}>Porta Serial (COM / RS232)</option>
+                      <option value={2}>USB HID</option>
+                      <option value={4}>Contingência Manual</option>
+                    </select>
+                  </label>
+                  <label className="col-span-2 sm:col-span-1 block">
+                    <span className="mb-1 block font-semibold text-slate-700">
+                      {scaleConnType === 3 ? "IP : Porta" : "Porta Serial / Dispositivo"}
+                    </span>
+                    <input
+                      required={scaleConnType !== 4}
+                      disabled={scaleConnType === 4}
+                      value={scaleConnType === 4 ? "MANUAL" : scaleEndpoint}
+                      onChange={(e) => setScaleEndpoint(e.target.value)}
+                      placeholder={scaleConnType === 3 ? "192.168.1.50:4001" : "COM3"}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono disabled:bg-slate-100"
+                    />
+                  </label>
+                  <label className="col-span-2 sm:col-span-1 block">
+                    <span className="mb-1 block font-semibold text-slate-700">Baud Rate / Protocolo</span>
+                    <div className="flex gap-1.5">
+                      <select
+                        value={scaleBaudRate}
+                        onChange={(e) => setScaleBaudRate(Number(e.target.value))}
+                        className="w-24 rounded-lg border border-slate-300 bg-white px-2 py-2 font-mono"
+                      >
+                        <option value={2400}>2400</option>
+                        <option value={4800}>4800</option>
+                        <option value={9600}>9600</option>
+                        <option value={19200}>19200</option>
+                        <option value={115200}>115200</option>
+                      </select>
+                      <input
+                        value={scaleProtocol}
+                        onChange={(e) => setScaleProtocol(e.target.value)}
+                        className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-mono"
+                      />
+                    </div>
+                  </label>
+                </div>
+
+                <div className="space-y-1.5 pt-1">
+                  <label className="flex items-center gap-2 font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={scaleIsDefault}
+                      onChange={(e) => setScaleIsDefault(e.target.checked)}
+                    />
+                    Definir como balança principal desta loja (leitura automática no PDV)
+                  </label>
+                  <label className="flex items-center gap-2 font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={scaleAllowFallback}
+                      onChange={(e) => setScaleAllowFallback(e.target.checked)}
+                    />
+                    Permitir venda de itens por peso em contingência se estiver desconectada
+                  </label>
+                </div>
+
+                <button
+                  type="submit"
+                  data-testid="save-scale-btn"
+                  className="w-full rounded-xl bg-slate-900 py-2.5 text-xs font-bold text-white hover:bg-slate-800"
+                >
+                  {editingScaleId ? "Atualizar Configuração da Balança" : "Salvar Balança da Loja"}
+                </button>
+              </form>
+
+              <div className="space-y-4 lg:col-span-7">
+                <div>
+                  <h3 className="mb-2 text-xs font-extrabold text-slate-800">
+                    Balanças Cadastradas ({scaleDevices.length})
+                  </h3>
+                  {scaleDevices.length === 0 ? (
+                    <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-5 text-center text-xs text-slate-500">
+                      Nenhuma balança configurada para esta loja. Preencha o formulário ao lado para conectar a balança ao PDV.
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {scaleDevices.map((d) => (
+                        <div
+                          key={d.id}
+                          data-testid={`scale-card-${d.id}`}
+                          className="rounded-xl border border-slate-200 bg-white p-3.5 text-xs shadow-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-bold text-slate-900">{d.name}</span>
+                              {d.isDefault && (
+                                <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-800">
+                                  Principal PDV
+                                </span>
+                              )}
+                              <span
+                                data-testid="scale-device-status"
+                                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                                  d.isConnected
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : "bg-rose-100 text-rose-800"
+                                }`}
+                              >
+                                <span
+                                  className={`h-1.5 w-1.5 rounded-full ${
+                                    d.isConnected ? "bg-emerald-500" : "bg-rose-500"
+                                  }`}
+                                />
+                                {d.isConnected ? "Conectada" : "Desconectada"}
+                              </span>
+                            </div>
+
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                data-testid="test-scale-btn"
+                                disabled={testingScaleId === d.id}
+                                onClick={() => void handleTestScale(d.id)}
+                                className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-800 hover:bg-indigo-100 disabled:opacity-60"
+                              >
+                                {testingScaleId === d.id ? "Testando..." : "Testar Conexão"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => startEditScale(d)}
+                                className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                              >
+                                Editar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteScale(d.id)}
+                                className="rounded-lg border border-rose-200 p-1 text-rose-600 hover:bg-rose-50"
+                                title="Remover balança"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="mt-1.5 flex flex-wrap gap-3 font-mono text-[11px] text-slate-600">
+                            <span>Fabricante: {d.manufacturer}</span>
+                            <span>Tipo: {d.connectionType}</span>
+                            <span>Endpoint: {d.endpointOrPort}</span>
+                            {d.lastWeightGrams !== null && d.lastWeightGrams !== undefined && (
+                              <span className="font-bold text-emerald-700">
+                                Último peso: {(d.lastWeightGrams / 1000).toFixed(3)} kg
+                              </span>
+                            )}
+                          </div>
+                          {d.lastStatusMessage && (
+                            <p className="mt-1 text-[11px] text-slate-500">{d.lastStatusMessage}</p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Taras pré-cadastradas */}
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-slate-800">
+                      Taras Pré-cadastradas para Desconto Automático ({tarePresets.length})
+                    </span>
+                  </div>
+                  <form onSubmit={handleAddTare} className="flex flex-wrap gap-2">
+                    <input
+                      required
+                      value={tareName}
+                      onChange={(e) => setTareName(e.target.value)}
+                      placeholder="Ex: Pote 500ml"
+                      className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5"
+                    />
+                    <input
+                      required
+                      type="number"
+                      step="1"
+                      value={tareGrams}
+                      onChange={(e) => setTareGrams(e.target.value)}
+                      placeholder="Peso (g)"
+                      className="w-24 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded-lg bg-slate-900 px-3 py-1.5 font-bold text-white hover:bg-slate-800"
+                    >
+                      + Tara
+                    </button>
+                  </form>
+                  {tarePresets.length > 0 && (
+                    <div className="mt-2.5 flex flex-wrap gap-1.5">
+                      {tarePresets.map((t) => (
+                        <span
+                          key={t.id}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700"
+                        >
+                          {t.name} ({t.tareWeightGrams}g)
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteTare(t.id)}
+                            className="text-rose-500 hover:text-rose-700"
+                            title="Remover tara"
+                          >
+                            ×
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </section>
 
           {/* Partners Capability Matrix Grid */}
           <section className="mb-6">

@@ -151,6 +151,15 @@ public sealed class ProductVariation : Entity<Guid>
         return Result.Success();
     }
 
+    public void RestoreStock(int qty, bool autoPause)
+    {
+        if (!TrackInventory || qty <= 0)
+            return;
+        StockQuantity += qty;
+        if (autoPause && !IsActive && StockQuantity > 0)
+            IsActive = true;
+    }
+
     public void Pause() => IsActive = false;
     public void Reactivate() => IsActive = true;
 }
@@ -466,6 +475,25 @@ public sealed class Product : TenantScopedAggregateRoot
         }
 
         return Result.Success();
+    }
+
+    public void RestoreStock(int quantity, Guid? variationId = null)
+    {
+        if (quantity <= 0)
+            return;
+
+        if (variationId.HasValue && variationId.Value != Guid.Empty)
+        {
+            var variation = _variations.FirstOrDefault(v => v.Id == variationId.Value);
+            variation?.RestoreStock(quantity, AutoPauseOnZeroStock);
+        }
+
+        if (TrackInventory)
+        {
+            StockQuantity += quantity;
+            if (AutoPauseOnZeroStock && Status == CatalogItemStatus.Paused && StockQuantity > 0)
+                Status = CatalogItemStatus.Active;
+        }
     }
 
     public Result<ProductImage> AddImage(string imageUrl, int displayOrder = 0, bool isPrimary = false)

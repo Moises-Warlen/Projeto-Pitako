@@ -1,7 +1,34 @@
 "use client";
 
 import Link from "next/link";
-import { Monitor, Package, Plus, Search, ShoppingCart, X } from "lucide-react";
+import {
+  Ban,
+  Calendar,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
+  CreditCard,
+  DollarSign,
+  Eye,
+  History,
+  IdCard,
+  Monitor,
+  Package,
+  Plus,
+  Printer,
+  QrCode,
+  RefreshCw,
+  Scale,
+  Search,
+  ShoppingCart,
+  Trash2,
+  TrendingUp,
+  User as UserIcon,
+  Wallet,
+  X,
+} from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StoreBrandShell } from "@/components/StoreBrandShell";
 import { StorePageHeader } from "@/components/StorePageHeader";
@@ -33,6 +60,9 @@ interface PdvSaleSummaryDto {
   netAmount: number;
   status: string;
   settledAtUtc: string;
+  customerName?: string;
+  customerCpf?: string | null;
+  operatorName?: string;
   payments: { method: string; amount: number; change: number }[];
 }
 
@@ -67,7 +97,19 @@ interface StoreBrandingInfo {
   tradeName?: string;
   cnpj?: string;
   address?: string;
-  draft?: { logoUrl?: string | null };
+  draft?: { logoUrl?: string | null; slogan?: string | null };
+}
+
+interface ScaleAutoReadDto {
+  hasScale: boolean;
+  connected: boolean;
+  connectionStatus: string;
+  deviceId?: string | null;
+  deviceName?: string | null;
+  connectionType?: string | null;
+  weightGrams?: number | null;
+  defaultTareGrams: number;
+  message: string;
 }
 
 interface BasketLine {
@@ -75,6 +117,7 @@ interface BasketLine {
   productId?: string;
   variationId?: string;
   maxStock?: number | null;
+  imgSrc?: string | null;
   title: string;
   detail: string;
   quantity: number;
@@ -96,16 +139,63 @@ interface ReceiptData {
   grossAmount: number;
   discountAmount: number;
   netTotalAmount: number;
+  customerName?: string | null;
+  customerCpf?: string | null;
+  operatorName?: string | null;
   payments: { methodLabel: string; allocated: number; tendered: number; change: number }[];
   totalChangeGiven: number;
 }
 
+interface PdvHistorySummaryDto {
+  totalSales: number;
+  totalRevenue: number;
+  averageTicket: number;
+  cancelledCount: number;
+  previousTotalSales?: number | null;
+  previousTotalRevenue?: number | null;
+  previousAverageTicket?: number | null;
+  previousCancelledCount?: number | null;
+  periodLabel: string;
+  resolvedStartDate: string;
+  resolvedEndDate: string;
+}
+
+interface PdvHistoryItemDto {
+  id: string;
+  receiptNumber: string;
+  cashRegisterSessionId: string;
+  orderId?: string | null;
+  settledAtUtc: string;
+  cancelledAtUtc?: string | null;
+  cancellationReason?: string | null;
+  status: string;
+  grossAmount: number;
+  discountAmount: number;
+  netAmount: number;
+  customerName: string;
+  customerCpf?: string | null;
+  operatorName: string;
+  operatorUserId: string;
+  itemsSnapshotJson?: string | null;
+  payments: { method: string; amount: number; tendered: number; change: number }[];
+}
+
+interface PdvHistoryResponseDto {
+  summary: PdvHistorySummaryDto;
+  items: PdvHistoryItemDto[];
+  operators: string[];
+  page: number;
+  pageSize: number;
+  totalCount: number;
+  totalPages: number;
+}
+
 const PAYMENT_METHODS = [
-  { id: 1, label: "Dinheiro" },
-  { id: 2, label: "PIX" },
-  { id: 3, label: "Cartão Débito" },
-  { id: 4, label: "Cartão Crédito" },
-  { id: 5, label: "Vale Refeição" },
+  { id: 2, enumName: "Pix", label: "PIX" },
+  { id: 4, enumName: "CreditCard", label: "Cartão Crédito" },
+  { id: 3, enumName: "DebitCard", label: "Cartão Débito" },
+  { id: 1, enumName: "Cash", label: "Dinheiro" },
+  { id: 5, enumName: "MealVoucher", label: "Vale Refeição" },
 ];
 
 function brl(val: number): string {
@@ -128,6 +218,52 @@ function normalizeSearchTerm(raw?: string | null): string {
     .trim();
 }
 
+function formatCpfMask(raw: string): string {
+  const digits = raw.replace(/\D/g, "").slice(0, 11);
+  if (digits.length <= 3) return digits;
+  if (digits.length <= 6) return `${digits.slice(0, 3)}.${digits.slice(3)}`;
+  if (digits.length <= 9) return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6)}`;
+  return `${digits.slice(0, 3)}.${digits.slice(3, 6)}.${digits.slice(6, 9)}-${digits.slice(9, 11)}`;
+}
+
+function translatePaymentMethodName(raw: string): string {
+  const n = raw.toLowerCase();
+  if (n === "pix") return "PIX";
+  if (n === "cash" || n === "dinheiro") return "Dinheiro";
+  if (n === "creditcard") return "Cartão Crédito";
+  if (n === "debitcard") return "Cartão Débito";
+  if (n === "mealvoucher") return "Vale Refeição";
+  return raw;
+}
+
+function parseSnapshotItems(json?: string | null): BasketLine[] {
+  if (!json) return [];
+  try {
+    const arr = JSON.parse(json) as Partial<BasketLine>[];
+    if (!Array.isArray(arr)) return [];
+    return arr.map((x, idx) => ({
+      id: x.id || `snap-${idx}`,
+      productId: x.productId,
+      variationId: x.variationId,
+      imgSrc: x.imgSrc ?? null,
+      title: x.title || "Item de venda",
+      detail: x.detail || "",
+      quantity: Number(x.quantity ?? 1),
+      unitPrice: Number(x.unitPrice ?? 0),
+      total: Number(x.total ?? 0),
+    }));
+  } catch {
+    return [];
+  }
+}
+
+function formatDeltaPct(current: number, prev?: number | null): { text: string; positive: boolean } | null {
+  if (prev === null || prev === undefined || prev <= 0) return null;
+  const pct = Math.round(((current - prev) / prev) * 100);
+  const sign = pct > 0 ? "+" : "";
+  return { text: `${pct >= 0 ? "↑" : "↓"} ${sign}${pct}%`, positive: pct >= 0 };
+}
+
 function resolveProductDisplay(p: CatalogProductQuick) {
   const firstVar = p.variations?.find((v) => v.isActive && (!v.trackInventory || (v.stockQuantity ?? 0) > 0));
   const displayPrice = p.promotionalPrice ?? (firstVar ? firstVar.price : p.effectivePrice || p.basePrice);
@@ -139,26 +275,51 @@ function resolveProductDisplay(p: CatalogProductQuick) {
   return { label, displayPrice, displayCode, trackStock, availableStock, imgSrc, variationId: firstVar?.id };
 }
 
+function PaymentBadge({ method }: { method: string }) {
+  const lower = method.toLowerCase();
+  if (lower.includes("pix")) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-violet-50 px-2.5 py-0.5 text-[11px] font-bold text-violet-700">
+        <QrCode className="h-3 w-3" /> PIX
+      </span>
+    );
+  }
+  if (lower.includes("cash") || lower.includes("dinheiro")) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+        <Wallet className="h-3 w-3" /> Dinheiro
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2.5 py-0.5 text-[11px] font-bold text-sky-700">
+      <CreditCard className="h-3 w-3" /> {translatePaymentMethodName(method)}
+    </span>
+  );
+}
+
 export default function PdvPage() {
+  const [activeTab, setActiveTab] = useState<"pdv" | "history">("pdv");
   const [authenticated, setAuthenticated] = useState(false);
   const [terminalCode, setTerminalCode] = useState("PDV-01");
   const [openingBalance, setOpeningBalance] = useState("200.00");
   const [activeSession, setActiveSession] = useState<PdvSessionDto | null>(null);
-  const [sessionSales, setSessionSales] = useState<PdvSaleSummaryDto[]>([]);
   const [branding, setBranding] = useState<StoreBrandingInfo | null>(null);
+  const [logoFailed, setLogoFailed] = useState(false);
   const [bestSellerProducts, setBestSellerProducts] = useState<CatalogProductQuick[]>([]);
   const [catalogProducts, setCatalogProducts] = useState<CatalogProductQuick[]>([]);
   const [catalogSearch, setCatalogSearch] = useState("");
 
-  // Weighing / scale
-  const [weighProductName, setWeighProductName] = useState("Açaí por Quilo");
-  const [grossGrams, setGrossGrams] = useState(450);
-  const [tareGrams, setTareGrams] = useState(30);
-  const [pricePerKg, setPricePerKg] = useState(64.9);
+  // Auto-read scale status from store configuration (/integracoes)
+  const [scaleStatus, setScaleStatus] = useState<ScaleAutoReadDto | null>(null);
 
-  // Basket & payment
+  // Basket, discount, consumer CPF & payment
   const [basket, setBasket] = useState<BasketLine[]>([]);
+  const [discountMode, setDiscountMode] = useState<"amount" | "percent">("amount");
   const [discountStr, setDiscountStr] = useState("0");
+  const [informCpf, setInformCpf] = useState(false);
+  const [customerCpf, setCustomerCpf] = useState("");
+  const [customerName, setCustomerName] = useState("");
   const [payments, setPayments] = useState<PaymentAllocationDraft[]>([
     { id: "pay-1", method: 2, amount: "" },
   ]);
@@ -176,25 +337,68 @@ export default function PdvPage() {
     cashVariance: number;
   } | null>(null);
 
+  // Sales History state
+  const [periodPreset, setPeriodPreset] = useState<"today" | "last_7_days" | "this_month" | "custom">("today");
+  const [customStartDate, setCustomStartDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [customEndDate, setCustomEndDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [filterCustomer, setFilterCustomer] = useState("");
+  const [filterCpf, setFilterCpf] = useState("");
+  const [filterPayment, setFilterPayment] = useState("all");
+  const [filterOperator, setFilterOperator] = useState("all");
+  const [filterStatus, setFilterStatus] = useState("all");
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyData, setHistoryData] = useState<PdvHistoryResponseDto | null>(null);
+  const [selectedSale, setSelectedSale] = useState<PdvHistoryItemDto | null>(null);
+  const [receiptModalSale, setReceiptModalSale] = useState<ReceiptData | null>(null);
+  const [cancelTargetSale, setCancelTargetSale] = useState<PdvHistoryItemDto | null>(null);
+  const [cancelReason, setCancelReason] = useState("Cancelamento a pedido do cliente");
+
   const [msg, setMsg] = useState<{ type: "ok" | "err" | "info"; text: string } | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const discountInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!msg || !authenticated) return;
-    const t = setTimeout(() => setMsg(null), 2500);
+    const t = setTimeout(() => setMsg(null), 3200);
     return () => clearTimeout(t);
   }, [msg, authenticated]);
 
-  const netKg = useMemo(() => Math.max(0, (grossGrams - tareGrams) / 1000), [grossGrams, tareGrams]);
-  const weighedTotal = useMemo(() => Number((netKg * pricePerKg).toFixed(2)), [netKg, pricePerKg]);
+  const basketCount = useMemo(
+    () => basket.reduce((sum, line) => sum + line.quantity, 0),
+    [basket]
+  );
 
   const basketGross = useMemo(
     () => Number(basket.reduce((sum, item) => sum + item.total, 0).toFixed(2)),
     [basket]
   );
-  const discountVal = useMemo(() => Math.max(0, Number(discountStr.replace(",", ".")) || 0), [discountStr]);
-  const basketNet = useMemo(() => Math.max(0, Number((basketGross - discountVal).toFixed(2))), [basketGross, discountVal]);
+
+  const rawDiscountInput = useMemo(
+    () => Math.max(0, Number(discountStr.replace(",", ".")) || 0),
+    [discountStr]
+  );
+
+  const discountVal = useMemo(() => {
+    if (discountMode === "percent") {
+      const pct = Math.min(100, rawDiscountInput);
+      return Number(((basketGross * pct) / 100).toFixed(2));
+    }
+    return Math.min(basketGross, Number(rawDiscountInput.toFixed(2)));
+  }, [discountMode, rawDiscountInput, basketGross]);
+
+  const basketNet = useMemo(
+    () => Math.max(0, Number((basketGross - discountVal).toFixed(2))),
+    [basketGross, discountVal]
+  );
+
+  const storeHeaderName = branding?.tradeName || branding?.legalName || "SUA LOJA";
+  const storeSlogan = branding?.draft?.slogan || "";
+  const storeLogoUrl = resolveMediaUrl(branding?.draft?.logoUrl);
+
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [storeLogoUrl]);
 
   const loadPdvState = useCallback(async () => {
     const session = loadSession();
@@ -208,30 +412,91 @@ export default function PdvPage() {
     }
     setAuthenticated(true);
     try {
-      const [pdvRes, brandRes, catRes] = await Promise.all([
+      const [pdvRes, brandRes, catRes, scaleRes] = await Promise.all([
         authedApi<{ activeSession: PdvSessionDto | null; sales: PdvSaleSummaryDto[] }>("/api/v1/pdv/sessions/open"),
         authedApi<StoreBrandingInfo>("/api/v1/store/branding").catch(() => null),
         authedApi<{ bestSellers: CatalogProductQuick[]; products: CatalogProductQuick[] }>("/api/v1/pdv/catalog").catch(() => ({
           bestSellers: [],
           products: [],
         })),
+        authedApi<ScaleAutoReadDto>("/api/v1/weighing/auto-read").catch(() => null),
       ]);
       setActiveSession(pdvRes.activeSession);
-      setSessionSales(pdvRes.sales ?? []);
       if (pdvRes.activeSession) {
         setCloseCountedCash(pdvRes.activeSession.expectedCashBalance.toFixed(2));
       }
       if (brandRes) setBranding(brandRes);
       setBestSellerProducts((catRes.bestSellers ?? []).slice(0, 6));
       setCatalogProducts((catRes.products ?? []).filter((p) => p.status !== "Inactive"));
+      if (scaleRes) setScaleStatus(scaleRes);
     } catch (e) {
       setMsg({ type: "err", text: e instanceof Error ? e.message : "Erro ao carregar estado do PDV." });
     }
   }, []);
 
+  const loadHistory = useCallback(
+    async (override?: { preset?: "today" | "last_7_days" | "this_month" | "custom"; page?: number }) => {
+      const session = loadSession();
+      if (!session || session.scope !== "Establishment") return;
+
+      const presetToUse = override?.preset ?? periodPreset;
+      const pageToUse = override?.page ?? historyPage;
+      const params = new URLSearchParams({
+        periodPreset: presetToUse,
+        page: String(pageToUse),
+        pageSize: "10",
+      });
+      if (presetToUse === "custom") {
+        if (customStartDate) params.set("startDate", customStartDate);
+        if (customEndDate) params.set("endDate", customEndDate);
+      }
+      if (filterCustomer.trim()) params.set("customerName", filterCustomer.trim());
+      if (filterCpf.replace(/\D/g, "")) params.set("customerCpf", filterCpf.replace(/\D/g, ""));
+      if (filterPayment !== "all") params.set("paymentMethod", filterPayment);
+      if (filterOperator !== "all") params.set("operatorName", filterOperator);
+      if (filterStatus !== "all") params.set("status", filterStatus);
+
+      setHistoryLoading(true);
+      try {
+        const res = await authedApi<PdvHistoryResponseDto>(`/api/v1/pdv/sales/history?${params.toString()}`);
+        setHistoryData(res);
+        setSelectedSale((prev) => {
+          if (res.items.length === 0) return null;
+          if (prev) {
+            const match = res.items.find((x) => x.id === prev.id);
+            if (match) return match;
+          }
+          return res.items[0];
+        });
+      } catch (e) {
+        setMsg({ type: "err", text: e instanceof Error ? e.message : "Erro ao carregar histórico de vendas." });
+      } finally {
+        setHistoryLoading(false);
+      }
+    },
+    [periodPreset, historyPage, customStartDate, customEndDate, filterCustomer, filterCpf, filterPayment, filterOperator, filterStatus]
+  );
+
   useEffect(() => {
     void loadPdvState();
   }, [loadPdvState]);
+
+  useEffect(() => {
+    if (authenticated && activeTab === "history") {
+      void loadHistory();
+    }
+  }, [authenticated, activeTab, loadHistory]);
+
+  // Automatic background scale refresh every 6s only when PDV tab is active & store has a configured scale
+  useEffect(() => {
+    if (!authenticated || activeTab !== "pdv" || !scaleStatus?.hasScale) return;
+    const interval = setInterval(() => {
+      void authedApi<ScaleAutoReadDto>("/api/v1/weighing/auto-read")
+        .then((res) => setScaleStatus(res))
+        .catch(() => {});
+    }, 6000);
+    return () => clearInterval(interval);
+  }, [authenticated, activeTab, scaleStatus?.hasScale]);
 
   useEffect(() => {
     function handlePdvShortcut(ev: KeyboardEvent) {
@@ -329,7 +594,7 @@ export default function PdvPage() {
         method: "POST",
         body: JSON.stringify({
           countedCashAmount: Number(closeCountedCash.replace(",", ".")) || 0,
-          notes: "Fechamento conferido no PDV",
+          notes: "Fechamento regular de turno no PDV",
         }),
       });
       setCloseReport({
@@ -339,80 +604,74 @@ export default function PdvPage() {
         countedCashBalance: readMoney(report.countedCashBalance),
         cashVariance: readMoney(report.cashVariance),
       });
-      setMsg({ type: "ok", text: "Caixa fechado e conferência gravada com auditoria." });
+      setMsg({ type: "ok", text: "Caixa fechado e conferido!" });
       await loadPdvState();
     } catch (err) {
       setMsg({ type: "err", text: err instanceof Error ? err.message : "Erro ao fechar caixa." });
     }
   }
 
-  async function handleWeighAndAdd() {
-    if (weighedTotal <= 0) {
-      setMsg({ type: "err", text: "Peso líquido precisa ser maior que zero." });
-      return;
-    }
+  async function handlePullConnectedScaleWeight(p?: CatalogProductQuick) {
     try {
-      if (authenticated) {
-        await authedApi("/api/v1/weighing/manual", {
-          method: "POST",
-          body: JSON.stringify({
-            productName: weighProductName,
-            pricePerKg,
-            grossGrams,
-            reason: "Pesagem de balcão no PDV",
-            manualTareGrams: tareGrams,
-          }),
-        });
+      const fresh = await authedApi<ScaleAutoReadDto>("/api/v1/weighing/auto-read");
+      setScaleStatus(fresh);
+      if (!fresh.connected || !fresh.weightGrams || fresh.weightGrams <= 0) {
+        setMsg({ type: "info", text: fresh.message });
+        return;
       }
+      const tare = fresh.defaultTareGrams || 0;
+      const netKg = Math.max(0.001, (fresh.weightGrams - tare) / 1000);
+      const unitKgPrice = p ? resolveProductDisplay(p).displayPrice : 64.9;
+      const lineTotal = Number((netKg * unitKgPrice).toFixed(2));
+      const label = p ? p.name : "Produto Pesado (Balança)";
       setBasket((prev) => [
         ...prev,
         {
-          id: `weigh-${Date.now()}`,
-          title: `${weighProductName} (${netKg.toFixed(3)}kg)`,
-          detail: `Bruto ${grossGrams}g · Tara ${tareGrams}g · R$ ${pricePerKg.toFixed(2)}/kg`,
+          id: `scale-${Date.now()}`,
+          productId: p?.id,
+          imgSrc: p ? resolveMediaUrl(p.primaryImageUrl) : null,
+          title: label,
+          detail: `${netKg.toFixed(3)} kg · Balança automática (tara ${tare}g)`,
           quantity: 1,
-          unitPrice: weighedTotal,
-          total: weighedTotal,
+          unitPrice: lineTotal,
+          total: lineTotal,
         },
       ]);
-      setMsg({ type: "ok", text: `Pesagem de ${netKg.toFixed(3)}kg (${brl(weighedTotal)}) lançada na venda.` });
-    } catch (err) {
-      setMsg({ type: "err", text: err instanceof Error ? err.message : "Erro ao registrar pesagem." });
+      setMsg({ type: "ok", text: `Peso capturado automaticamente: ${netKg.toFixed(3)} kg.` });
+    } catch (e) {
+      setMsg({ type: "err", text: e instanceof Error ? e.message : "Erro ao ler balança." });
     }
   }
 
   function addCatalogItem(p: CatalogProductQuick) {
-    const { label, displayPrice, displayCode, trackStock, availableStock, variationId } = resolveProductDisplay(p);
-    if (trackStock && availableStock <= 0) {
-      setMsg({ type: "err", text: `Produto "${label}" sem estoque disponível.` });
-      return;
-    }
-
-    const existingForProduct = basket.find(
-      (i) => i.productId === p.id && (i.variationId ?? null) === (variationId ?? null) && i.unitPrice === displayPrice
-    );
-    if (trackStock && existingForProduct && existingForProduct.quantity >= availableStock) {
-      setMsg({ type: "err", text: `Quantidade máxima em estoque (${availableStock} un) atingida para "${label}".` });
-      return;
-    }
-
+    const { label, displayPrice, displayCode, trackStock, availableStock, imgSrc, variationId } =
+      resolveProductDisplay(p);
     setBasket((prev) => {
-      const idx = prev.findIndex(
-        (i) => i.productId === p.id && (i.variationId ?? null) === (variationId ?? null) && i.unitPrice === displayPrice
-      );
-      if (idx >= 0) {
-        const clone = [...prev];
-        const qty = clone[idx].quantity + 1;
-        clone[idx] = { ...clone[idx], quantity: qty, total: Number((qty * displayPrice).toFixed(2)) };
-        return clone;
+      const existing = prev.find((l) => l.productId === p.id && l.variationId === variationId);
+      const currentQty = existing?.quantity ?? 0;
+      if (trackStock && currentQty + 1 > availableStock) {
+        setMsg({ type: "err", text: `Estoque disponível para "${label}": ${availableStock} un.` });
+        return prev;
+      }
+      if (existing) {
+        return prev.map((l) =>
+          l.id === existing.id
+            ? {
+                ...l,
+                quantity: l.quantity + 1,
+                total: Number(((l.quantity + 1) * l.unitPrice).toFixed(2)),
+              }
+            : l
+        );
       }
       return [
         ...prev,
         {
-          id: `cat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          id: `cat-${p.id}-${variationId ?? "base"}-${Date.now()}`,
           productId: p.id,
           variationId,
           maxStock: trackStock ? availableStock : null,
+          imgSrc,
           title: label,
           detail: `Cód. ${displayCode}`,
           quantity: 1,
@@ -423,9 +682,18 @@ export default function PdvPage() {
     });
   }
 
+  function removeBasketLine(id: string) {
+    setBasket((prev) => prev.filter((l) => l.id !== id));
+  }
+
   function updateLineQty(id: string, delta: number) {
     const target = basket.find((l) => l.id === id);
-    if (delta > 0 && target?.maxStock !== null && target?.maxStock !== undefined && target.quantity + delta > target.maxStock) {
+    if (
+      delta > 0 &&
+      target?.maxStock !== null &&
+      target?.maxStock !== undefined &&
+      target.quantity + delta > target.maxStock
+    ) {
       setMsg({ type: "err", text: `Estoque máximo disponível para "${target.title}": ${target.maxStock} un.` });
       return;
     }
@@ -447,7 +715,13 @@ export default function PdvPage() {
       return;
     }
     if (basket.length === 0) {
-      setMsg({ type: "err", text: "Adicione pelo menos um item ou pesagem ao cupom." });
+      setMsg({ type: "err", text: "Adicione pelo menos um item ao cupom." });
+      return;
+    }
+
+    const cpfDigits = customerCpf.replace(/\D/g, "");
+    if (informCpf && cpfDigits.length !== 11) {
+      setMsg({ type: "err", text: "Informe os 11 dígitos do CPF do consumidor ou selecione 'Não informar CPF'." });
       return;
     }
 
@@ -489,6 +763,19 @@ export default function PdvPage() {
         }
       }
       const soldProductCounts = Array.from(soldCountsMap.values());
+      const itemsSnapshotJson = JSON.stringify(
+        currentLines.map((l) => ({
+          id: l.id,
+          productId: l.productId ?? null,
+          variationId: l.variationId ?? null,
+          imgSrc: l.imgSrc ?? null,
+          title: l.title,
+          detail: l.detail,
+          quantity: l.quantity,
+          unitPrice: l.unitPrice,
+          total: l.total,
+        }))
+      );
 
       const result = await authedApi<{
         receipt: {
@@ -498,6 +785,9 @@ export default function PdvPage() {
           discountAmount: unknown;
           netTotalAmount: unknown;
           totalChangeGiven: unknown;
+          customerName?: string | null;
+          customerCpf?: string | null;
+          operatorName?: string | null;
           payments: { method: number; allocated: unknown; tendered: unknown; change: unknown }[];
         };
       }>("/api/v1/pdv/sales", {
@@ -509,6 +799,9 @@ export default function PdvPage() {
           discountReason: discountVal > 0 ? "Desconto aplicado no caixa" : null,
           payments: allocatedPayments,
           soldProductCounts: soldProductCounts.length > 0 ? soldProductCounts : undefined,
+          customerName: informCpf && customerName.trim() ? customerName.trim() : null,
+          customerCpf: informCpf ? formatCpfMask(customerCpf) : null,
+          itemsSnapshotJson,
         }),
       });
 
@@ -521,6 +814,9 @@ export default function PdvPage() {
         discountAmount: readMoney(r.discountAmount),
         netTotalAmount: readMoney(r.netTotalAmount),
         totalChangeGiven: readMoney(r.totalChangeGiven),
+        customerName: r.customerName,
+        customerCpf: r.customerCpf,
+        operatorName: r.operatorName,
         payments: (r.payments ?? []).map((p) => ({
           methodLabel: PAYMENT_METHODS.find((m) => m.id === p.method)?.label ?? `Método ${p.method}`,
           allocated: readMoney(p.allocated),
@@ -531,6 +827,9 @@ export default function PdvPage() {
 
       setBasket([]);
       setDiscountStr("0");
+      setInformCpf(false);
+      setCustomerCpf("");
+      setCustomerName("");
       setPayments([{ id: `pay-${Date.now()}`, method: 2, amount: "" }]);
       setMsg({ type: "ok", text: `Venda concluída! Cupom ${r.receiptNumber} emitido.` });
       await loadPdvState();
@@ -539,15 +838,173 @@ export default function PdvPage() {
     }
   }
 
-  const storeHeaderName = branding?.tradeName || branding?.legalName || "ESTABLISHMENT PDV";
-  const storeLogoUrl = branding?.draft?.logoUrl;
+  async function handleConfirmCancelSale() {
+    if (!cancelTargetSale) return;
+    try {
+      await authedApi(`/api/v1/pdv/sales/${cancelTargetSale.id}/cancel`, {
+        method: "POST",
+        body: JSON.stringify({
+          reason: cancelReason.trim() || "Cancelamento solicitado pelo operador",
+        }),
+      });
+      setMsg({
+        type: "ok",
+        text: `Venda ${cancelTargetSale.receiptNumber} cancelada com estorno no caixa e devolução de estoque.`,
+      });
+      setCancelTargetSale(null);
+      await Promise.all([loadPdvState(), loadHistory()]);
+    } catch (err) {
+      setMsg({ type: "err", text: err instanceof Error ? err.message : "Não foi possível cancelar a venda." });
+    }
+  }
+
+  function buildReceiptFromHistory(sale: PdvHistoryItemDto): ReceiptData {
+    return {
+      receiptNumber: sale.receiptNumber,
+      settledAtUtc: sale.settledAtUtc,
+      lines: parseSnapshotItems(sale.itemsSnapshotJson),
+      grossAmount: sale.grossAmount,
+      discountAmount: sale.discountAmount,
+      netTotalAmount: sale.netAmount,
+      customerName: sale.customerName,
+      customerCpf: sale.customerCpf,
+      operatorName: sale.operatorName,
+      totalChangeGiven: sale.payments.reduce((sum, p) => sum + p.change, 0),
+      payments: sale.payments.map((p) => ({
+        methodLabel: translatePaymentMethodName(p.method),
+        allocated: p.amount,
+        tendered: p.tendered,
+        change: p.change,
+      })),
+    };
+  }
+
+  function renderThermalReceiptContent(receipt: ReceiptData | null, previewLines: BasketLine[]) {
+    const activeLines = receipt ? receipt.lines : previewLines;
+    const gross = receipt ? receipt.grossAmount : basketGross;
+    const discount = receipt ? receipt.discountAmount : discountVal;
+    const net = receipt ? receipt.netTotalAmount : basketNet;
+    const receiptCustomer = receipt
+      ? receipt.customerCpf
+        ? `${receipt.customerName || "Consumidor"} · CPF ${receipt.customerCpf}`
+        : receipt.customerName && receipt.customerName !== "Consumidor"
+          ? receipt.customerName
+          : null
+      : informCpf && (customerCpf.trim() || customerName.trim())
+        ? `${customerName.trim() || "Consumidor"} · CPF ${formatCpfMask(customerCpf) || "Em digitação"}`
+        : null;
+
+    return (
+      <div className="mx-auto max-w-[320px] rounded-xl border border-dashed border-amber-300 bg-[#FFFCF3] p-5 font-mono text-[11px] text-slate-800 shadow-inner">
+        <div className="flex flex-col items-center text-center">
+          {storeLogoUrl && !logoFailed ? (
+            <img
+              data-testid="pdv-receipt-logo"
+              src={storeLogoUrl}
+              alt={storeHeaderName}
+              onError={() => setLogoFailed(true)}
+              className="mb-2 h-14 w-14 rounded-xl border border-slate-200 bg-white object-contain p-1 shadow-xs"
+            />
+          ) : (
+            <div className="mb-2 flex h-12 w-12 items-center justify-center rounded-xl border border-slate-200 bg-white text-[10px] font-bold text-slate-500">
+              {storeHeaderName.slice(0, 2).toUpperCase()}
+            </div>
+          )}
+          <div className="text-sm font-extrabold uppercase tracking-wide text-slate-950">{storeHeaderName}</div>
+          {storeSlogan && <div className="mt-0.5 text-[10px] italic text-slate-600">{storeSlogan}</div>}
+          <div className="mt-1 text-[10px] text-slate-600">CNPJ: {branding?.cnpj || "Não informado"}</div>
+          {branding?.address && <div className="text-[10px] text-slate-600">{branding.address}</div>}
+        </div>
+
+        <hr className="my-2.5 border-dashed border-slate-400" />
+        <div className="text-center text-[10px] font-bold tracking-wider text-slate-800">
+          DOCUMENTO NÃO FISCAL - CONFERÊNCIA
+        </div>
+        {receipt && (
+          <div className="mt-1 text-center text-[10px] text-slate-600">
+            Cupom {receipt.receiptNumber} · {new Date(receipt.settledAtUtc).toLocaleString("pt-BR")}
+          </div>
+        )}
+        {receiptCustomer && (
+          <div className="mt-1 rounded bg-amber-100/70 px-2 py-1 text-center text-[10px] font-semibold text-slate-800">
+            Consumidor: {receiptCustomer}
+          </div>
+        )}
+        <hr className="my-2.5 border-dashed border-slate-400" />
+
+        {activeLines.length > 0 ? (
+          <>
+            <div className="space-y-1.5">
+              {activeLines.map((l) => (
+                <div key={l.id} className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="truncate font-semibold text-slate-900">
+                      {l.quantity}x {l.title}
+                    </div>
+                    {l.detail && <div className="truncate text-[10px] text-slate-500">{l.detail}</div>}
+                  </div>
+                  <span className="shrink-0 font-bold text-slate-900">{brl(l.total)}</span>
+                </div>
+              ))}
+            </div>
+            <hr className="my-2.5 border-dashed border-slate-400" />
+            <div className="flex justify-between text-[11px]">
+              <span>Subtotal</span>
+              <span>{brl(gross)}</span>
+            </div>
+            {discount > 0 && (
+              <div className="flex justify-between text-[11px] text-rose-700">
+                <span>Desconto</span>
+                <span>-{brl(discount)}</span>
+              </div>
+            )}
+            <div className="mt-1 flex justify-between text-xs font-extrabold text-slate-950">
+              <span>TOTAL</span>
+              <span>{brl(net)}</span>
+            </div>
+            {receipt && receipt.payments.length > 0 && (
+              <>
+                <hr className="my-2 border-dashed border-slate-400" />
+                {receipt.payments.map((p, idx) => (
+                  <div key={idx} className="flex justify-between text-[10px] text-slate-700">
+                    <span>{p.methodLabel}</span>
+                    <span>{brl(p.allocated)}</span>
+                  </div>
+                ))}
+                {receipt.totalChangeGiven > 0 && (
+                  <div className="mt-1 flex justify-between text-[11px] font-bold">
+                    <span>TROCO</span>
+                    <span>{brl(receipt.totalChangeGiven)}</span>
+                  </div>
+                )}
+              </>
+            )}
+            <hr className="my-2.5 border-dashed border-slate-400" />
+            <div className="text-center text-[10px] text-slate-600">
+              Obrigado pela preferência!
+              <br />
+              Volte sempre!
+            </div>
+          </>
+        ) : (
+          <div className="py-5 text-center text-[11px] text-slate-500">
+            Selecione itens do catálogo ao lado ou finalize uma venda para imprimir o comprovante.
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <StoreBrandShell activeSection="/pdv" showCurrentUserMenu wideLayout>
       <StorePageHeader
-        icon={<Monitor className="h-6 w-6" />}
-        title="Frente de Caixa (PDV)"
-        subtitle="Abertura/fechamento de caixa, pesagem com tara, múltiplos meios de pagamento e cupom não fiscal em tempo real."
+        icon={activeTab === "pdv" ? <Monitor className="h-6 w-6" /> : <History className="h-6 w-6" />}
+        title={activeTab === "pdv" ? "Frente de Caixa (PDV)" : "Histórico de Vendas"}
+        subtitle={
+          activeTab === "pdv"
+            ? "Abertura/fechamento de caixa, catálogo ágil, CPF opcional e cupom não fiscal em tempo real."
+            : "Consulte todas as vendas realizadas, filtre por período personalizado e visualize ou cancele os detalhes."
+        }
         rightSlot={
           !authenticated ? (
             <Link
@@ -557,7 +1014,8 @@ export default function PdvPage() {
               Entrar para operar Caixa (/login)
             </Link>
           ) : activeSession ? (
-            <span className="rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-bold text-emerald-800">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-bold text-emerald-800">
+              <span className="h-2 w-2 rounded-full bg-emerald-500" />
               Caixa Aberto: {activeSession.terminalCode} · Saldo Dinheiro {brl(activeSession.expectedCashBalance)}
             </span>
           ) : (
@@ -585,6 +1043,70 @@ export default function PdvPage() {
         }
       />
 
+      {/* PDV / Histórico de Vendas Sub-tabs */}
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-0 print:hidden">
+        <div className="flex items-center gap-6">
+          <button
+            type="button"
+            data-testid="pdv-tab-pdv"
+            onClick={() => setActiveTab("pdv")}
+            className={`inline-flex items-center gap-2 border-b-2 pb-3 text-sm font-bold transition ${
+              activeTab === "pdv"
+                ? "border-violet-700 text-violet-900"
+                : "border-transparent text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <Monitor className="h-4 w-4" />
+            PDV
+          </button>
+          <button
+            type="button"
+            data-testid="pdv-tab-history"
+            onClick={() => setActiveTab("history")}
+            className={`inline-flex items-center gap-2 border-b-2 pb-3 text-sm font-bold transition ${
+              activeTab === "history"
+                ? "border-violet-700 text-violet-900"
+                : "border-transparent text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            <History className="h-4 w-4" />
+            Histórico de Vendas
+          </button>
+        </div>
+
+        {/* Unobtrusive automatic scale connection indicator */}
+        {authenticated && (
+          <div className="mb-2 flex items-center gap-2 text-xs">
+            <Link
+              href="/integracoes"
+              data-testid="pdv-scale-auto-pill"
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-semibold transition ${
+                scaleStatus?.connected
+                  ? "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+              }`}
+              title={scaleStatus?.message || "Configurar balança em Integrações"}
+            >
+              <Scale className="h-3.5 w-3.5" />
+              {scaleStatus?.hasScale
+                ? scaleStatus.connected
+                  ? `Balança Conectada (${((scaleStatus.weightGrams ?? 0) / 1000).toFixed(3)} kg)`
+                  : `Balança Desconectada (${scaleStatus.deviceName || "Configurar"})`
+                : "Balança: Configurar em Integrações"}
+            </Link>
+            {scaleStatus?.connected && (
+              <button
+                type="button"
+                onClick={() => void handlePullConnectedScaleWeight()}
+                className="rounded-full bg-emerald-600 px-3 py-1 font-bold text-white shadow-xs hover:bg-emerald-700"
+              >
+                + Puxar Peso
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
       {msg && (
         <div
           className={`mb-4 rounded-2xl border p-3 text-xs font-medium print:hidden ${
@@ -606,554 +1128,1267 @@ export default function PdvPage() {
             <span>Abertura: {brl(closeReport.openingBalance)}</span>
             <span>Esperado em Dinheiro: {brl(closeReport.expectedCashBalance)}</span>
             <span>Contado: {brl(closeReport.countedCashBalance)}</span>
-            <span className={closeReport.cashVariance === 0 ? "text-emerald-700 font-bold" : "text-rose-700 font-bold"}>
+            <span
+              className={
+                closeReport.cashVariance === 0 ? "font-bold text-emerald-700" : "font-bold text-rose-700"
+              }
+            >
               Quebra/Diferença: {brl(closeReport.cashVariance)}
             </span>
           </div>
         </div>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-12">
-        {/* Left column: Weighing + Quick Catalog */}
-        <div className="space-y-6 lg:col-span-5 print:hidden">
-          <section className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm">
-            <h2 className="mb-3 text-base font-bold text-slate-900">Balança Toledo / Contingência Manual</h2>
-            <div className="grid grid-cols-2 gap-3 text-xs">
-              <label className="col-span-2 block">
-                <span className="font-semibold text-slate-700">Produto na Balança</span>
-                <input
-                  value={weighProductName}
-                  onChange={(e) => setWeighProductName(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
-                />
-              </label>
-              <label className="block">
-                <span className="font-semibold text-slate-700">Peso Bruto (g)</span>
-                <input
-                  type="number"
-                  value={grossGrams}
-                  onChange={(e) => setGrossGrams(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
-                />
-              </label>
-              <label className="block">
-                <span className="font-semibold text-slate-700">Tara (g)</span>
-                <input
-                  type="number"
-                  value={tareGrams}
-                  onChange={(e) => setTareGrams(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
-                />
-              </label>
-              <label className="col-span-2 block">
-                <span className="font-semibold text-slate-700">Valor por kg (R$)</span>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={pricePerKg}
-                  onChange={(e) => setPricePerKg(Number(e.target.value))}
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-mono"
-                />
-              </label>
-            </div>
-            <div className="mt-3 flex items-center justify-between rounded-lg bg-slate-100 p-3 text-xs font-semibold text-slate-800">
-              <span>Peso líquido: {netKg.toFixed(3)} kg</span>
-              <span className="font-mono text-sm text-emerald-700">{brl(weighedTotal)}</span>
-            </div>
-            <button
-              onClick={() => void handleWeighAndAdd()}
-              className="mt-3 w-full rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700"
-            >
-              + Registrar Pesagem e Jogar no Cupom
-            </button>
-          </section>
-
-          <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-rose-50 text-rose-600">
-                  <ShoppingCart className="h-4 w-4" />
-                </span>
-                <div>
-                  <h2 className="text-base font-bold leading-tight text-slate-900">Catálogo Rápido de Balcão</h2>
-                  <p className="text-[11px] font-medium text-slate-500">
-                    {isSearchingCatalog
-                      ? `${searchMatches.length} resultado(s) encontrado(s)`
-                      : "6 produtos mais vendidos na loja"}
-                  </p>
+      {/* TAB 1: PDV OPERATIONAL SCREEN (MATCHING IMAGE 2, WITHOUT MANUAL SCALE BOX) */}
+      {activeTab === "pdv" && (
+        <div className="grid gap-5 lg:grid-cols-12">
+          {/* Left Column: Quick Catalog + Cash Register Movement/Closing */}
+          <div className="space-y-5 lg:col-span-4 print:hidden">
+            <section className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ShoppingCart className="h-4 w-4 text-rose-600" />
+                  <div>
+                    <h2 className="text-sm font-extrabold text-slate-900">Catálogo Rápido de Balcão</h2>
+                    <p className="text-[11px] text-slate-500">
+                      {isSearchingCatalog
+                        ? `${searchMatches.length} produto(s) encontrado(s)`
+                        : "6 produtos mais vendidos na loja"}
+                    </p>
+                  </div>
+                </div>
+                <div className="relative w-full sm:w-44">
+                  <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    ref={searchInputRef}
+                    data-testid="pdv-catalog-search"
+                    value={catalogSearch}
+                    onChange={(e) => setCatalogSearch(e.target.value)}
+                    placeholder="Buscar produto... (F2)"
+                    className="w-full rounded-lg border border-slate-300 bg-slate-50 py-1.5 pl-8 pr-7 text-xs focus:border-violet-600 focus:bg-white focus:outline-none"
+                  />
+                  {catalogSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setCatalogSearch("")}
+                      aria-label="Limpar busca"
+                      className="absolute right-2 top-2 text-slate-400 hover:text-slate-700"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
                 </div>
               </div>
 
-              <div className="relative flex-1 sm:max-w-[210px]">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
-                <input
-                  ref={searchInputRef}
-                  value={catalogSearch}
-                  onChange={(e) => setCatalogSearch(e.target.value)}
-                  placeholder="Buscar produto... (F2)"
-                  aria-label="Buscar produto"
-                  data-testid="pdv-catalog-search"
-                  className="w-full rounded-lg border border-slate-300 bg-white py-1.5 pl-8 pr-7 text-xs focus:border-slate-900 focus:outline-none"
-                />
-                {isSearchingCatalog && (
-                  <button
-                    type="button"
-                    onClick={() => setCatalogSearch("")}
-                    aria-label="Limpar busca"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              {!authenticated ? (
+                <p className="text-xs text-slate-500">Entre no painel para carregar o catálogo da loja.</p>
+              ) : isSearchingCatalog ? (
+                searchMatches.length === 0 ? (
+                  <p
+                    data-testid="pdv-search-empty"
+                    className="rounded-lg border border-dashed border-slate-200 bg-slate-50 py-5 text-center text-xs text-slate-500"
                   >
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-              </div>
-            </div>
+                    Nenhum produto encontrado para &quot;{catalogSearch.trim()}&quot;.
+                  </p>
+                ) : (
+                  <div data-testid="pdv-search-results" className="max-h-80 space-y-2 overflow-y-auto pr-1">
+                    {searchMatches.map((p) => {
+                      const { label, displayPrice, displayCode, trackStock, availableStock, imgSrc } =
+                        resolveProductDisplay(p);
+                      return (
+                        <div
+                          key={p.id}
+                          data-testid="pdv-search-result-item"
+                          className="flex items-center justify-between gap-2.5 rounded-xl border border-slate-200 bg-white p-2.5 transition hover:border-violet-400"
+                        >
+                          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                            {imgSrc ? (
+                              <img
+                                src={imgSrc}
+                                alt={label}
+                                className="h-11 w-11 shrink-0 rounded-lg border border-slate-200 object-cover"
+                              />
+                            ) : (
+                              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-500">
+                                <Package className="h-4 w-4" />
+                              </div>
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-xs font-bold text-slate-900">{label}</div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+                                <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono font-semibold text-slate-700">
+                                  {displayCode}
+                                </span>
+                                <span className="font-mono font-bold text-emerald-700">{brl(displayPrice)}</span>
+                                {trackStock && (
+                                  <span className="rounded-full bg-emerald-50 px-1.5 py-0.5 font-semibold text-emerald-800">
+                                    Est: {availableStock}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
 
-            {!authenticated ? (
-              <p className="text-xs text-slate-500">Entre no painel para carregar o catálogo da loja.</p>
-            ) : isSearchingCatalog ? (
-              searchMatches.length === 0 ? (
-                <p
-                  data-testid="pdv-search-empty"
-                  className="rounded-lg border border-dashed border-slate-200 bg-slate-50 py-5 text-center text-xs text-slate-500"
-                >
-                  Nenhum produto encontrado para &quot;{catalogSearch.trim()}&quot;.
-                </p>
+                          <button
+                            type="button"
+                            data-testid="pdv-search-add-btn"
+                            onClick={() => addCatalogItem(p)}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-violet-700"
+                          >
+                            <Plus className="h-3.5 w-3.5" /> Add
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )
+              ) : bestSellerProducts.length === 0 ? (
+                <p className="text-xs text-slate-500">Nenhum produto ativo disponível no catálogo desta loja.</p>
               ) : (
-                <div data-testid="pdv-search-results" className="max-h-72 space-y-2 overflow-y-auto pr-1">
-                  {searchMatches.map((p) => {
+                <div data-testid="pdv-bestsellers-grid" className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {bestSellerProducts.map((p) => {
                     const { label, displayPrice, displayCode, trackStock, availableStock, imgSrc } =
                       resolveProductDisplay(p);
                     return (
-                      <div
+                      <button
                         key={p.id}
-                        data-testid="pdv-search-result-item"
-                        className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-2.5 transition hover:border-slate-400"
+                        type="button"
+                        data-testid="pdv-bestseller-card"
+                        onClick={() => addCatalogItem(p)}
+                        className="group flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white p-2.5 text-left transition hover:border-violet-600 hover:bg-violet-50/40"
                       >
-                        <div className="flex min-w-0 flex-1 items-start gap-2.5">
-                          {imgSrc ? (
-                            <img
-                              src={imgSrc}
-                              alt={label}
-                              className="h-12 w-12 shrink-0 rounded-lg border border-slate-200 object-cover"
-                            />
-                          ) : (
-                            <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-500">
-                              <Package className="h-5 w-5" />
-                            </div>
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="truncate text-xs font-bold text-slate-900">{label}</span>
-                              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
-                                {displayCode}
-                              </span>
-                              {p.barcode && p.barcode !== displayCode && (
-                                <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
-                                  EAN {p.barcode}
-                                </span>
-                              )}
-                            </div>
-                            {p.description && (
-                              <p className="mt-0.5 line-clamp-1 text-[11px] text-slate-500">{p.description}</p>
-                            )}
-                            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
-                              <span className="font-mono font-bold text-emerald-700">{brl(displayPrice)}</span>
-                              {trackStock && (
-                                <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-800">
-                                  Estoque: {availableStock} un
-                                </span>
-                              )}
-                            </div>
+                        {imgSrc ? (
+                          <img
+                            src={imgSrc}
+                            alt={label}
+                            className="h-12 w-12 shrink-0 rounded-lg border border-slate-200 object-cover transition group-hover:scale-105"
+                          />
+                        ) : (
+                          <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-400">
+                            <Package className="h-5 w-5" />
                           </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <span className="line-clamp-2 text-xs font-bold leading-snug text-slate-900">
+                            {label}
+                          </span>
+                          <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                            <span className="font-mono text-xs font-extrabold text-slate-900">
+                              {brl(displayPrice)}
+                            </span>
+                            {trackStock && (
+                              <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                Est: {availableStock}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 font-mono text-[10px] text-slate-400">{displayCode}</div>
                         </div>
-
-                        <button
-                          type="button"
-                          data-testid="pdv-search-add-btn"
-                          onClick={() => addCatalogItem(p)}
-                          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] font-bold text-white transition hover:bg-emerald-600"
-                        >
-                          <Plus className="h-3.5 w-3.5" /> Adicionar
-                        </button>
-                      </div>
+                      </button>
                     );
                   })}
                 </div>
-              )
-            ) : bestSellerProducts.length === 0 ? (
-              <p className="text-xs text-slate-500">Nenhum produto ativo disponível no catálogo desta loja.</p>
-            ) : (
-              <div data-testid="pdv-bestsellers-grid" className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {bestSellerProducts.map((p) => {
-                  const { label, displayPrice, displayCode, trackStock, availableStock, imgSrc } =
-                    resolveProductDisplay(p);
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      data-testid="pdv-bestseller-card"
-                      onClick={() => addCatalogItem(p)}
-                      className="group flex items-center justify-between gap-2.5 rounded-xl border border-slate-200 bg-white p-2.5 text-left transition hover:border-slate-900 hover:bg-slate-50"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <span className="line-clamp-2 text-xs font-bold leading-snug text-slate-900">{label}</span>
-                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
-                            {displayCode}
-                          </span>
-                          {p.salesCount > 0 && (
-                            <span className="text-[10px] font-semibold text-amber-700">
-                              {p.salesCount} vendido{p.salesCount === 1 ? "" : "s"}
-                            </span>
-                          )}
-                        </div>
-                        <div className="mt-1 flex items-center gap-2">
-                          <span className="font-mono text-xs font-extrabold text-emerald-700">
-                            {brl(displayPrice)}
-                          </span>
-                          {trackStock && (
-                            <span className="text-[10px] font-medium text-slate-500">
-                              Est: {availableStock}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      {imgSrc ? (
-                        <img
-                          src={imgSrc}
-                          alt={label}
-                          className="h-14 w-14 shrink-0 rounded-lg border border-slate-200 object-cover transition group-hover:scale-105"
-                        />
-                      ) : (
-                        <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-400 transition group-hover:border-slate-300 group-hover:text-slate-600">
-                          <Package className="h-6 w-6" />
-                        </div>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-
-          {authenticated && activeSession && (
-            <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-              <h2 className="mb-3 text-base font-bold text-slate-900">Movimentação & Fechamento de Caixa</h2>
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <input
-                  value={movementAmount}
-                  onChange={(e) => setMovementAmount(e.target.value)}
-                  placeholder="Valor R$"
-                  className="rounded-lg border border-slate-300 px-2.5 py-2 font-mono"
-                />
-                <input
-                  value={movementReason}
-                  onChange={(e) => setMovementReason(e.target.value)}
-                  placeholder="Motivo"
-                  className="rounded-lg border border-slate-300 px-2.5 py-2"
-                />
-                <button
-                  onClick={() => void handleCashMovement("supply")}
-                  className="rounded-lg border border-emerald-600 py-2 font-bold text-emerald-700 hover:bg-emerald-50"
-                >
-                  + Suprimento
-                </button>
-                <button
-                  onClick={() => void handleCashMovement("withdrawal")}
-                  className="rounded-lg border border-rose-600 py-2 font-bold text-rose-700 hover:bg-rose-50"
-                >
-                  - Sangria
-                </button>
-              </div>
-              <div className="mt-3 flex gap-2 border-t border-slate-100 pt-3 text-xs">
-                <input
-                  value={closeCountedCash}
-                  onChange={(e) => setCloseCountedCash(e.target.value)}
-                  placeholder="Dinheiro contado"
-                  className="w-36 rounded-lg border border-slate-300 px-2.5 py-2 font-mono"
-                />
-                <button
-                  onClick={() => void handleCloseSession()}
-                  className="flex-1 rounded-lg bg-rose-700 py-2 font-bold text-white hover:bg-rose-800"
-                >
-                  Fechar Caixa & Conferir
-                </button>
-              </div>
+              )}
             </section>
-          )}
-        </div>
 
-        {/* Center column: Active Sale Basket + Multi-Payment */}
-        <section className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm lg:col-span-4 print:hidden">
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="text-base font-bold text-slate-900">Cupom em Andamento</h2>
-            {basket.length > 0 && (
-              <button
-                onClick={() => setBasket([])}
-                className="text-xs font-semibold text-rose-600 hover:underline"
-              >
-                Limpar
-              </button>
-            )}
-          </div>
-
-          {basket.length === 0 ? (
-            <p className="rounded-lg border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
-              Pese na balança ou clique em um produto ao lado para montar a venda.
-            </p>
-          ) : (
-            <ul className="divide-y divide-slate-100 text-xs">
-              {basket.map((line) => (
-                <li key={line.id} className="flex items-center justify-between gap-2 py-2.5">
-                  <div>
-                    <div className="font-semibold text-slate-900">{line.title}</div>
-                    <div className="text-[11px] text-slate-500">{line.detail}</div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => updateLineQty(line.id, -1)}
-                      className="h-8 w-8 rounded-lg border border-slate-300 font-bold hover:bg-slate-100"
-                    >
-                      -
-                    </button>
-                    <span className="w-5 text-center font-mono">{line.quantity}</span>
-                    <button
-                      onClick={() => updateLineQty(line.id, 1)}
-                      className="h-8 w-8 rounded-lg border border-slate-300 font-bold hover:bg-slate-100"
-                    >
-                      +
-                    </button>
-                    <span className="w-20 text-right font-mono font-bold text-slate-900">{brl(line.total)}</span>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-
-          <div className="mt-4 space-y-2 border-t border-slate-200 pt-3 text-xs">
-            <div className="flex justify-between">
-              <span>Subtotal Bruto</span>
-              <span className="font-mono font-semibold">{brl(basketGross)}</span>
-            </div>
-            <div className="flex items-center justify-between">
-              <span>Desconto (R$) <kbd className="ml-1 rounded bg-slate-100 px-1 py-0.5 font-mono text-[10px] text-slate-500">F4</kbd></span>
-              <input
-                ref={discountInputRef}
-                value={discountStr}
-                onChange={(e) => setDiscountStr(e.target.value)}
-                className="w-24 rounded border border-slate-300 px-2 py-1 text-right font-mono"
-              />
-            </div>
-            <div className="flex justify-between text-sm font-bold text-slate-900">
-              <span>Total Líquido a Pagar</span>
-              <span className="font-mono text-emerald-700">{brl(basketNet)}</span>
-            </div>
-          </div>
-
-          {/* Multi-payment rows */}
-          <div className="mt-4 space-y-2 border-t border-slate-100 pt-3 text-xs">
-            <div className="flex items-center justify-between">
-              <span className="font-bold text-slate-800">Formas de Pagamento</span>
-              <button
-                type="button"
-                onClick={() =>
-                  setPayments((prev) => [...prev, { id: `pay-${Date.now()}`, method: 1, amount: "" }])
-                }
-                className="font-semibold text-indigo-700 hover:underline"
-              >
-                + Dividir Pagamento (F8)
-              </button>
-            </div>
-
-            {payments.map((p, idx) => (
-              <div key={p.id} className="grid grid-cols-12 gap-1.5">
-                <select
-                  value={p.method}
-                  onChange={(e) =>
-                    setPayments((prev) =>
-                      prev.map((row) => (row.id === p.id ? { ...row, method: Number(e.target.value) } : row))
-                    )
-                  }
-                  className="col-span-5 rounded-lg border border-slate-300 px-2 py-1.5"
-                >
-                  {PAYMENT_METHODS.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  value={p.amount}
-                  onChange={(e) =>
-                    setPayments((prev) =>
-                      prev.map((row) => (row.id === p.id ? { ...row, amount: e.target.value } : row))
-                    )
-                  }
-                  placeholder={payments.length === 1 ? basketNet.toFixed(2) : "Valor"}
-                  className="col-span-3 rounded-lg border border-slate-300 px-2 py-1.5 font-mono"
-                />
-                {p.method === 1 ? (
-                  <input
-                    value={p.tenderedAmount ?? ""}
-                    onChange={(e) =>
-                      setPayments((prev) =>
-                        prev.map((row) => (row.id === p.id ? { ...row, tenderedAmount: e.target.value } : row))
-                      )
-                    }
-                    placeholder="Recebido"
-                    className="col-span-3 rounded-lg border border-slate-300 px-2 py-1.5 font-mono"
-                  />
-                ) : (
-                  <div className="col-span-3 flex items-center justify-center text-[10px] text-slate-400">
-                    Exato
-                  </div>
-                )}
-                {idx > 0 && (
+            {authenticated && activeSession && (
+              <section className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm">
+                <div className="mb-3 flex items-center gap-2">
+                  <DollarSign className="h-4 w-4 text-amber-600" />
+                  <h2 className="text-sm font-extrabold text-slate-900">Movimentação & Fechamento de Caixa</h2>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5 text-xs">
+                  <label className="block">
+                    <span className="mb-1 block text-[11px] font-semibold text-slate-600">Valor (R$)</span>
+                    <input
+                      value={movementAmount}
+                      onChange={(e) => setMovementAmount(e.target.value)}
+                      placeholder="R$ 0,00"
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-mono"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-[11px] font-semibold text-slate-600">
+                      Troco / Reposição de Caixa
+                    </span>
+                    <input
+                      value={movementReason}
+                      onChange={(e) => setMovementReason(e.target.value)}
+                      placeholder="Motivo"
+                      className="w-full rounded-lg border border-slate-300 px-2.5 py-2"
+                    />
+                  </label>
                   <button
                     type="button"
-                    onClick={() => setPayments((prev) => prev.filter((row) => row.id !== p.id))}
-                    className="col-span-1 text-rose-600 font-bold"
+                    onClick={() => void handleCashMovement("supply")}
+                    className="rounded-lg border border-emerald-600 bg-emerald-50/50 py-2 font-bold text-emerald-700 transition hover:bg-emerald-100"
                   >
-                    ×
+                    + Suprimento
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleCashMovement("withdrawal")}
+                    className="rounded-lg border border-rose-500 bg-rose-50/50 py-2 font-bold text-rose-700 transition hover:bg-rose-100"
+                  >
+                    - Sangria
+                  </button>
+                </div>
+                <div className="mt-3 flex gap-2 border-t border-slate-100 pt-3 text-xs">
+                  <input
+                    value={closeCountedCash}
+                    onChange={(e) => setCloseCountedCash(e.target.value)}
+                    placeholder="Dinheiro contado"
+                    className="w-32 rounded-lg border border-slate-300 px-2.5 py-2 font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleCloseSession()}
+                    className="flex-1 rounded-lg bg-violet-900 py-2 font-bold text-white transition hover:bg-violet-800"
+                  >
+                    Fechar Caixa & Conferir
+                  </button>
+                </div>
+              </section>
+            )}
+          </div>
+
+          {/* Center Column: Cupom em Andamento (Matching Image 2) */}
+          <section className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm lg:col-span-5 print:hidden">
+            <div className="mb-4 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShoppingCart className="h-4 w-4 text-violet-700" />
+                <h2 className="text-base font-extrabold text-slate-900">Cupom em Andamento</h2>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="rounded-full bg-violet-800 px-3 py-1 text-xs font-bold text-white">
+                  {basketCount} {basketCount === 1 ? "Item" : "Itens"}
+                </span>
+                {basket.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setBasket([])}
+                    className="rounded-full bg-rose-50 px-3 py-1 text-xs font-bold text-rose-600 transition hover:bg-rose-100"
+                  >
+                    Limpar
                   </button>
                 )}
               </div>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            data-testid="pdv-finalize-btn"
-            onClick={() => void handleFinalizeSale()}
-            className="mt-4 w-full rounded-xl bg-slate-900 py-3 text-xs font-bold text-white hover:bg-slate-800"
-          >
-            Finalizar Venda & Emitir Cupom Não Fiscal (F12)
-          </button>
-
-          {sessionSales.length > 0 && (
-            <div className="mt-5 border-t border-slate-100 pt-3">
-              <p className="mb-2 text-xs font-bold text-slate-700">Vendas da Sessão Atual ({sessionSales.length})</p>
-              <div className="max-h-36 space-y-1.5 overflow-y-auto text-[11px]">
-                {sessionSales.map((s) => (
-                  <div key={s.id} className="flex items-center justify-between rounded bg-slate-50 px-2.5 py-1.5">
-                    <span className="font-mono font-semibold">{s.receiptNumber}</span>
-                    <span className="text-slate-500">
-                      {s.payments.map((p) => p.method).join(" + ")}
-                    </span>
-                    <span className="font-mono font-bold text-emerald-700">{brl(s.netAmount)}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </section>
-
-        {/* Right column: Real Thermal Cupom Não Fiscal */}
-        <section className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm lg:col-span-3 print:col-span-12 print:border-0 print:p-0 print:shadow-none">
-          <div className="mb-3 flex items-center justify-between print:hidden">
-            <h2 className="text-base font-bold text-slate-900">Cupom Não Fiscal</h2>
-            {lastReceipt && (
-              <button
-                onClick={() => window.print()}
-                className="rounded-full border border-slate-300 px-3 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                Imprimir
-              </button>
-            )}
-          </div>
-
-          <div className="mx-auto max-w-xs rounded border border-dashed border-slate-300 bg-amber-50/70 p-4 font-mono text-[11px] text-slate-800">
-            <div className="flex flex-col items-center text-center">
-              {storeLogoUrl ? (
-                <img
-                  src={storeLogoUrl}
-                  alt={storeHeaderName}
-                  className="mb-2 h-12 w-12 rounded-full object-cover border border-slate-200"
-                />
-              ) : (
-                <div className="mb-1 text-[10px] font-bold tracking-wider text-slate-500">[LOGO OFICIAL DA LOJA]</div>
-              )}
-              <div className="font-bold uppercase">{storeHeaderName}</div>
-              <div>CNPJ: {branding?.cnpj || "Não informado"}</div>
-              {branding?.address && <div className="text-[10px] text-slate-600">{branding.address}</div>}
             </div>
 
-            <hr className="my-2 border-dashed border-slate-400" />
-            <div className="text-center font-bold">DOCUMENTO NÃO FISCAL · CONFERÊNCIA</div>
-            {lastReceipt && (
-              <div className="mt-1 text-center text-[10px] text-slate-600">
-                Cupom {lastReceipt.receiptNumber} · {new Date(lastReceipt.settledAtUtc).toLocaleString("pt-BR")}
-              </div>
-            )}
-            <hr className="my-2 border-dashed border-slate-400" />
-
-            {lastReceipt ? (
-              <>
-                <div className="space-y-1">
-                  {lastReceipt.lines.map((l) => (
-                    <div key={l.id} className="flex justify-between gap-2">
-                      <span className="truncate">
-                        {l.quantity}x {l.title}
-                      </span>
-                      <span className="shrink-0">{brl(l.total)}</span>
-                    </div>
-                  ))}
-                </div>
-                <hr className="my-2 border-dashed border-slate-400" />
-                <div className="flex justify-between">
-                  <span>BRUTO</span>
-                  <span>{brl(lastReceipt.grossAmount)}</span>
-                </div>
-                {lastReceipt.discountAmount > 0 && (
-                  <div className="flex justify-between text-rose-700">
-                    <span>DESCONTO</span>
-                    <span>-{brl(lastReceipt.discountAmount)}</span>
-                  </div>
-                )}
-                <div className="flex justify-between text-xs font-bold">
-                  <span>TOTAL LÍQUIDO</span>
-                  <span>{brl(lastReceipt.netTotalAmount)}</span>
-                </div>
-                <hr className="my-2 border-dashed border-slate-400" />
-                {lastReceipt.payments.map((p, idx) => (
-                  <div key={idx} className="flex justify-between text-[10px]">
-                    <span>{p.methodLabel}</span>
-                    <span>{brl(p.allocated)}</span>
-                  </div>
-                ))}
-                {lastReceipt.totalChangeGiven > 0 && (
-                  <div className="mt-1 flex justify-between font-bold">
-                    <span>TROCO</span>
-                    <span>{brl(lastReceipt.totalChangeGiven)}</span>
-                  </div>
-                )}
-              </>
-            ) : basket.length > 0 ? (
-              <>
-                <div className="mb-1 text-[10px] text-amber-800">PRÉVIA DO CUPOM ATUAL:</div>
-                {basket.map((l) => (
-                  <div key={l.id} className="flex justify-between gap-2">
-                    <span className="truncate">
-                      {l.quantity}x {l.title}
-                    </span>
-                    <span className="shrink-0">{brl(l.total)}</span>
-                  </div>
-                ))}
-                <hr className="my-2 border-dashed border-slate-400" />
-                <div className="flex justify-between font-bold">
-                  <span>TOTAL</span>
-                  <span>{brl(basketNet)}</span>
-                </div>
-              </>
+            {basket.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-8 text-center text-xs text-slate-500">
+                Clique em um produto ao lado para montar a venda ou puxe o peso da balança automática.
+              </p>
             ) : (
-              <div className="py-4 text-center text-slate-500">
-                Finalize uma venda para imprimir o comprovante não fiscal real.
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-100 text-[11px] font-bold text-slate-500">
+                      <th className="pb-2">Produto</th>
+                      <th className="pb-2 text-center">Qtd.</th>
+                      <th className="pb-2 text-right">Valor Unit.</th>
+                      <th className="pb-2 text-right">Valor Total</th>
+                      <th className="pb-2 text-right"></th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {basket.map((line) => (
+                      <tr key={line.id}>
+                        <td className="py-2.5 pr-2">
+                          <div className="flex items-center gap-2">
+                            {line.imgSrc ? (
+                              <img
+                                src={line.imgSrc}
+                                alt={line.title}
+                                className="h-9 w-9 shrink-0 rounded-lg border border-slate-200 object-cover"
+                              />
+                            ) : (
+                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-400">
+                                <Package className="h-4 w-4" />
+                              </div>
+                            )}
+                            <div className="min-w-0">
+                              <div className="truncate font-bold text-slate-900">{line.title}</div>
+                              <div className="truncate text-[11px] text-slate-500">{line.detail}</div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-2.5 text-center">
+                          <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50">
+                            <button
+                              type="button"
+                              onClick={() => updateLineQty(line.id, -1)}
+                              className="px-2 py-1 font-bold text-slate-700 hover:bg-slate-200/70"
+                            >
+                              -
+                            </button>
+                            <span className="w-6 text-center font-mono font-bold">{line.quantity}</span>
+                            <button
+                              type="button"
+                              onClick={() => updateLineQty(line.id, 1)}
+                              className="px-2 py-1 font-bold text-slate-700 hover:bg-slate-200/70"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </td>
+                        <td className="py-2.5 text-right font-mono text-slate-700">{brl(line.unitPrice)}</td>
+                        <td className="py-2.5 text-right font-mono font-extrabold text-slate-900">
+                          {brl(line.total)}
+                        </td>
+                        <td className="py-2.5 pl-2 text-right">
+                          <button
+                            type="button"
+                            onClick={() => removeBasketLine(line.id)}
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-rose-50 text-rose-600 transition hover:bg-rose-100"
+                            title="Remover item"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
+
+            {/* Totals & Discount (R$ / %) */}
+            <div className="mt-4 space-y-2.5 border-t border-slate-200 pt-3.5 text-xs">
+              <div className="flex items-center justify-between text-slate-700">
+                <span className="font-semibold">Subtotal</span>
+                <span className="font-mono text-sm font-bold text-slate-900">{brl(basketGross)}</span>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-slate-700">
+                  Desconto ({discountMode === "amount" ? "R$" : "%"})
+                  <kbd className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-500">
+                    F4
+                  </kbd>
+                </span>
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={discountInputRef}
+                    value={discountStr}
+                    onChange={(e) => setDiscountStr(e.target.value)}
+                    className="w-24 rounded-lg border border-slate-300 px-2.5 py-1.5 text-right font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setDiscountMode((prev) => (prev === "amount" ? "percent" : "amount"))}
+                    className="rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1.5 font-bold text-violet-800 hover:bg-violet-100"
+                    title="Alternar desconto entre R$ e %"
+                  >
+                    {discountMode === "amount" ? "R$" : "%"}
+                  </button>
+                  <span className="w-20 text-right font-mono font-bold text-emerald-700">
+                    {brl(discountVal)}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between rounded-xl bg-emerald-50 px-3.5 py-2.5">
+                <span className="text-sm font-extrabold text-emerald-950">Total Líquido a Pagar</span>
+                <span className="font-mono text-lg font-extrabold text-emerald-700">{brl(basketNet)}</span>
+              </div>
+            </div>
+
+            {/* Identificação do Consumidor (Opcional) — Matching Image 2 */}
+            <div className="mt-4 rounded-xl border border-violet-200/80 bg-violet-50/70 p-3.5 text-xs">
+              <div className="mb-2 flex items-center gap-2 font-bold text-violet-950">
+                <IdCard className="h-4 w-4 text-violet-700" />
+                <span>Identificação do Consumidor</span>
+                <span className="font-normal text-slate-500">(Opcional)</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  data-testid="pdv-consumer-cpf-none"
+                  onClick={() => {
+                    setInformCpf(false);
+                    setCustomerCpf("");
+                    setCustomerName("");
+                  }}
+                  className={`flex items-center gap-2 rounded-lg border px-3 py-2 font-semibold transition ${
+                    !informCpf
+                      ? "border-violet-600 bg-white text-violet-900 shadow-xs"
+                      : "border-transparent bg-white/60 text-slate-600 hover:bg-white"
+                  }`}
+                >
+                  <span
+                    className={`flex h-4 w-4 items-center justify-center rounded-full border ${
+                      !informCpf ? "border-violet-700" : "border-slate-300"
+                    }`}
+                  >
+                    {!informCpf && <span className="h-2 w-2 rounded-full bg-violet-700" />}
+                  </span>
+                  Não informar CPF
+                </button>
+                <button
+                  type="button"
+                  data-testid="pdv-consumer-cpf-inform"
+                  onClick={() => setInformCpf(true)}
+                  className={`flex items-center gap-2 rounded-lg border px-3 py-2 font-semibold transition ${
+                    informCpf
+                      ? "border-violet-600 bg-white text-violet-900 shadow-xs"
+                      : "border-transparent bg-white/60 text-slate-600 hover:bg-white"
+                  }`}
+                >
+                  <span
+                    className={`flex h-4 w-4 items-center justify-center rounded-full border ${
+                      informCpf ? "border-violet-700" : "border-slate-300"
+                    }`}
+                  >
+                    {informCpf && <span className="h-2 w-2 rounded-full bg-violet-700" />}
+                  </span>
+                  Informar CPF
+                </button>
+              </div>
+
+              {informCpf && (
+                <div className="mt-2.5 grid gap-2 sm:grid-cols-2">
+                  <input
+                    data-testid="pdv-consumer-cpf-input"
+                    value={customerCpf}
+                    onChange={(e) => setCustomerCpf(formatCpfMask(e.target.value))}
+                    placeholder="CPF: 000.000.000-00"
+                    maxLength={14}
+                    className="rounded-lg border border-violet-300 bg-white px-3 py-2 font-mono text-xs focus:border-violet-600 focus:outline-none"
+                  />
+                  <input
+                    data-testid="pdv-consumer-name-input"
+                    value={customerName}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                    placeholder="Nome do cliente (opcional)"
+                    className="rounded-lg border border-violet-300 bg-white px-3 py-2 text-xs focus:border-violet-600 focus:outline-none"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* Formas de Pagamento */}
+            <div className="mt-4 space-y-2.5 border-t border-slate-100 pt-3.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-extrabold text-slate-800">Formas de Pagamento</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPayments((prev) => [...prev, { id: `pay-${Date.now()}`, method: 1, amount: "" }])
+                  }
+                  className="font-bold text-violet-700 hover:underline"
+                >
+                  + Dividir Pagamento (F8)
+                </button>
+              </div>
+
+              {payments.map((p, idx) => (
+                <div key={p.id} className="grid grid-cols-12 gap-2">
+                  <select
+                    value={p.method}
+                    onChange={(e) =>
+                      setPayments((prev) =>
+                        prev.map((row) => (row.id === p.id ? { ...row, method: Number(e.target.value) } : row))
+                      )
+                    }
+                    className="col-span-5 rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-semibold"
+                  >
+                    {PAYMENT_METHODS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    value={p.amount}
+                    onChange={(e) =>
+                      setPayments((prev) =>
+                        prev.map((row) => (row.id === p.id ? { ...row, amount: e.target.value } : row))
+                      )
+                    }
+                    placeholder={payments.length === 1 ? `R$ ${basketNet.toFixed(2)}` : "Valor"}
+                    className="col-span-3 rounded-lg border border-slate-300 px-2.5 py-2 font-mono font-semibold"
+                  />
+                  {p.method === 1 ? (
+                    <input
+                      value={p.tenderedAmount ?? ""}
+                      onChange={(e) =>
+                        setPayments((prev) =>
+                          prev.map((row) => (row.id === p.id ? { ...row, tenderedAmount: e.target.value } : row))
+                        )
+                      }
+                      placeholder="Recebido"
+                      className="col-span-3 rounded-lg border border-slate-300 px-2.5 py-2 font-mono"
+                    />
+                  ) : (
+                    <div className="col-span-3 flex items-center justify-center rounded-lg bg-slate-50 text-[10px] font-semibold text-slate-400">
+                      Valor exato
+                    </div>
+                  )}
+                  {idx > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setPayments((prev) => prev.filter((row) => row.id !== p.id))}
+                      className="col-span-1 font-bold text-rose-600"
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              data-testid="pdv-finalize-btn"
+              onClick={() => void handleFinalizeSale()}
+              className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-slate-950 py-3.5 text-xs font-extrabold text-white shadow-sm transition hover:bg-slate-800"
+            >
+              <CreditCard className="h-4 w-4" />
+              Finalizar Venda & Emitir Cupom Não Fiscal (F12)
+            </button>
+          </section>
+
+          {/* Right Column: Cupom Não Fiscal (Fixed Store Logo + Image 2 Layout) */}
+          <section className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm lg:col-span-3 print:col-span-12 print:border-0 print:p-0 print:shadow-none">
+            <div className="mb-3 flex items-center justify-between print:hidden">
+              <div className="flex items-center gap-2">
+                <Printer className="h-4 w-4 text-violet-700" />
+                <h2 className="text-base font-extrabold text-slate-900">Cupom Não Fiscal</h2>
+              </div>
+              {lastReceipt && (
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="inline-flex items-center gap-1 rounded-full border border-slate-300 px-3 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  <Printer className="h-3 w-3" /> Imprimir
+                </button>
+              )}
+            </div>
+
+            {renderThermalReceiptContent(lastReceipt, basket)}
+          </section>
+        </div>
+      )}
+
+      {/* TAB 2: HISTÓRICO DE VENDAS (MATCHING IMAGE 3 + IMAGE 4) */}
+      {activeTab === "history" && (
+        <div className="space-y-5 print:hidden">
+          {/* 4 KPI Summary Cards */}
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <div
+              data-testid="pdv-history-kpi-sales"
+              className="flex items-center justify-between rounded-2xl border border-violet-200/80 bg-gradient-to-br from-violet-50 to-white p-4 shadow-xs"
+            >
+              <div className="flex items-center gap-3">
+                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-violet-100 text-violet-700">
+                  <ShoppingCart className="h-5 w-5" />
+                </div>
+                <div>
+                  <div className="text-2xl font-black text-slate-900">
+                    {historyData?.summary.totalSales ?? 0}
+                  </div>
+                  <div className="text-xs font-semibold text-slate-600">Total de Vendas</div>
+                </div>
+              </div>
+              {(() => {
+                const delta = formatDeltaPct(
+                  historyData?.summary.totalSales ?? 0,
+                  historyData?.summary.previousTotalSales
+                );
+                return delta ? (
+                  <span
+                    className={`text-xs font-bold ${delta.positive ? "text-emerald-700" : "text-rose-600"}`}
+                  >
+                    {delta.text}
+                  </span>
+                ) : null;
+              })()}
+            </div>
+
+            <div
+              data-testid="pdv-history-kpi-revenue"
+              className="flex items-center justify-between rounded-2xl border border-emerald-200/80 bg-gradient-to-br from-emerald-50 to-white p-4 shadow-xs"
+            >
+              <div className="flex items-center gap-3">
+                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700">
+                  <DollarSign className="h-5 w-5" />
+                </div>
+                <div>
+                  <div className="text-2xl font-black text-slate-900">
+                    {brl(historyData?.summary.totalRevenue ?? 0)}
+                  </div>
+                  <div className="text-xs font-semibold text-slate-600">
+                    Faturamento ({historyData?.summary.periodLabel ?? "Hoje"})
+                  </div>
+                </div>
+              </div>
+              {(() => {
+                const delta = formatDeltaPct(
+                  historyData?.summary.totalRevenue ?? 0,
+                  historyData?.summary.previousTotalRevenue
+                );
+                return delta ? (
+                  <span
+                    className={`text-xs font-bold ${delta.positive ? "text-emerald-700" : "text-rose-600"}`}
+                  >
+                    {delta.text}
+                  </span>
+                ) : null;
+              })()}
+            </div>
+
+            <div
+              data-testid="pdv-history-kpi-ticket"
+              className="flex items-center justify-between rounded-2xl border border-sky-200/80 bg-gradient-to-br from-sky-50 to-white p-4 shadow-xs"
+            >
+              <div className="flex items-center gap-3">
+                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-sky-100 text-sky-700">
+                  <TrendingUp className="h-5 w-5" />
+                </div>
+                <div>
+                  <div className="text-2xl font-black text-slate-900">
+                    {brl(historyData?.summary.averageTicket ?? 0)}
+                  </div>
+                  <div className="text-xs font-semibold text-slate-600">Ticket Médio</div>
+                </div>
+              </div>
+              {(() => {
+                const delta = formatDeltaPct(
+                  historyData?.summary.averageTicket ?? 0,
+                  historyData?.summary.previousAverageTicket
+                );
+                return delta ? (
+                  <span
+                    className={`text-xs font-bold ${delta.positive ? "text-emerald-700" : "text-rose-600"}`}
+                  >
+                    {delta.text}
+                  </span>
+                ) : null;
+              })()}
+            </div>
+
+            <div
+              data-testid="pdv-history-kpi-cancelled"
+              className="flex items-center justify-between rounded-2xl border border-rose-200/80 bg-gradient-to-br from-rose-50 to-white p-4 shadow-xs"
+            >
+              <div className="flex items-center gap-3">
+                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-rose-100 text-rose-600">
+                  <Ban className="h-5 w-5" />
+                </div>
+                <div>
+                  <div className="text-2xl font-black text-slate-900">
+                    {historyData?.summary.cancelledCount ?? 0}
+                  </div>
+                  <div className="text-xs font-semibold text-slate-600">Vendas Canceladas</div>
+                </div>
+              </div>
+              {(() => {
+                const delta = formatDeltaPct(
+                  historyData?.summary.cancelledCount ?? 0,
+                  historyData?.summary.previousCancelledCount
+                );
+                return delta ? (
+                  <span className="text-xs font-bold text-rose-600">{delta.text}</span>
+                ) : null;
+              })()}
+            </div>
           </div>
-        </section>
-      </div>
+
+          {/* Filter Bar + Period Presets (Hoje | Últimos 7 dias | Este mês | Personalizado) */}
+          <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="mb-3 flex flex-wrap items-center gap-2 border-b border-slate-100 pb-3 text-xs">
+              <span className="inline-flex items-center gap-1 font-bold text-slate-700">
+                <Calendar className="h-3.5 w-3.5 text-violet-700" /> Filtro de Período:
+              </span>
+              {(
+                [
+                  { id: "today", label: "Hoje", testId: "pdv-history-period-today" },
+                  { id: "last_7_days", label: "Últimos 7 dias", testId: "pdv-history-period-7d" },
+                  { id: "this_month", label: "Este mês", testId: "pdv-history-period-month" },
+                  { id: "custom", label: "Personalizado", testId: "pdv-history-period-custom" },
+                ] as const
+              ).map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  data-testid={p.testId}
+                  onClick={() => {
+                    setPeriodPreset(p.id);
+                    setHistoryPage(1);
+                    void loadHistory({ preset: p.id, page: 1 });
+                  }}
+                  className={`rounded-full px-3 py-1 font-bold transition ${
+                    periodPreset === p.id
+                      ? "bg-violet-700 text-white shadow-xs"
+                      : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+              {periodPreset === "custom" && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <input
+                    type="date"
+                    value={customStartDate}
+                    onChange={(e) => setCustomStartDate(e.target.value)}
+                    className="rounded-lg border border-slate-300 px-2.5 py-1 font-mono text-xs"
+                  />
+                  <span className="text-slate-400">~</span>
+                  <input
+                    type="date"
+                    value={customEndDate}
+                    onChange={(e) => setCustomEndDate(e.target.value)}
+                    className="rounded-lg border border-slate-300 px-2.5 py-1 font-mono text-xs"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-12">
+              <label className="lg:col-span-3 block">
+                <span className="mb-1 block font-bold text-slate-700">Cliente / Cupom</span>
+                <div className="relative">
+                  <UserIcon className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    value={filterCustomer}
+                    onChange={(e) => setFilterCustomer(e.target.value)}
+                    placeholder="Nome do cliente ou nº venda..."
+                    className="w-full rounded-lg border border-slate-300 py-2 pl-8 pr-2.5"
+                  />
+                </div>
+              </label>
+
+              <label className="lg:col-span-2 block">
+                <span className="mb-1 block font-bold text-slate-700">CPF</span>
+                <input
+                  value={filterCpf}
+                  onChange={(e) => setFilterCpf(formatCpfMask(e.target.value))}
+                  placeholder="000.000.000-00"
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-mono"
+                />
+              </label>
+
+              <label className="lg:col-span-2 block">
+                <span className="mb-1 block font-bold text-slate-700">Forma de Pagamento</span>
+                <select
+                  value={filterPayment}
+                  onChange={(e) => setFilterPayment(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2"
+                >
+                  <option value="all">Todas</option>
+                  <option value="Pix">PIX</option>
+                  <option value="Cash">Dinheiro</option>
+                  <option value="CreditCard">Cartão Crédito</option>
+                  <option value="DebitCard">Cartão Débito</option>
+                  <option value="MealVoucher">Vale Refeição</option>
+                  <option value="multi">Múltiplos</option>
+                </select>
+              </label>
+
+              <label className="lg:col-span-2 block">
+                <span className="mb-1 block font-bold text-slate-700">Operador</span>
+                <select
+                  value={filterOperator}
+                  onChange={(e) => setFilterOperator(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2"
+                >
+                  <option value="all">Todos</option>
+                  {(historyData?.operators ?? []).map((op) => (
+                    <option key={op} value={op}>
+                      {op}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="lg:col-span-1 block">
+                <span className="mb-1 block font-bold text-slate-700">Status</span>
+                <select
+                  value={filterStatus}
+                  onChange={(e) => setFilterStatus(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2"
+                >
+                  <option value="all">Todos</option>
+                  <option value="Settled">Concluída</option>
+                  <option value="Cancelled">Cancelada</option>
+                </select>
+              </label>
+
+              <div className="flex items-end gap-2 lg:col-span-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHistoryPage(1);
+                    void loadHistory({ page: 1 });
+                  }}
+                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-violet-700 px-3 py-2 font-bold text-white hover:bg-violet-800"
+                >
+                  <Search className="h-3.5 w-3.5" /> Buscar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void loadHistory()}
+                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${historyLoading ? "animate-spin" : ""}`} /> Atualizar
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* Split Master Table + Sale Details Panel */}
+          <div className="grid gap-5 lg:grid-cols-12">
+            {/* Sales History Paginated Table */}
+            <section className="rounded-2xl border border-slate-200 bg-white shadow-sm lg:col-span-8">
+              <div className="overflow-x-auto">
+                <table data-testid="pdv-history-table" className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-bold text-slate-600">
+                      <th className="px-4 py-3">Venda Nº</th>
+                      <th className="px-3 py-3">Data/Hora</th>
+                      <th className="px-3 py-3">Cliente</th>
+                      <th className="px-3 py-3">CPF</th>
+                      <th className="px-3 py-3">Pagamento</th>
+                      <th className="px-3 py-3 text-right">Valor</th>
+                      <th className="px-3 py-3">Status</th>
+                      <th className="px-3 py-3">Operador</th>
+                      <th className="px-4 py-3 text-right">Ações</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(historyData?.items ?? []).length === 0 ? (
+                      <tr>
+                        <td colSpan={9} className="px-4 py-10 text-center text-slate-500">
+                          {historyLoading
+                            ? "Carregando vendas do período..."
+                            : "Nenhuma venda encontrada para os filtros selecionados."}
+                        </td>
+                      </tr>
+                    ) : (
+                      (historyData?.items ?? []).map((sale) => {
+                        const isSelected = selectedSale?.id === sale.id;
+                        const isCancelled = sale.status === "Cancelled";
+                        return (
+                          <tr
+                            key={sale.id}
+                            onClick={() => setSelectedSale(sale)}
+                            className={`cursor-pointer transition ${
+                              isSelected ? "bg-violet-50/70" : "hover:bg-slate-50"
+                            }`}
+                          >
+                            <td className="px-4 py-3 whitespace-nowrap font-mono font-bold text-slate-900">
+                              #{sale.receiptNumber}
+                            </td>
+                            <td className="px-3 py-3 whitespace-nowrap text-slate-600">
+                              {new Date(sale.settledAtUtc).toLocaleString("pt-BR", {
+                                dateStyle: "short",
+                                timeStyle: "short",
+                              })}
+                            </td>
+                            <td className="px-3 py-3 font-semibold text-slate-800">{sale.customerName}</td>
+                            <td className="px-3 py-3 whitespace-nowrap font-mono text-slate-500">{sale.customerCpf || "-"}</td>
+                            <td className="px-3 py-3 whitespace-nowrap">
+                              {sale.payments.length > 1 ? (
+                                <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-700">
+                                  Múltiplos ({sale.payments.length})
+                                </span>
+                              ) : sale.payments[0] ? (
+                                <PaymentBadge method={sale.payments[0].method} />
+                              ) : (
+                                "-"
+                              )}
+                            </td>
+                            <td className="px-3 py-3 whitespace-nowrap text-right font-mono font-bold text-slate-900">
+                              {brl(sale.netAmount)}
+                            </td>
+                            <td className="px-3 py-3">
+                              {isCancelled ? (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-700">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-rose-600" />
+                                  Cancelada
+                                </span>
+                              ) : (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
+                                  Concluída
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-3 text-slate-700">{sale.operatorName}</td>
+                            <td className="px-4 py-3 text-right">
+                              <div className="inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedSale(sale)}
+                                  className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-violet-700"
+                                  title="Ver detalhes"
+                                >
+                                  <Eye className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setReceiptModalSale(buildReceiptFromHistory(sale))}
+                                  className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-violet-700"
+                                  title="Visualizar comprovante"
+                                >
+                                  <Printer className="h-3.5 w-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Pagination Footer */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 text-xs text-slate-600">
+                <div>
+                  Mostrando{" "}
+                  <span className="font-bold text-slate-900">
+                    {historyData && historyData.totalCount > 0
+                      ? (historyData.page - 1) * historyData.pageSize + 1
+                      : 0}
+                  </span>{" "}
+                  a{" "}
+                  <span className="font-bold text-slate-900">
+                    {historyData
+                      ? Math.min(historyData.page * historyData.pageSize, historyData.totalCount)
+                      : 0}
+                  </span>{" "}
+                  de <span className="font-bold text-slate-900">{historyData?.totalCount ?? 0}</span> vendas
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={(historyData?.page ?? 1) <= 1}
+                    onClick={() => setHistoryPage(1)}
+                    className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-100 disabled:opacity-40"
+                  >
+                    <ChevronsLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={(historyData?.page ?? 1) <= 1}
+                    onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
+                    className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-100 disabled:opacity-40"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </button>
+                  {Array.from({ length: Math.min(5, historyData?.totalPages ?? 1) }, (_, idx) => {
+                    const pNum = idx + 1;
+                    const active = (historyData?.page ?? 1) === pNum;
+                    return (
+                      <button
+                        key={pNum}
+                        type="button"
+                        onClick={() => setHistoryPage(pNum)}
+                        className={`h-7 min-w-[28px] rounded-lg px-2 font-bold ${
+                          active
+                            ? "bg-violet-700 text-white"
+                            : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                        }`}
+                      >
+                        {pNum}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    disabled={(historyData?.page ?? 1) >= (historyData?.totalPages ?? 1)}
+                    onClick={() => setHistoryPage((p) => Math.min(historyData?.totalPages ?? 1, p + 1))}
+                    className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-100 disabled:opacity-40"
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={(historyData?.page ?? 1) >= (historyData?.totalPages ?? 1)}
+                    onClick={() => setHistoryPage(historyData?.totalPages ?? 1)}
+                    className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-100 disabled:opacity-40"
+                  >
+                    <ChevronsRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            {/* Right Column: Detalhes da Venda Panel */}
+            <aside
+              data-testid="pdv-history-details"
+              className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm lg:col-span-4"
+            >
+              <div className="flex items-center justify-between bg-violet-900 px-4 py-3 text-white">
+                <div className="flex items-center gap-2 font-extrabold text-sm">
+                  <ShoppingCart className="h-4 w-4" />
+                  Detalhes da Venda
+                </div>
+                {selectedSale && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedSale(null)}
+                    className="rounded p-0.5 text-violet-200 hover:bg-violet-800 hover:text-white"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+
+              {!selectedSale ? (
+                <div className="p-8 text-center text-xs text-slate-500">
+                  Clique em uma venda na tabela ao lado para visualizar os itens, pagamento e comprovante.
+                </div>
+              ) : (
+                <div className="space-y-4 p-4 text-xs">
+                  <div className="grid grid-cols-3 gap-2 border-b border-slate-100 pb-3">
+                    <div>
+                      <div className="text-[11px] text-slate-500">Venda Nº</div>
+                      <div className="font-mono text-sm font-extrabold text-slate-900">
+                        #{selectedSale.receiptNumber}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-slate-500">Data/Hora</div>
+                      <div className="font-semibold text-slate-800">
+                        {new Date(selectedSale.settledAtUtc).toLocaleString("pt-BR", {
+                          dateStyle: "short",
+                          timeStyle: "short",
+                        })}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-slate-500">Operador</div>
+                      <div className="font-semibold text-slate-800">{selectedSale.operatorName}</div>
+                    </div>
+                  </div>
+
+                  {/* Customer & CPF Block */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                    <div>
+                      <div className="text-[11px] text-slate-500">Cliente</div>
+                      <div className="font-bold text-slate-900">{selectedSale.customerName}</div>
+                    </div>
+                    <div>
+                      <div className="text-[11px] text-slate-500">CPF</div>
+                      <div className="font-mono font-semibold text-slate-800">
+                        {selectedSale.customerCpf || "Não informado"}
+                      </div>
+                    </div>
+                    {selectedSale.customerCpf && (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                        <CheckCircle2 className="h-3 w-3" /> Informado
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Products Snapshot Table */}
+                  <div>
+                    <div className="mb-2 font-extrabold text-slate-800">Produtos</div>
+                    {(() => {
+                      const items = parseSnapshotItems(selectedSale.itemsSnapshotJson);
+                      if (items.length === 0) {
+                        return (
+                          <div className="rounded-lg border border-dashed border-slate-200 p-3 text-center text-[11px] text-slate-500">
+                            Venda registrada via pedido ou sem detalhamento de itens armazenado.
+                          </div>
+                        );
+                      }
+                      return (
+                        <div className="space-y-2 rounded-xl border border-slate-100 bg-slate-50/50 p-2.5">
+                          <div className="grid grid-cols-12 text-[10px] font-bold text-slate-500">
+                            <span className="col-span-6">Produto</span>
+                            <span className="col-span-2 text-center">Qtd.</span>
+                            <span className="col-span-4 text-right">Valor Total</span>
+                          </div>
+                          {items.map((it) => (
+                            <div
+                              key={it.id}
+                              className="grid grid-cols-12 items-center border-t border-slate-100 pt-2"
+                            >
+                              <div className="col-span-6 truncate pr-2 font-semibold text-slate-900">
+                                {it.title}
+                              </div>
+                              <div className="col-span-2 text-center font-mono text-slate-700">
+                                {it.quantity}
+                              </div>
+                              <div className="col-span-4 text-right font-mono font-bold text-slate-900">
+                                {brl(it.total)}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {/* Summary Totals */}
+                  <div className="space-y-1.5 border-t border-slate-100 pt-3">
+                    <div className="flex justify-between text-slate-700">
+                      <span>Subtotal</span>
+                      <span className="font-mono font-semibold">{brl(selectedSale.grossAmount)}</span>
+                    </div>
+                    <div className="flex justify-between text-slate-700">
+                      <span>Desconto</span>
+                      <span className="font-mono font-semibold text-emerald-700">
+                        {brl(selectedSale.discountAmount)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between rounded-xl bg-emerald-50 px-3 py-2">
+                      <span className="font-extrabold text-emerald-950">Total da Venda</span>
+                      <span className="font-mono text-base font-black text-emerald-700">
+                        {brl(selectedSale.netAmount)}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Payments */}
+                  <div className="space-y-1.5 border-t border-slate-100 pt-3">
+                    <div className="font-extrabold text-slate-800">Pagamento</div>
+                    {selectedSale.payments.map((p, idx) => (
+                      <div key={idx} className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-2">
+                        <PaymentBadge method={p.method} />
+                        <span className="font-mono font-bold text-slate-900">{brl(p.amount)}</span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            selectedSale.status === "Cancelled"
+                              ? "bg-rose-100 text-rose-700"
+                              : "bg-emerald-100 text-emerald-700"
+                          }`}
+                        >
+                          {selectedSale.status === "Cancelled" ? "Estornado" : "Pago"}
+                        </span>
+                      </div>
+                    ))}
+                    {selectedSale.cancellationReason && (
+                      <p className="rounded-lg bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700">
+                        Motivo do cancelamento: {selectedSale.cancellationReason}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* Action Buttons */}
+                  <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-3 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLastReceipt(buildReceiptFromHistory(selectedSale));
+                        setTimeout(() => window.print(), 120);
+                      }}
+                      className="inline-flex flex-1 whitespace-nowrap items-center justify-center gap-1 rounded-lg bg-violet-700 px-3 py-2 font-bold text-white hover:bg-violet-800"
+                    >
+                      <Printer className="h-3.5 w-3.5" /> Reimprimir
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReceiptModalSale(buildReceiptFromHistory(selectedSale))}
+                      className="inline-flex flex-1 whitespace-nowrap items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-bold text-slate-700 hover:bg-slate-50"
+                    >
+                      <Eye className="h-3.5 w-3.5" /> Comprovante
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="pdv-history-cancel-btn"
+                      disabled={selectedSale.status === "Cancelled"}
+                      onClick={() => setCancelTargetSale(selectedSale)}
+                      className="inline-flex flex-1 whitespace-nowrap items-center justify-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-40"
+                    >
+                      <X className="h-3.5 w-3.5" /> Cancelar Venda
+                    </button>
+                  </div>
+                </div>
+              )}
+            </aside>
+          </div>
+        </div>
+      )}
+
+      {/* Visualizar Comprovante Modal (for History Tab) */}
+      {receiptModalSale && (
+        <div
+          data-testid="pdv-history-receipt-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 print:hidden"
+        >
+          <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl">
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-slate-900">
+                Comprovante · #{receiptModalSale.receiptNumber}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setReceiptModalSale(null)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {renderThermalReceiptContent(receiptModalSale, [])}
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setLastReceipt(receiptModalSale);
+                  setReceiptModalSale(null);
+                  setTimeout(() => window.print(), 120);
+                }}
+                className="flex-1 rounded-xl bg-violet-700 py-2.5 text-xs font-bold text-white hover:bg-violet-800"
+              >
+                Imprimir Cupom
+              </button>
+              <button
+                type="button"
+                onClick={() => setReceiptModalSale(null)}
+                className="rounded-xl border border-slate-300 px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Cancel Sale Confirmation Modal */}
+      {cancelTargetSale && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 print:hidden">
+          <div className="w-full max-w-md rounded-2xl bg-white p-5 shadow-xl">
+            <h3 className="text-base font-extrabold text-slate-900">
+              Cancelar Venda #{cancelTargetSale.receiptNumber}
+            </h3>
+            <p className="mt-1 text-xs text-slate-600">
+              O cancelamento estorna o valor ({brl(cancelTargetSale.netAmount)}) na sessão de caixa aberta e devolve automaticamente os itens ao estoque.
+            </p>
+            <label className="mt-3 block text-xs">
+              <span className="mb-1 block font-bold text-slate-700">Motivo do Cancelamento</span>
+              <input
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 px-3 py-2"
+                placeholder="Ex: Erro de lançamento ou desistência"
+              />
+            </label>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCancelTargetSale(null)}
+                className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                Voltar
+              </button>
+              <button
+                type="button"
+                data-testid="pdv-confirm-cancel-sale-btn"
+                onClick={() => void handleConfirmCancelSale()}
+                className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-700"
+              >
+                Confirmar Cancelamento
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </StoreBrandShell>
   );
 }

@@ -37,6 +37,10 @@ namespace Pitako.Modules.Weighing.Infrastructure.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("baud_rate");
 
+                    b.Property<int>("ConnectionStatus")
+                        .HasColumnType("integer")
+                        .HasColumnName("connection_status");
+
                     b.Property<int>("ConnectionType")
                         .HasColumnType("integer")
                         .HasColumnName("connection_type");
@@ -58,6 +62,24 @@ namespace Pitako.Modules.Weighing.Infrastructure.Migrations
                     b.Property<bool>("IsDefault")
                         .HasColumnType("boolean")
                         .HasColumnName("is_default");
+
+                    b.Property<DateTimeOffset?>("LastCheckedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_checked_at_utc");
+
+                    b.Property<DateTimeOffset?>("LastConnectedAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_connected_at_utc");
+
+                    b.Property<string>("LastStatusMessage")
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)")
+                        .HasColumnName("last_status_message");
+
+                    b.Property<decimal?>("LastWeightGrams")
+                        .HasPrecision(18, 3)
+                        .HasColumnType("numeric(18,3)")
+                        .HasColumnName("last_weight_grams");
 
                     b.Property<int>("Manufacturer")
                         .HasColumnType("integer")

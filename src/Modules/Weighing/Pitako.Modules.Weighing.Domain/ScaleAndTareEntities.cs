@@ -25,6 +25,13 @@ public enum WeighingCaptureMode
     ManualFallback = 2
 }
 
+public enum ScaleConnectionStatus
+{
+    Disconnected = 0,
+    Connected = 1,
+    Error = 2
+}
+
 /// <summary>
 /// Configuração de balança comercial vinculada a um estabelecimento (Seção 14).
 /// </summary>
@@ -58,6 +65,8 @@ public sealed class ScaleDeviceConfig : TenantScopedAggregateRoot
         AllowManualFallback = allowManualFallback;
         IsDefault = isDefault;
         IsActive = true;
+        ConnectionStatus = ScaleConnectionStatus.Disconnected;
+        LastStatusMessage = "Aguardando verificação de conexão.";
     }
 
     public string Name { get; private set; }
@@ -69,6 +78,11 @@ public sealed class ScaleDeviceConfig : TenantScopedAggregateRoot
     public bool AllowManualFallback { get; private set; }
     public bool IsDefault { get; private set; }
     public bool IsActive { get; private set; }
+    public ScaleConnectionStatus ConnectionStatus { get; private set; }
+    public DateTimeOffset? LastCheckedAtUtc { get; private set; }
+    public DateTimeOffset? LastConnectedAtUtc { get; private set; }
+    public decimal? LastWeightGrams { get; private set; }
+    public string? LastStatusMessage { get; private set; }
 
     public static Result<ScaleDeviceConfig> Create(
         Guid tenantId,
@@ -105,6 +119,51 @@ public sealed class ScaleDeviceConfig : TenantScopedAggregateRoot
 
     public void Deactivate() => IsActive = false;
     public void Activate() => IsActive = true;
+    public void SetDefault(bool isDefault) => IsDefault = isDefault;
+
+    public Result UpdateConfiguration(
+        string name,
+        ScaleManufacturer manufacturer,
+        ScaleConnectionType connectionType,
+        string endpointOrPort,
+        string protocolProfile,
+        int baudRate,
+        bool allowManualFallback,
+        bool isDefault,
+        bool isActive)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return Result.Failure(Error.Validation("Scale.NameRequired", "Nome da balança é obrigatório."));
+        if (connectionType != ScaleConnectionType.ManualOnly && string.IsNullOrWhiteSpace(endpointOrPort))
+            return Result.Failure(Error.Validation("Scale.EndpointRequired", "Porta serial, dispositivo ou IP da balança é obrigatório."));
+        if (baudRate <= 0)
+            return Result.Failure(Error.Validation("Scale.InvalidBaudRate", "BaudRate inválido."));
+
+        Name = name.Trim();
+        Manufacturer = manufacturer;
+        ConnectionType = connectionType;
+        ProtocolProfile = string.IsNullOrWhiteSpace(protocolProfile) ? "TOLEDO_PRT" : protocolProfile.Trim().ToUpperInvariant();
+        EndpointOrPort = string.IsNullOrWhiteSpace(endpointOrPort) ? "MANUAL" : endpointOrPort.Trim();
+        BaudRate = baudRate;
+        AllowManualFallback = allowManualFallback;
+        IsDefault = isDefault;
+        IsActive = isActive;
+        ConnectionStatus = ScaleConnectionStatus.Disconnected;
+        LastStatusMessage = "Configuração atualizada; clique em Testar Conexão.";
+        return Result.Success();
+    }
+
+    public void RecordProbeResult(bool connected, decimal? weightGrams, string? message, DateTimeOffset utcNow)
+    {
+        LastCheckedAtUtc = utcNow;
+        ConnectionStatus = connected ? ScaleConnectionStatus.Connected : ScaleConnectionStatus.Disconnected;
+        LastWeightGrams = connected ? weightGrams : null;
+        LastStatusMessage = string.IsNullOrWhiteSpace(message)
+            ? (connected ? "Balança conectada e respondendo." : "Balança desconectada.")
+            : message.Trim();
+        if (connected)
+            LastConnectedAtUtc = utcNow;
+    }
 }
 
 /// <summary>

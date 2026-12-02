@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using Pitako.Api.Security;
 using Pitako.Modules.AcaiBuilder.Domain;
 using Pitako.Modules.Catalog.Application.Abstractions;
+using Pitako.Modules.Catalog.Application.Services;
 using Pitako.Modules.Catalog.Domain;
 using Pitako.Modules.DeliveryLogistics.Application.Abstractions;
 using Pitako.Modules.DeliveryLogistics.Application.Services;
@@ -15,6 +16,7 @@ using Pitako.Modules.DiningHall.Application.Services;
 using Pitako.Modules.DiningHall.Domain;
 using Pitako.Modules.Finance.Application.Abstractions;
 using Pitako.Modules.Finance.Domain;
+using Pitako.Modules.Inventory.Application.Abstractions;
 using Pitako.Modules.Marketplaces.Application.Abstractions;
 using Pitako.Modules.Marketplaces.Application.Services;
 using Pitako.Modules.Marketplaces.Domain;
@@ -490,8 +492,104 @@ public static class PitakoOperationsEndpoints
                     netAmount = s.NetAmount.Amount,
                     status = s.Status.ToString(),
                     s.SettledAtUtc,
+                    customerName = string.IsNullOrWhiteSpace(s.CustomerName) ? "Consumidor" : s.CustomerName,
+                    customerCpf = s.CustomerCpf,
+                    operatorName = string.IsNullOrWhiteSpace(s.OperatorName) ? "Caixa" : s.OperatorName,
                     payments = s.Payments.Select(p => new { method = p.Method.ToString(), amount = p.AllocatedAmount.Amount, change = p.ChangeAmount.Amount })
                 })
+            });
+        });
+
+        pdv.MapGet("/sales/history", async (
+            string? periodPreset,
+            string? startDate,
+            string? endDate,
+            string? customerName,
+            string? customerCpf,
+            string? paymentMethod,
+            string? operatorName,
+            string? status,
+            int? page,
+            int? pageSize,
+            ApiSecurityGuard guard,
+            PdvCashierService svc,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Pdv, PermissionAction.View, ct);
+            if (err is not null) return err;
+
+            DateOnly? parsedStart = DateOnly.TryParse(startDate, CultureInfo.InvariantCulture, DateTimeStyles.None, out var sd) ? sd : null;
+            DateOnly? parsedEnd = DateOnly.TryParse(endDate, CultureInfo.InvariantCulture, DateTimeStyles.None, out var ed) ? ed : null;
+
+            return ToHttp(await svc.SearchSalesHistoryAsync(
+                user!,
+                new PdvSalesHistoryQuery(
+                    periodPreset,
+                    parsedStart,
+                    parsedEnd,
+                    customerName,
+                    customerCpf,
+                    paymentMethod,
+                    operatorName,
+                    status,
+                    page ?? 1,
+                    pageSize ?? 10),
+                ct));
+        });
+
+        pdv.MapPost("/sales/{saleId:guid}/cancel", async (
+            Guid saleId,
+            CancelPdvSaleReq req,
+            ApiSecurityGuard guard,
+            PdvCashierService svc,
+            CatalogManagementService catalogSvc,
+            IInventoryOrderDeductionService inventoryDeduction,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Pdv, PermissionAction.Cancel, ct);
+            if (err is not null) return err;
+
+            var reason = string.IsNullOrWhiteSpace(req.Reason) ? "Cancelamento solicitado no PDV" : req.Reason.Trim();
+            var cancelRes = await svc.CancelSaleAsync(user!, saleId, reason, ct);
+            if (cancelRes.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(cancelRes.Error);
+
+            var sale = cancelRes.Value;
+            if (!sale.OrderId.HasValue && !string.IsNullOrWhiteSpace(sale.ItemsSnapshotJson))
+            {
+                try
+                {
+                    var parsedLines = JsonSerializer.Deserialize<List<PdvSaleSnapshotItemDto>>(
+                        sale.ItemsSnapshotJson,
+                        new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                    var restoreItems = (parsedLines ?? [])
+                        .Where(x => x.ProductId.HasValue && x.ProductId.Value != Guid.Empty && x.Quantity > 0)
+                        .Select(x => (x.ProductId!.Value, x.VariationId, (int)Math.Round(x.Quantity)))
+                        .Where(x => x.Item3 > 0)
+                        .ToList();
+
+                    if (restoreItems.Count > 0)
+                        await catalogSvc.RestoreCatalogStockAsync(restoreItems, ct);
+                }
+                catch
+                {
+                }
+            }
+
+            if (!sale.OrderId.HasValue)
+            {
+                await inventoryDeduction.ReverseOrderDeductionAsync(user!, sale.Id, reason, ct);
+            }
+
+            return Results.Ok(new
+            {
+                sale.Id,
+                sale.ReceiptNumber,
+                status = sale.Status.ToString(),
+                sale.CancelledAtUtc,
+                sale.CancellationReason
             });
         });
 
@@ -708,6 +806,15 @@ public static class PitakoOperationsEndpoints
     }
 
     public sealed record PdvSoldProductCountReq(Guid ProductId, int Quantity, Guid? VariationId = null);
+    public sealed record CancelPdvSaleReq(string? Reason = null);
+    public sealed record PdvSaleSnapshotItemDto(
+        Guid? ProductId = null,
+        Guid? VariationId = null,
+        string? Title = null,
+        string? Detail = null,
+        decimal Quantity = 0m,
+        decimal UnitPrice = 0m,
+        decimal Total = 0m);
 
     private static void MapOrdersPixAndDeliveryRouteEndpoints(RouteGroupBuilder v1)
     {

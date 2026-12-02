@@ -3242,13 +3242,127 @@ public static class PitakoV1Endpoints
             }));
         });
 
-        v1.MapPost("/weighing/devices", async (RegisterScaleReq req, ApiSecurityGuard guard, WeighingService svc, HttpContext http, CancellationToken ct) =>
+        v1.MapGet("/weighing/devices", async (ApiSecurityGuard guard, WeighingService svc, HttpContext http, CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Weighing, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Weighing, PermissionAction.View, ct);
             if (err is not null)
                 return err;
 
-            return ToHttp(await svc.RegisterScaleDeviceAsync(user!, req.Name, req.Manufacturer, req.ConnectionType, req.EndpointOrPort, "TOLEDO_PRT", 9600, req.AllowManualFallback, true, ct), StatusCodes.Status201Created);
+            var res = await svc.GetStoreOverviewAsync(user!, ct);
+            if (res.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            return Results.Ok(new
+            {
+                devices = res.Value.Devices.Select(MapScaleDto),
+                tarePresets = res.Value.TarePresets.Select(t => new
+                {
+                    t.Id,
+                    t.Name,
+                    t.TareWeightGrams,
+                    t.IsActive
+                })
+            });
+        });
+
+        v1.MapPost("/weighing/devices", async (RegisterScaleReq req, ApiSecurityGuard guard, WeighingService svc, HttpContext http, CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Weighing, PermissionAction.Create, ct);
+            if (err is not null)
+                return err;
+
+            var res = await svc.UpsertScaleDeviceAsync(
+                user!,
+                null,
+                req.Name,
+                req.Manufacturer,
+                req.ConnectionType,
+                req.EndpointOrPort,
+                string.IsNullOrWhiteSpace(req.ProtocolProfile) ? "TOLEDO_PRT" : req.ProtocolProfile,
+                req.BaudRate > 0 ? req.BaudRate : 9600,
+                req.AllowManualFallback,
+                req.IsDefault ?? true,
+                req.IsActive ?? true,
+                ct);
+            return res.IsFailure ? ApiSecurityGuard.ProblemFromError(res.Error) : Results.Created($"/api/v1/weighing/devices/{res.Value.Id}", MapScaleDto(res.Value));
+        });
+
+        v1.MapPut("/weighing/devices/{id:guid}", async (Guid id, RegisterScaleReq req, ApiSecurityGuard guard, WeighingService svc, HttpContext http, CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Weighing, PermissionAction.Edit, ct);
+            if (err is not null)
+                return err;
+
+            var res = await svc.UpsertScaleDeviceAsync(
+                user!,
+                id,
+                req.Name,
+                req.Manufacturer,
+                req.ConnectionType,
+                req.EndpointOrPort,
+                string.IsNullOrWhiteSpace(req.ProtocolProfile) ? "TOLEDO_PRT" : req.ProtocolProfile,
+                req.BaudRate > 0 ? req.BaudRate : 9600,
+                req.AllowManualFallback,
+                req.IsDefault ?? true,
+                req.IsActive ?? true,
+                ct);
+            return res.IsFailure ? ApiSecurityGuard.ProblemFromError(res.Error) : Results.Ok(MapScaleDto(res.Value));
+        });
+
+        v1.MapDelete("/weighing/devices/{id:guid}", async (Guid id, ApiSecurityGuard guard, WeighingService svc, HttpContext http, CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Weighing, PermissionAction.Delete, ct);
+            if (err is not null)
+                return err;
+
+            return ToHttp(await svc.DeleteScaleDeviceAsync(user!, id, ct));
+        });
+
+        v1.MapPost("/weighing/devices/{id:guid}/test", async (Guid id, ApiSecurityGuard guard, WeighingService svc, HttpContext http, CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Weighing, PermissionAction.View, ct);
+            if (err is not null)
+                return err;
+
+            var res = await svc.TestScaleConnectionAsync(user!, id, ct);
+            if (res.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            return Results.Ok(new
+            {
+                connected = res.Value.Connected,
+                connectionStatus = res.Value.ConnectionStatus,
+                weightGrams = res.Value.WeightGrams,
+                message = res.Value.Message,
+                device = MapScaleDto(res.Value.Device)
+            });
+        });
+
+        v1.MapGet("/weighing/auto-read", async (ApiSecurityGuard guard, WeighingService svc, HttpContext http, CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Weighing, PermissionAction.View, ct);
+            if (err is not null)
+                return err;
+
+            return ToHttp(await svc.TryAutoReadDefaultScaleAsync(user!, ct));
+        });
+
+        v1.MapPost("/weighing/tares", async (CreateTarePresetReq req, ApiSecurityGuard guard, WeighingService svc, HttpContext http, CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Weighing, PermissionAction.Create, ct);
+            if (err is not null)
+                return err;
+
+            return ToHttp(await svc.RegisterTarePresetAsync(user!, req.Name, req.TareWeightGrams, ct), StatusCodes.Status201Created);
+        });
+
+        v1.MapDelete("/weighing/tares/{id:guid}", async (Guid id, ApiSecurityGuard guard, WeighingService svc, HttpContext http, CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Weighing, PermissionAction.Delete, ct);
+            if (err is not null)
+                return err;
+
+            return ToHttp(await svc.DeleteTarePresetAsync(user!, id, ct));
         });
 
         v1.MapPost("/weighing/manual", async (ManualWeighingReq req, ApiSecurityGuard guard, WeighingService svc, HttpContext http, CancellationToken ct) =>
@@ -3393,7 +3507,11 @@ public static class PitakoV1Endpoints
                     req.DiscountAmount,
                     req.DiscountReason,
                     req.DiscountApprover,
-                    req.IdempotencyKey),
+                    req.IdempotencyKey,
+                    req.CustomerName,
+                    req.CustomerCpf,
+                    user!.FullName,
+                    req.ItemsSnapshotJson),
                 ct);
             if (settleRes.IsSuccess && req.SoldProductCounts is { Count: > 0 } && user!.TenantId.HasValue)
             {
@@ -3656,6 +3774,28 @@ public static class PitakoV1Endpoints
         result.IsFailure
             ? ApiSecurityGuard.ProblemFromError(result.Error)
             : Results.Ok(new { success = true });
+
+    private static object MapScaleDto(ScaleDeviceConfig d) => new
+    {
+        d.Id,
+        d.Name,
+        manufacturer = d.Manufacturer.ToString(),
+        manufacturerCode = (int)d.Manufacturer,
+        connectionType = d.ConnectionType.ToString(),
+        connectionTypeCode = (int)d.ConnectionType,
+        d.ProtocolProfile,
+        d.EndpointOrPort,
+        d.BaudRate,
+        d.AllowManualFallback,
+        d.IsDefault,
+        d.IsActive,
+        connectionStatus = d.ConnectionStatus.ToString(),
+        isConnected = d.ConnectionStatus == ScaleConnectionStatus.Connected,
+        d.LastCheckedAtUtc,
+        d.LastConnectedAtUtc,
+        d.LastWeightGrams,
+        d.LastStatusMessage
+    };
 
     private static bool IsOnlineCardMethod(string? method) =>
         !string.IsNullOrWhiteSpace(method) &&
@@ -3980,7 +4120,17 @@ public sealed record CreateAcaiCupReq(string Name, int VolumeMl, decimal BasePri
 public sealed record CreateAcaiFlavorReq(string Name, decimal ExtraPrice = 0m);
 public sealed record CreateAcaiFreeReq(string Name, int MaxPortionsPerCup = 1, string? Description = null, decimal CostPrice = 0m, Guid? AddonCategoryId = null, string? CategoryName = null, int DisplayOrder = 0);
 public sealed record CreateAcaiPaidReq(string Name, decimal AdditionalPrice, int MaxQuantityPerCup = 3, string? Description = null, decimal CostPrice = 0m, Guid? AddonCategoryId = null, string? CategoryName = null, int DisplayOrder = 0);
-public sealed record RegisterScaleReq(string Name, ScaleManufacturer Manufacturer, ScaleConnectionType ConnectionType, string EndpointOrPort, bool AllowManualFallback = true);
+public sealed record RegisterScaleReq(
+    string Name,
+    ScaleManufacturer Manufacturer,
+    ScaleConnectionType ConnectionType,
+    string EndpointOrPort,
+    bool AllowManualFallback = true,
+    string? ProtocolProfile = "TOLEDO_PRT",
+    int BaudRate = 9600,
+    bool? IsDefault = true,
+    bool? IsActive = true);
+public sealed record CreateTarePresetReq(string Name, decimal TareWeightGrams);
 public sealed record ManualWeighingReq(string ProductName, decimal PricePerKg, decimal GrossGrams, string Reason, Guid? ScaleDeviceId = null, Guid? ProductId = null, Guid? TarePresetId = null, decimal? ManualTareGrams = null);
 public sealed record TransitionOrderReq(OrderStatus NextStatus, string? Reason = null);
 public sealed record OpenPdvReq(string TerminalCode, decimal OpeningBalance, Guid? StoreUnitId = null);
@@ -3993,7 +4143,10 @@ public sealed record SettlePdvHttpReq(
     string? DiscountReason = null,
     User? DiscountApprover = null,
     string? IdempotencyKey = null,
-    IReadOnlyList<PitakoOperationsEndpoints.PdvSoldProductCountReq>? SoldProductCounts = null);
+    IReadOnlyList<PitakoOperationsEndpoints.PdvSoldProductCountReq>? SoldProductCounts = null,
+    string? CustomerName = null,
+    string? CustomerCpf = null,
+    string? ItemsSnapshotJson = null);
 public sealed record ClosePdvReq(decimal CountedCashAmount, string? Notes = null);
 public sealed record CreateSectorReq(string Name, Guid? StoreUnitId = null, int DisplayOrder = 0);
 public sealed record CreateTableReq(Guid SectorId, string TableCode, int Capacity, string? QrCodeToken = null);

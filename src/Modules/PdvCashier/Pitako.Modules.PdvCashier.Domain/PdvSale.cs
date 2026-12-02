@@ -33,7 +33,11 @@ public sealed record PdvReceiptSnapshot(
     IReadOnlyList<PdvReceiptPaymentLine> Payments,
     Money TotalChangeGiven,
     Guid OperatorUserId,
-    DateTimeOffset SettledAtUtc);
+    DateTimeOffset SettledAtUtc,
+    string? CustomerName = null,
+    string? CustomerCpf = null,
+    string? OperatorName = null,
+    string? ItemsSnapshotJson = null);
 
 /// <summary>
 /// Parcela individual de pagamento em uma venda/recebimento do PDV (suporta múltiplos pagamentos e troco).
@@ -113,7 +117,11 @@ public sealed class PdvSale : TenantScopedAggregateRoot
         Money netAmount,
         Guid operatorUserId,
         DateTimeOffset settledAtUtc,
-        string? idempotencyKey) : base(id, tenantId)
+        string? idempotencyKey,
+        string? customerName,
+        string? customerCpf,
+        string? operatorName,
+        string? itemsSnapshotJson) : base(id, tenantId)
     {
         CashRegisterSessionId = cashRegisterSessionId;
         OrderId = orderId;
@@ -127,6 +135,10 @@ public sealed class PdvSale : TenantScopedAggregateRoot
         OperatorUserId = operatorUserId;
         SettledAtUtc = settledAtUtc;
         IdempotencyKey = idempotencyKey;
+        CustomerName = customerName;
+        CustomerCpf = customerCpf;
+        OperatorName = operatorName;
+        ItemsSnapshotJson = itemsSnapshotJson;
     }
 
     public Guid CashRegisterSessionId { get; private set; }
@@ -141,6 +153,10 @@ public sealed class PdvSale : TenantScopedAggregateRoot
     public Guid OperatorUserId { get; private set; }
     public DateTimeOffset SettledAtUtc { get; private set; }
     public string? IdempotencyKey { get; private set; }
+    public string? CustomerName { get; private set; }
+    public string? CustomerCpf { get; private set; }
+    public string? OperatorName { get; private set; }
+    public string? ItemsSnapshotJson { get; private set; }
     public string? CancellationReason { get; private set; }
     public Guid? CancelledByUserId { get; private set; }
     public DateTimeOffset? CancelledAtUtc { get; private set; }
@@ -158,7 +174,11 @@ public sealed class PdvSale : TenantScopedAggregateRoot
         IReadOnlyList<PdvPaymentAllocationInput> payments,
         Guid operatorUserId,
         DateTimeOffset utcNow,
-        string? idempotencyKey = null)
+        string? idempotencyKey = null,
+        string? customerName = null,
+        string? customerCpf = null,
+        string? operatorName = null,
+        string? itemsSnapshotJson = null)
     {
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(grossAmount);
@@ -177,6 +197,15 @@ public sealed class PdvSale : TenantScopedAggregateRoot
             return Result.Failure<PdvSale>(Error.Validation("PdvSale.DiscountAuthorizationRequired", "Desconto no PDV exige motivo e usuário autorizador."));
         if (payments.Count == 0)
             return Result.Failure<PdvSale>(Error.Validation("PdvSale.PaymentsRequired", "Informe ao menos uma forma de pagamento."));
+
+        string? normalizedCpf = null;
+        if (!string.IsNullOrWhiteSpace(customerCpf))
+        {
+            var digits = new string(customerCpf.Where(char.IsDigit).ToArray());
+            if (digits.Length != 11)
+                return Result.Failure<PdvSale>(Error.Validation("PdvSale.InvalidCustomerCpf", "CPF do consumidor deve conter 11 dígitos."));
+            normalizedCpf = $"{digits[..3]}.{digits[3..6]}.{digits[6..9]}-{digits[9..11]}";
+        }
 
         var currency = grossAmount.Currency;
         var netAmount = Money.Create(grossAmount.Amount - discountAmount.Amount, currency).Value;
@@ -232,7 +261,11 @@ public sealed class PdvSale : TenantScopedAggregateRoot
             netAmount,
             operatorUserId,
             utcNow,
-            string.IsNullOrWhiteSpace(idempotencyKey) ? null : idempotencyKey.Trim());
+            string.IsNullOrWhiteSpace(idempotencyKey) ? null : idempotencyKey.Trim(),
+            string.IsNullOrWhiteSpace(customerName) ? null : customerName.Trim(),
+            normalizedCpf,
+            string.IsNullOrWhiteSpace(operatorName) ? null : operatorName.Trim(),
+            string.IsNullOrWhiteSpace(itemsSnapshotJson) ? null : itemsSnapshotJson.Trim());
 
         sale._payments.AddRange(salePayments);
 
@@ -289,6 +322,10 @@ public sealed class PdvSale : TenantScopedAggregateRoot
             paymentLines,
             totalChange,
             OperatorUserId,
-            SettledAtUtc);
+            SettledAtUtc,
+            CustomerName,
+            CustomerCpf,
+            OperatorName,
+            ItemsSnapshotJson);
     }
 }

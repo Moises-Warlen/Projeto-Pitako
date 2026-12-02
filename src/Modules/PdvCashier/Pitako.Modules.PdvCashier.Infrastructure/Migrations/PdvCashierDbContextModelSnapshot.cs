@@ -163,6 +163,16 @@ namespace Pitako.Modules.PdvCashier.Infrastructure.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at_utc");
 
+                    b.Property<string>("CustomerCpf")
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)")
+                        .HasColumnName("customer_cpf");
+
+                    b.Property<string>("CustomerName")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)")
+                        .HasColumnName("customer_name");
+
                     b.Property<Guid?>("DiscountAuthorizedByUserId")
                         .HasColumnType("uuid")
                         .HasColumnName("discount_authorized_by_user_id");
@@ -176,6 +186,16 @@ namespace Pitako.Modules.PdvCashier.Infrastructure.Migrations
                         .HasMaxLength(160)
                         .HasColumnType("character varying(160)")
                         .HasColumnName("idempotency_key");
+
+                    b.Property<string>("ItemsSnapshotJson")
+                        .HasMaxLength(8000)
+                        .HasColumnType("character varying(8000)")
+                        .HasColumnName("items_snapshot_json");
+
+                    b.Property<string>("OperatorName")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)")
+                        .HasColumnName("operator_name");
 
                     b.Property<Guid>("OperatorUserId")
                         .HasColumnType("uuid")

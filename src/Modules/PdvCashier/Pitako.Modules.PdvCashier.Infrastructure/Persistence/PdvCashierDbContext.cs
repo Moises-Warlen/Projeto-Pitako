@@ -126,6 +126,10 @@ internal sealed class PdvSaleConfiguration : IEntityTypeConfiguration<PdvSale>
         builder.Property(x => x.OperatorUserId).HasColumnName("operator_user_id").IsRequired();
         builder.Property(x => x.SettledAtUtc).HasColumnName("settled_at_utc").IsRequired();
         builder.Property(x => x.IdempotencyKey).HasColumnName("idempotency_key").HasMaxLength(160);
+        builder.Property(x => x.CustomerName).HasColumnName("customer_name").HasMaxLength(120);
+        builder.Property(x => x.CustomerCpf).HasColumnName("customer_cpf").HasMaxLength(20);
+        builder.Property(x => x.OperatorName).HasColumnName("operator_name").HasMaxLength(120);
+        builder.Property(x => x.ItemsSnapshotJson).HasColumnName("items_snapshot_json").HasMaxLength(8000);
         builder.Property(x => x.CancellationReason).HasColumnName("cancellation_reason").HasMaxLength(300);
         builder.Property(x => x.CancelledByUserId).HasColumnName("cancelled_by_user_id");
         builder.Property(x => x.CancelledAtUtc).HasColumnName("cancelled_at_utc");

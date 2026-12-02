@@ -12,8 +12,14 @@ public sealed class EfScaleDeviceRepository(WeighingDbContext db) : IScaleDevice
     public async Task<IReadOnlyList<ScaleDeviceConfig>> ListActiveAsync(CancellationToken cancellationToken = default) =>
         await db.ScaleDevices.AsNoTracking().Where(s => s.IsActive).OrderByDescending(s => s.IsDefault).ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<ScaleDeviceConfig>> ListAllAsync(CancellationToken cancellationToken = default) =>
+        await db.ScaleDevices.OrderByDescending(s => s.IsDefault).ThenBy(s => s.Name).ToListAsync(cancellationToken);
+
     public async Task AddAsync(ScaleDeviceConfig scale, CancellationToken cancellationToken = default) =>
         await db.ScaleDevices.AddAsync(scale, cancellationToken);
+
+    public void Remove(ScaleDeviceConfig scale) =>
+        db.ScaleDevices.Remove(scale);
 
     public Task SaveChangesAsync(CancellationToken cancellationToken = default) =>
         db.SaveChangesAsync(cancellationToken);
@@ -29,6 +35,9 @@ public sealed class EfTarePresetRepository(WeighingDbContext db) : ITarePresetRe
 
     public async Task AddAsync(TarePreset tarePreset, CancellationToken cancellationToken = default) =>
         await db.TarePresets.AddAsync(tarePreset, cancellationToken);
+
+    public void Remove(TarePreset tarePreset) =>
+        db.TarePresets.Remove(tarePreset);
 
     public Task SaveChangesAsync(CancellationToken cancellationToken = default) =>
         db.SaveChangesAsync(cancellationToken);

@@ -42,6 +42,12 @@ public sealed class EfPdvSaleRepository(PdvCashierDbContext db) : IPdvSaleReposi
         return list.OrderByDescending(s => s.SettledAtUtc).ToList();
     }
 
+    public async Task<IReadOnlyList<PdvSale>> ListAllForCurrentTenantAsync(CancellationToken cancellationToken = default)
+    {
+        var list = await FullQuery().AsNoTracking().ToListAsync(cancellationToken);
+        return list.OrderByDescending(s => s.SettledAtUtc).ToList();
+    }
+
     public Task<int> CountAllAsync(CancellationToken cancellationToken = default) =>
         db.PdvSales.CountAsync(cancellationToken);
 

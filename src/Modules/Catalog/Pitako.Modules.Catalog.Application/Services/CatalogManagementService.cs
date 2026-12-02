@@ -1685,6 +1685,35 @@ public sealed class CatalogManagementService : IUniversalCatalogQuoteService
         CancellationToken cancellationToken = default) =>
         ProcessCatalogStockAsync(items, decrementAndSave: true, cancellationToken);
 
+    public async Task<Result> RestoreCatalogStockAsync(
+        IEnumerable<(Guid ProductId, Guid? VariationId, int Quantity)> items,
+        CancellationToken cancellationToken = default)
+    {
+        TenantGuard.EnsureResolved(_tenantContext);
+        var aggregated = items
+            .Where(x => x.ProductId != Guid.Empty && x.Quantity > 0)
+            .GroupBy(x => (x.ProductId, x.VariationId))
+            .Select(g => (g.Key.ProductId, g.Key.VariationId, Quantity: g.Sum(x => x.Quantity)))
+            .ToList();
+
+        if (aggregated.Count == 0)
+            return Result.Success();
+
+        var products = await _productRepo.ListByIdsAsync(aggregated.Select(a => a.ProductId).Distinct(), cancellationToken);
+        var map = products.ToDictionary(p => p.Id);
+
+        foreach (var item in aggregated)
+        {
+            if (!map.TryGetValue(item.ProductId, out var prod))
+                continue;
+            TenantGuard.EnsureOwnership(_tenantContext, prod);
+            prod.RestoreStock(item.Quantity, item.VariationId);
+        }
+
+        await _productRepo.SaveChangesAsync(cancellationToken);
+        return Result.Success();
+    }
+
     private async Task<Result> ProcessCatalogStockAsync(
         IEnumerable<(Guid ProductId, Guid? VariationId, int Quantity)> items,
         bool decrementAndSave,

@@ -8,6 +8,28 @@ using Pitako.SharedKernel.ValueObjects;
 
 namespace Pitako.Modules.Weighing.Application.Services;
 
+public sealed record StoreScaleOverviewResult(
+    IReadOnlyList<ScaleDeviceConfig> Devices,
+    IReadOnlyList<TarePreset> TarePresets);
+
+public sealed record ScaleProbeResult(
+    ScaleDeviceConfig Device,
+    bool Connected,
+    string ConnectionStatus,
+    decimal? WeightGrams,
+    string Message);
+
+public sealed record ScaleAutoReadResult(
+    bool HasScale,
+    bool Connected,
+    string ConnectionStatus,
+    Guid? DeviceId,
+    string? DeviceName,
+    string? ConnectionType,
+    decimal? WeightGrams,
+    decimal DefaultTareGrams,
+    string Message);
+
 /// <summary>
 /// Caso de uso de configuração de balanças, taras, leitura automática (Toledo),
 /// lançamento manual em contingência e auditoria de pesagens (Seção 14).
@@ -35,6 +57,256 @@ public sealed class WeighingService : IWeighingOrderAttachmentService
         _scaleTransport = scaleTransport;
         _tenantContext = tenantContext;
         _clock = clock;
+    }
+
+    public async Task<Result<StoreScaleOverviewResult>> GetStoreOverviewAsync(
+        User actor,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = ValidateTenantActor(actor, PermissionAction.View);
+        if (guard.IsFailure)
+            return Result.Failure<StoreScaleOverviewResult>(guard.Error);
+
+        var devices = await _scaleRepo.ListAllAsync(cancellationToken);
+        var tares = await _tareRepo.ListActiveAsync(cancellationToken);
+        return Result.Success(new StoreScaleOverviewResult(devices, tares));
+    }
+
+    public async Task<Result<ScaleDeviceConfig>> UpsertScaleDeviceAsync(
+        User actor,
+        Guid? scaleId,
+        string name,
+        ScaleManufacturer manufacturer,
+        ScaleConnectionType connectionType,
+        string endpointOrPort,
+        string protocolProfile = "TOLEDO_PRT",
+        int baudRate = 9600,
+        bool allowManualFallback = true,
+        bool isDefault = true,
+        bool isActive = true,
+        CancellationToken cancellationToken = default)
+    {
+        var action = scaleId.HasValue && scaleId.Value != Guid.Empty ? PermissionAction.Edit : PermissionAction.Create;
+        var guard = ValidateTenantActor(actor, action);
+        if (guard.IsFailure)
+            return Result.Failure<ScaleDeviceConfig>(guard.Error);
+
+        var existingDevices = await _scaleRepo.ListAllAsync(cancellationToken);
+        if (isDefault)
+        {
+            foreach (var d in existingDevices.Where(x => x.Id != scaleId && x.IsDefault))
+                d.SetDefault(false);
+        }
+
+        if (scaleId.HasValue && scaleId.Value != Guid.Empty)
+        {
+            var target = existingDevices.FirstOrDefault(x => x.Id == scaleId.Value);
+            if (target is null)
+                return Result.Failure<ScaleDeviceConfig>(Error.NotFound("Scale.NotFound", "Balança não encontrada."));
+
+            TenantGuard.EnsureOwnership(_tenantContext, target);
+            var updRes = target.UpdateConfiguration(
+                name,
+                manufacturer,
+                connectionType,
+                endpointOrPort,
+                protocolProfile,
+                baudRate,
+                allowManualFallback,
+                isDefault,
+                isActive);
+            if (updRes.IsFailure)
+                return Result.Failure<ScaleDeviceConfig>(updRes.Error);
+
+            await _scaleRepo.SaveChangesAsync(cancellationToken);
+            return Result.Success(target);
+        }
+
+        var res = ScaleDeviceConfig.Create(
+            guard.Value,
+            name,
+            manufacturer,
+            connectionType,
+            endpointOrPort,
+            protocolProfile,
+            baudRate,
+            allowManualFallback,
+            isDefault);
+        if (res.IsFailure)
+            return res;
+
+        await _scaleRepo.AddAsync(res.Value, cancellationToken);
+        await _scaleRepo.SaveChangesAsync(cancellationToken);
+        return res;
+    }
+
+    public async Task<Result> DeleteScaleDeviceAsync(
+        User actor,
+        Guid scaleId,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = ValidateTenantActor(actor, PermissionAction.Delete);
+        if (guard.IsFailure)
+            return guard;
+
+        var scale = await _scaleRepo.FindByIdAsync(scaleId, cancellationToken);
+        if (scale is null)
+            return Result.Failure(Error.NotFound("Scale.NotFound", "Balança não encontrada."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, scale);
+        _scaleRepo.Remove(scale);
+        await _scaleRepo.SaveChangesAsync(cancellationToken);
+        return Result.Success();
+    }
+
+    public async Task<Result> DeleteTarePresetAsync(
+        User actor,
+        Guid tareId,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = ValidateTenantActor(actor, PermissionAction.Delete);
+        if (guard.IsFailure)
+            return guard;
+
+        var tare = await _tareRepo.FindByIdAsync(tareId, cancellationToken);
+        if (tare is null)
+            return Result.Failure(Error.NotFound("Tare.NotFound", "Tara não encontrada."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, tare);
+        _tareRepo.Remove(tare);
+        await _tareRepo.SaveChangesAsync(cancellationToken);
+        return Result.Success();
+    }
+
+    public async Task<Result<ScaleProbeResult>> TestScaleConnectionAsync(
+        User actor,
+        Guid scaleId,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = ValidateTenantActor(actor, PermissionAction.View);
+        if (guard.IsFailure)
+            return Result.Failure<ScaleProbeResult>(guard.Error);
+
+        var scale = await _scaleRepo.FindByIdAsync(scaleId, cancellationToken);
+        if (scale is null)
+            return Result.Failure<ScaleProbeResult>(Error.NotFound("Scale.NotFound", "Balança não encontrada."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, scale);
+
+        if (!scale.IsActive)
+        {
+            scale.RecordProbeResult(false, null, "Balança desativada no cadastro da loja.", _clock.UtcNow);
+            await _scaleRepo.SaveChangesAsync(cancellationToken);
+            return Result.Success(new ScaleProbeResult(scale, false, scale.ConnectionStatus.ToString(), null, scale.LastStatusMessage!));
+        }
+
+        var rawResult = await _scaleTransport.ReadRawFrameAsync(scale, cancellationToken);
+        if (rawResult.IsFailure)
+        {
+            scale.RecordProbeResult(false, null, rawResult.Error.Message, _clock.UtcNow);
+            await _scaleRepo.SaveChangesAsync(cancellationToken);
+            return Result.Success(new ScaleProbeResult(scale, false, scale.ConnectionStatus.ToString(), null, rawResult.Error.Message));
+        }
+
+        var parsedResult = ToledoScaleProtocolParser.ParseFrame(rawResult.Value);
+        if (parsedResult.IsFailure)
+        {
+            scale.RecordProbeResult(false, null, parsedResult.Error.Message, _clock.UtcNow);
+            await _scaleRepo.SaveChangesAsync(cancellationToken);
+            return Result.Success(new ScaleProbeResult(scale, false, scale.ConnectionStatus.ToString(), null, parsedResult.Error.Message));
+        }
+
+        var okMessage = $"Conectada · Peso lido: {parsedResult.Value.GrossWeightGrams:F0} g";
+        scale.RecordProbeResult(true, parsedResult.Value.GrossWeightGrams, okMessage, _clock.UtcNow);
+        await _scaleRepo.SaveChangesAsync(cancellationToken);
+
+        return Result.Success(new ScaleProbeResult(
+            scale,
+            true,
+            scale.ConnectionStatus.ToString(),
+            parsedResult.Value.GrossWeightGrams,
+            okMessage));
+    }
+
+    public async Task<Result<ScaleAutoReadResult>> TryAutoReadDefaultScaleAsync(
+        User actor,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = ValidateTenantActor(actor, PermissionAction.View);
+        if (guard.IsFailure)
+            return Result.Failure<ScaleAutoReadResult>(guard.Error);
+
+        var activeScales = await _scaleRepo.ListActiveAsync(cancellationToken);
+        var tares = await _tareRepo.ListActiveAsync(cancellationToken);
+        var defaultTare = tares.FirstOrDefault()?.TareWeightGrams ?? 0m;
+        var scale = activeScales.FirstOrDefault();
+
+        if (scale is null)
+        {
+            return Result.Success(new ScaleAutoReadResult(
+                false,
+                false,
+                ScaleConnectionStatus.Disconnected.ToString(),
+                null,
+                null,
+                null,
+                null,
+                defaultTare,
+                "Nenhuma balança configurada em Integrações."));
+        }
+
+        var tracked = await _scaleRepo.FindByIdAsync(scale.Id, cancellationToken) ?? scale;
+        if (tracked.ConnectionType == ScaleConnectionType.TcpIp)
+        {
+            var rawResult = await _scaleTransport.ReadRawFrameAsync(tracked, cancellationToken);
+            if (rawResult.IsSuccess)
+            {
+                var parsed = ToledoScaleProtocolParser.ParseFrame(rawResult.Value);
+                if (parsed.IsSuccess)
+                {
+                    var okMsg = $"Conectada · {parsed.Value.GrossWeightGrams:F0} g";
+                    tracked.RecordProbeResult(true, parsed.Value.GrossWeightGrams, okMsg, _clock.UtcNow);
+                    await _scaleRepo.SaveChangesAsync(cancellationToken);
+                    return Result.Success(new ScaleAutoReadResult(
+                        true,
+                        true,
+                        tracked.ConnectionStatus.ToString(),
+                        tracked.Id,
+                        tracked.Name,
+                        tracked.ConnectionType.ToString(),
+                        parsed.Value.GrossWeightGrams,
+                        defaultTare,
+                        okMsg));
+                }
+            }
+
+            var errMsg = rawResult.IsFailure ? rawResult.Error.Message : "Leitura instável da balança.";
+            tracked.RecordProbeResult(false, null, errMsg, _clock.UtcNow);
+            await _scaleRepo.SaveChangesAsync(cancellationToken);
+            return Result.Success(new ScaleAutoReadResult(
+                true,
+                false,
+                ScaleConnectionStatus.Disconnected.ToString(),
+                tracked.Id,
+                tracked.Name,
+                tracked.ConnectionType.ToString(),
+                null,
+                defaultTare,
+                errMsg));
+        }
+
+        // SerialPort / UsbHid / ManualOnly: respeita o último status real conhecido (sem simular conexão).
+        var isConnected = tracked.ConnectionStatus == ScaleConnectionStatus.Connected;
+        return Result.Success(new ScaleAutoReadResult(
+            true,
+            isConnected,
+            tracked.ConnectionStatus.ToString(),
+            tracked.Id,
+            tracked.Name,
+            tracked.ConnectionType.ToString(),
+            isConnected ? tracked.LastWeightGrams : null,
+            defaultTare,
+            tracked.LastStatusMessage ?? "Aguardando leitura automática da balança."));
     }
 
     public async Task<Result<ScaleDeviceConfig>> RegisterScaleDeviceAsync(
