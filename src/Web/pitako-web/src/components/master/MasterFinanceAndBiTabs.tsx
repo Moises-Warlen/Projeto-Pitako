@@ -573,7 +573,7 @@ export function MasterBiAndReportsTab({
   };
   const series = summary.financialSeries;
   const maxChartVal = Math.max(
-    1,
+    100,
     ...series.map((p) => Math.max(p.realizedInflow, p.realizedOutflow, Math.abs(p.netCashFlow)))
   );
 
