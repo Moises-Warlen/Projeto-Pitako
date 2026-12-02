@@ -231,8 +231,10 @@ public static class PitakoServiceCollectionExtensions
         services.AddSingleton<ITokenGenerator, CryptoTokenGenerator>();
         services.AddSingleton<IAccessTokenService, HmacJwtTokenService>();
         services.AddSingleton<ILoginRateLimiter, InMemoryLoginRateLimiter>();
+        services.AddSingleton<Pitako.Api.Realtime.PitakoRealtimeConnectionRegistry>();
         services.AddScoped<IUserRepository, EfUserRepository>();
         services.AddScoped<ISecurityAuditRepository, EfSecurityAuditRepository>();
+        services.AddScoped<ISessionQuotaPolicy, CommercialPlanSessionQuotaPolicy>();
         services.AddScoped<AuthenticationService>();
         services.AddScoped<PasswordRecoveryService>();
         services.AddScoped<UserAuthorizationService>();
@@ -244,6 +246,13 @@ public static class PitakoServiceCollectionExtensions
         services.AddScoped<ISubscriptionRepository, EfSubscriptionRepository>();
         services.AddScoped<ISupportTicketRepository, EfSupportTicketRepository>();
         services.AddScoped<IGlobalSettingRepository, EfGlobalSettingRepository>();
+        services.AddScoped<IBillingNotificationRepository, EfBillingNotificationRepository>();
+        services.AddScoped<IBillingWebhookEventRepository, EfBillingWebhookEventRepository>();
+        services.AddScoped<ISaasFinanceRepository, EfSaasFinanceRepository>();
+        services.AddScoped<SaasFinanceService>();
+        services.AddScoped<SaasAnalyticsService>();
+        services.AddScoped<SaasBillingGatewayService>();
+        services.AddScoped<ISaasBillingGateway>(sp => sp.GetRequiredService<SaasBillingGatewayService>());
         services.AddScoped<PlanEntitlementEnforcementService>();
         services.AddScoped<MasterPlanAndSubscriptionService>();
         services.AddScoped<MasterOperationsAndDashboardService>();
@@ -515,7 +524,161 @@ public static class PitakoServiceCollectionExtensions
             if (!anyExists)
                 await creator.CreateTablesAsync(ct);
 
-            if (db is CatalogDbContext)
+            if (db is SecurityDbContext)
+            {
+                await EnsureSqliteColumnAsync(conn, "user_sessions", "session_family_id", "TEXT NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000'", ct);
+                await EnsureSqliteColumnAsync(conn, "user_sessions", "replaced_by_session_id", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "user_sessions", "refresh_token_expires_at_utc", "TEXT NOT NULL DEFAULT ''", ct);
+                await EnsureSqliteColumnAsync(conn, "user_sessions", "last_activity_utc", "TEXT NULL", ct);
+
+                await using var backfillCmd = conn.CreateCommand();
+                backfillCmd.CommandText = """
+                    UPDATE "user_sessions"
+                    SET "session_family_id" = "id"
+                    WHERE "session_family_id" IS NULL OR "session_family_id" = '' OR "session_family_id" = '00000000-0000-0000-0000-000000000000';
+                    UPDATE "user_sessions"
+                    SET "refresh_token_expires_at_utc" = "expires_at_utc"
+                    WHERE "refresh_token_expires_at_utc" IS NULL OR "refresh_token_expires_at_utc" = '';
+                    CREATE INDEX IF NOT EXISTS "IX_user_sessions_tenant_id_revoked_at_utc" ON "user_sessions" ("tenant_id", "revoked_at_utc");
+                    CREATE INDEX IF NOT EXISTS "IX_user_sessions_session_family_id" ON "user_sessions" ("session_family_id");
+                    """;
+                await backfillCmd.ExecuteNonQueryAsync(ct);
+            }
+            else if (db is MasterPanelDbContext)
+            {
+                await EnsureSqliteTableAsync(conn, "billing_notifications", """
+                    CREATE TABLE IF NOT EXISTS "billing_notifications" (
+                        "id" TEXT NOT NULL CONSTRAINT "PK_billing_notifications" PRIMARY KEY,
+                        "subscription_id" TEXT NULL,
+                        "invoice_id" TEXT NULL,
+                        "customer_account_id" TEXT NULL,
+                        "notice_kind" TEXT NOT NULL,
+                        "notice_date_key" TEXT NULL,
+                        "legacy_setting_key" TEXT NULL,
+                        "channel" TEXT NOT NULL,
+                        "recipient" TEXT NOT NULL,
+                        "subject" TEXT NOT NULL,
+                        "body_text" TEXT NOT NULL,
+                        "delivery_status" TEXT NOT NULL,
+                        "error_detail" TEXT NULL,
+                        "attempts" INTEGER NOT NULL,
+                        "is_legacy_migrated" INTEGER NOT NULL,
+                        "is_read" INTEGER NOT NULL,
+                        "sent_at_utc" TEXT NOT NULL,
+                        "created_at_utc" TEXT NOT NULL,
+                        "updated_at_utc" TEXT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS "IX_billing_notifications_sent_at_utc" ON "billing_notifications" ("sent_at_utc");
+                    CREATE INDEX IF NOT EXISTS "IX_billing_notifications_channel_sent_at_utc" ON "billing_notifications" ("channel", "sent_at_utc");
+                    CREATE UNIQUE INDEX IF NOT EXISTS "IX_billing_notifications_legacy_setting_key" ON "billing_notifications" ("legacy_setting_key") WHERE "legacy_setting_key" IS NOT NULL;
+                    CREATE UNIQUE INDEX IF NOT EXISTS "IX_billing_notifications_subscription_id_notice_kind_notice_date_key_channel" ON "billing_notifications" ("subscription_id", "notice_kind", "notice_date_key", "channel") WHERE "subscription_id" IS NOT NULL AND "notice_date_key" IS NOT NULL;
+                    """, ct);
+
+                await using var masterIdxCmd = conn.CreateCommand();
+                masterIdxCmd.CommandText = """
+                    CREATE INDEX IF NOT EXISTS "IX_customer_accounts_status_name" ON "customer_accounts" ("status", "name");
+                    CREATE INDEX IF NOT EXISTS "IX_customer_accounts_billing_email" ON "customer_accounts" ("billing_email");
+                    CREATE INDEX IF NOT EXISTS "IX_subscription_invoices_status_due_date_utc" ON "subscription_invoices" ("status", "due_date_utc");
+                    """;
+                await masterIdxCmd.ExecuteNonQueryAsync(ct);
+
+                await EnsureSqliteColumnAsync(conn, "subscriptions", "auto_renew", "INTEGER NOT NULL DEFAULT 1", ct);
+                await EnsureSqliteColumnAsync(conn, "subscriptions", "grace_period_days", "INTEGER NOT NULL DEFAULT 2", ct);
+                await EnsureSqliteColumnAsync(conn, "subscriptions", "next_billing_attempt_utc", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "subscriptions", "last_notified_due_key", "TEXT NULL", ct);
+
+                await EnsureSqliteColumnAsync(conn, "subscription_invoices", "payment_gateway_provider", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "subscription_invoices", "external_payment_url", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "subscription_invoices", "pix_copy_paste", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "subscription_invoices", "boleto_digitable_line", "TEXT NULL", ct);
+
+                await EnsureSqliteTableAsync(conn, "billing_webhook_events", """
+                    CREATE TABLE IF NOT EXISTS "billing_webhook_events" (
+                        "id" TEXT NOT NULL CONSTRAINT "PK_billing_webhook_events" PRIMARY KEY,
+                        "provider" TEXT NOT NULL,
+                        "external_event_id" TEXT NOT NULL,
+                        "payload_hash" TEXT NOT NULL,
+                        "signature_valid" INTEGER NOT NULL,
+                        "event_type" TEXT NOT NULL,
+                        "status" INTEGER NOT NULL,
+                        "subscription_id" TEXT NULL,
+                        "invoice_id" TEXT NULL,
+                        "error_message" TEXT NULL,
+                        "received_at_utc" TEXT NOT NULL,
+                        "processed_at_utc" TEXT NULL
+                    );
+                    CREATE UNIQUE INDEX IF NOT EXISTS "IX_billing_webhook_events_provider_external_event_id" ON "billing_webhook_events" ("provider", "external_event_id");
+                    CREATE INDEX IF NOT EXISTS "IX_billing_webhook_events_received_at_utc" ON "billing_webhook_events" ("received_at_utc");
+                    """, ct);
+
+                await EnsureSqliteTableAsync(conn, "saas_financial_entries", """
+                    CREATE TABLE IF NOT EXISTS "saas_financial_entries" (
+                        "id" TEXT NOT NULL CONSTRAINT "PK_saas_financial_entries" PRIMARY KEY,
+                        "kind" INTEGER NOT NULL,
+                        "category" INTEGER NOT NULL,
+                        "description" TEXT NOT NULL,
+                        "counterparty_name" TEXT NOT NULL,
+                        "document_reference" TEXT NULL,
+                        "amount" REAL NOT NULL,
+                        "currency" TEXT NOT NULL,
+                        "due_date_utc" TEXT NOT NULL,
+                        "status" INTEGER NOT NULL,
+                        "settled_at_utc" TEXT NULL,
+                        "payment_method" TEXT NULL,
+                        "source_invoice_id" TEXT NULL,
+                        "customer_account_id" TEXT NULL,
+                        "notes" TEXT NULL,
+                        "created_at_utc" TEXT NOT NULL,
+                        "updated_at_utc" TEXT NULL
+                    );
+                    CREATE UNIQUE INDEX IF NOT EXISTS "IX_saas_financial_entries_source_invoice_id" ON "saas_financial_entries" ("source_invoice_id") WHERE "source_invoice_id" IS NOT NULL;
+                    CREATE INDEX IF NOT EXISTS "IX_saas_financial_entries_kind_status_due_date_utc" ON "saas_financial_entries" ("kind", "status", "due_date_utc");
+                    CREATE INDEX IF NOT EXISTS "IX_saas_financial_entries_customer_account_id" ON "saas_financial_entries" ("customer_account_id");
+                    """, ct);
+
+                await EnsureSqliteTableAsync(conn, "saas_cash_flow_ledger", """
+                    CREATE TABLE IF NOT EXISTS "saas_cash_flow_ledger" (
+                        "id" TEXT NOT NULL CONSTRAINT "PK_saas_cash_flow_ledger" PRIMARY KEY,
+                        "financial_entry_id" TEXT NULL,
+                        "invoice_id" TEXT NULL,
+                        "direction" INTEGER NOT NULL,
+                        "category" INTEGER NOT NULL,
+                        "description" TEXT NOT NULL,
+                        "amount" REAL NOT NULL,
+                        "currency" TEXT NOT NULL,
+                        "occurred_at_utc" TEXT NOT NULL,
+                        "payment_method" TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS "IX_saas_cash_flow_ledger_occurred_at_utc_direction" ON "saas_cash_flow_ledger" ("occurred_at_utc", "direction");
+                    CREATE INDEX IF NOT EXISTS "IX_saas_cash_flow_ledger_financial_entry_id" ON "saas_cash_flow_ledger" ("financial_entry_id");
+                    """, ct);
+
+                await EnsureSqliteTableAsync(conn, "saas_financial_audit_logs", """
+                    CREATE TABLE IF NOT EXISTS "saas_financial_audit_logs" (
+                        "id" TEXT NOT NULL CONSTRAINT "PK_saas_financial_audit_logs" PRIMARY KEY,
+                        "entity_type" TEXT NOT NULL,
+                        "entity_id" TEXT NULL,
+                        "action" TEXT NOT NULL,
+                        "actor_user_id" TEXT NOT NULL,
+                        "before_json" TEXT NULL,
+                        "after_json" TEXT NOT NULL,
+                        "reason" TEXT NOT NULL,
+                        "ip_address" TEXT NULL,
+                        "occurred_at_utc" TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS "IX_saas_financial_audit_logs_occurred_at_utc" ON "saas_financial_audit_logs" ("occurred_at_utc");
+                    CREATE INDEX IF NOT EXISTS "IX_saas_financial_audit_logs_entity_type_entity_id" ON "saas_financial_audit_logs" ("entity_type", "entity_id");
+                    """, ct);
+            }
+            else if (db is TenantsDbContext)
+            {
+                await using var tenantIdxCmd = conn.CreateCommand();
+                tenantIdxCmd.CommandText = """
+                    CREATE INDEX IF NOT EXISTS "IX_tenants_status_segment_code_trade_name" ON "tenants" ("status", "segment_code", "trade_name");
+                    """;
+                await tenantIdxCmd.ExecuteNonQueryAsync(ct);
+            }
+            else if (db is CatalogDbContext)
             {
                 await EnsureSqliteColumnAsync(conn, "categories", "template_kind", "INTEGER NOT NULL DEFAULT 1", ct);
                 await EnsureSqliteColumnAsync(conn, "categories", "availability_schedule_json", "TEXT NULL", ct);

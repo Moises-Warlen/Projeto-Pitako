@@ -55,12 +55,18 @@ public interface ILoginRateLimiter
     void Reset(string key);
 }
 
+public interface ISessionQuotaPolicy
+{
+    Task<int?> GetMaxConcurrentSessionsAsync(User user, CancellationToken cancellationToken = default);
+}
+
 public interface IUserRepository
 {
     Task<User?> FindByEmailAsync(UserScope scope, Guid? tenantId, string normalizedEmail, CancellationToken cancellationToken = default);
     Task<User?> FindByIdAsync(Guid userId, CancellationToken cancellationToken = default);
     Task<User?> FindByPasswordResetTokenHashAsync(string tokenHash, CancellationToken cancellationToken = default);
     Task<User?> FindBySessionIdAsync(Guid sessionId, CancellationToken cancellationToken = default);
+    Task<User?> FindByRefreshTokenHashAsync(string refreshTokenHash, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<User>> ListByTenantAsync(Guid tenantId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<User>> ListSaasUsersAsync(CancellationToken cancellationToken = default);
     Task AddAsync(User user, CancellationToken cancellationToken = default);
@@ -73,4 +79,12 @@ public interface ISecurityAuditRepository
     Task AddAsync(SecurityAuditLog auditLog, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<SecurityAuditLog>> ListByTenantAsync(Guid tenantId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<SecurityAuditLog>> ListSaasAsync(CancellationToken cancellationToken = default);
+    Task<(IReadOnlyList<SecurityAuditLog> Items, int TotalCount)> SearchAsync(
+        UserScope? scope = null,
+        Guid? tenantId = null,
+        SecurityEventType? eventType = null,
+        string? search = null,
+        int page = 1,
+        int pageSize = 20,
+        CancellationToken cancellationToken = default);
 }

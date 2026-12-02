@@ -506,6 +506,32 @@ internal static class PitakoBotTrainingHelper
         return meta is not null && int.TryParse(meta.Value, out var count) && count > 0;
     }
 
+    /// <summary>
+    /// Carrega em uma única consulta os tenants que possuem chave de IA própria configurada (evita N+1 no Painel Master).
+    /// </summary>
+    public static async Task<HashSet<Guid>> ListCustomStoreAiTenantIdsAsync(
+        IGlobalSettingRepository repo,
+        CancellationToken ct)
+    {
+        const string prefix = "wa_ai_secret_meta:";
+        var settings = await repo.ListByPrefixAsync(prefix, ct);
+        var result = new HashSet<Guid>();
+        foreach (var item in settings)
+        {
+            if (item.Key.Length <= prefix.Length)
+                continue;
+
+            var rawGuid = item.Key[prefix.Length..];
+            if (Guid.TryParseExact(rawGuid, "N", out var tenantId) &&
+                int.TryParse(item.Value, out var count) &&
+                count > 0)
+            {
+                result.Add(tenantId);
+            }
+        }
+        return result;
+    }
+
     public static async Task<string?> ResolveEffectiveAiKeyAsync(
         IGlobalSettingRepository repo,
         IWhatsAppSecretProtector protector,

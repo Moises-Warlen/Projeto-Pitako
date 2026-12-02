@@ -76,6 +76,7 @@ public static class PitakoV1Endpoints
         var v1 = app.MapGroup("/api/v1");
         MapAuthEndpoints(v1);
         MapMasterEndpoints(v1);
+        PitakoMasterEvolutionEndpoints.MapMasterAndWebhookEvolutionEndpoints(v1);
         MapStoreAndPublicEndpoints(v1);
         MapCatalogAndAcaiEndpoints(v1);
         MapInventoryAndWeighingEndpoints(v1);
@@ -151,6 +152,8 @@ public static class PitakoV1Endpoints
                 http.Request.Headers.UserAgent.ToString(),
                 null,
                 ct);
+            if (res.IsSuccess)
+                AppendRefreshTokenCookie(http, res.Value.RefreshToken, res.Value.SessionExpiresAtUtc);
             return ToHttp(res);
         }).RequireRateLimiting("auth-login");
 
@@ -173,8 +176,86 @@ public static class PitakoV1Endpoints
                 http.Request.Headers.UserAgent.ToString(),
                 null,
                 ct);
+            if (res.IsSuccess)
+                AppendRefreshTokenCookie(http, res.Value.RefreshToken, res.Value.SessionExpiresAtUtc);
             return ToHttp(res);
         }).RequireRateLimiting("auth-login");
+
+        auth.MapPost("/refresh", async (
+            RefreshSessionReq? req,
+            AuthenticationService authSvc,
+            ITenantRepository tenantRepo,
+            PlanEntitlementEnforcementService planEnforcement,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var rawRefresh = !string.IsNullOrWhiteSpace(req?.RefreshToken)
+                ? req!.RefreshToken!
+                : http.Request.Cookies["pitako_refresh_token"] ?? string.Empty;
+
+            var res = await authSvc.RefreshSessionAsync(
+                rawRefresh,
+                http.Connection.RemoteIpAddress?.ToString(),
+                http.Request.Headers.UserAgent.ToString(),
+                null,
+                async (user, cancel) =>
+                {
+                    if (user.Scope == UserScope.Establishment && user.TenantId.HasValue)
+                    {
+                        var t = await tenantRepo.FindByIdAsync(user.TenantId.Value, cancel);
+                        if (t is null || t.Status is TenantStatus.Suspended or TenantStatus.Cancelled)
+                        {
+                            return Result.Failure(Error.Forbidden("Tenant.Suspended", "Estabelecimento suspenso ou bloqueado. Regularize a assinatura."));
+                        }
+
+                        if (t.CustomerAccountId.HasValue)
+                        {
+                            var op = await planEnforcement.EnsureSubscriptionOperationalAsync(t.CustomerAccountId.Value, cancel);
+                            if (op.IsFailure)
+                                return op;
+                        }
+                    }
+                    return Result.Success();
+                },
+                ct);
+
+            if (res.IsSuccess)
+            {
+                AppendRefreshTokenCookie(http, res.Value.RefreshToken, res.Value.SessionExpiresAtUtc);
+                return ToHttp(res);
+            }
+
+            ClearRefreshTokenCookie(http);
+            return ToHttp(res);
+        }).RequireRateLimiting("auth-login");
+
+        auth.MapPost("/logout", async (
+            LogoutSessionReq? req,
+            AuthenticationService authSvc,
+            Pitako.Api.Realtime.PitakoRealtimeConnectionRegistry realtimeRegistry,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var authHeader = http.Request.Headers.Authorization.ToString();
+            var rawAccess = authHeader.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+                ? authHeader["Bearer ".Length..].Trim()
+                : null;
+            var rawRefresh = !string.IsNullOrWhiteSpace(req?.RefreshToken)
+                ? req!.RefreshToken
+                : http.Request.Cookies["pitako_refresh_token"];
+
+            var (revoked, sessionId, _, _) = await authSvc.LogoutSessionAsync(
+                rawAccess,
+                rawRefresh,
+                http.Connection.RemoteIpAddress?.ToString(),
+                ct);
+
+            if (sessionId.HasValue)
+                await realtimeRegistry.DisconnectSessionAsync(sessionId.Value, "Logoff realizado pelo usuário.", ct);
+
+            ClearRefreshTokenCookie(http);
+            return Results.Ok(new { loggedOut = true, revoked });
+        });
 
         auth.MapGet("/me", async (ApiSecurityGuard guard, ITenantRepository tenantRepo, HttpContext http, CancellationToken ct) =>
         {
@@ -355,7 +436,7 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.View, ct);
             if (err is not null)
                 return err;
 
@@ -368,7 +449,7 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.View, ct);
             if (err is not null)
                 return err;
 
@@ -396,7 +477,7 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.Create, ct);
             if (err is not null)
                 return err;
 
@@ -625,7 +706,7 @@ public static class PitakoV1Endpoints
 
         master.MapGet("/email-settings", async (ApiSecurityGuard guard, PitakoEmailService emailSvc, HttpContext http, CancellationToken ct) =>
         {
-            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.View, ct);
             if (err is not null) return err;
             var cfg = await emailSvc.GetSettingsAsync(ct);
             var cred = (cfg.HttpApiKeyOrUrl ?? string.Empty).Trim();
@@ -652,7 +733,7 @@ public static class PitakoV1Endpoints
 
         master.MapPut("/email-settings", async (SaveEmailSmtpReq req, ApiSecurityGuard guard, PitakoEmailService emailSvc, HttpContext http, CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.Administer, ct);
             if (err is not null) return err;
             var current = await emailSvc.GetSettingsAsync(ct);
             var cleanPassword = string.IsNullOrWhiteSpace(req.Password)
@@ -690,7 +771,7 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.Administer, ct);
             if (err is not null) return err;
 
             if (string.IsNullOrWhiteSpace(req.ToEmail) || !req.ToEmail.Contains('@'))
@@ -716,7 +797,7 @@ public static class PitakoV1Endpoints
 
         master.MapGet("/email-outbox", async (ApiSecurityGuard guard, PitakoEmailService emailSvc, HttpContext http, CancellationToken ct) =>
         {
-            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.View, ct);
             if (err is not null) return err;
             return Results.Ok(await emailSvc.ListOutboxAsync(ct));
         });
@@ -727,85 +808,141 @@ public static class PitakoV1Endpoints
             ISubscriptionRepository subRepo,
             ICommercialPlanRepository planRepo,
             ITenantRepository tenantRepo,
+            IStoreVisualIdentityRepository visualRepo,
             IGlobalSettingRepository settingRepo,
             IClock clock,
             HttpContext http,
-            CancellationToken ct) =>
+            CancellationToken ct,
+            int? page = null,
+            int? pageSize = null,
+            string? search = null,
+            CustomerAccountStatus? status = null,
+            Guid? planId = null,
+            string? delinquencyStatus = null) =>
         {
-            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.View, ct);
             if (err is not null)
                 return err;
 
             var utcNow = clock.UtcNow;
-            var customers = await customerRepo.ListAllAsync(ct);
             var subs = await subRepo.ListAllAsync(ct);
+            var latestSubByCustomer = subs
+                .GroupBy(s => s.CustomerAccountId)
+                .ToDictionary(g => g.Key, g => g.OrderByDescending(s => s.StartedAtUtc).First());
             var plans = (await planRepo.ListAllAsync(false, ct)).ToDictionary(p => p.Id, p => p);
+
+            if (page.HasValue)
+            {
+                var safePage = Math.Max(1, page.Value);
+                var safeSize = Math.Clamp(pageSize ?? 20, 1, 100);
+                var cleanDelinq = delinquencyStatus?.Trim().ToLowerInvariant();
+                var applySubFilter = planId.HasValue || !string.IsNullOrWhiteSpace(cleanDelinq);
+
+                List<Guid>? matchedIds = null;
+                if (applySubFilter)
+                {
+                    matchedIds = [];
+                    foreach (var kv in latestSubByCustomer)
+                    {
+                        var sub = kv.Value;
+                        var plan = plans.TryGetValue(sub.PlanId, out var pl) ? pl : null;
+                        if (planId.HasValue && sub.PlanId != planId.Value)
+                            continue;
+
+                        if (!string.IsNullOrWhiteSpace(cleanDelinq) &&
+                            !MatchesDelinquencyFilter(sub, plan, cleanDelinq, utcNow))
+                            continue;
+
+                        matchedIds.Add(kv.Key);
+                    }
+                }
+
+                var (pagedCustomers, totalCount) = await customerRepo.SearchPagedAsync(
+                    search,
+                    status,
+                    matchedIds,
+                    applySubFilter,
+                    safePage,
+                    safeSize,
+                    ct);
+                var totalPages = Math.Max(1, (int)Math.Ceiling(totalCount / (double)safeSize));
+
+                return Results.Ok(new
+                {
+                    items = pagedCustomers.Select(c => BuildCustomerSummaryDto(c, latestSubByCustomer, plans, utcNow)),
+                    page = safePage,
+                    pageSize = safeSize,
+                    totalCount,
+                    totalPages
+                });
+            }
+
+            var customers = await customerRepo.ListAllAsync(ct);
             var tenants = await tenantRepo.ListAllAsync(ct);
             var segments = await MasterSegmentCatalogStore.GetEffectiveSegmentsAsync(settingRepo, ct);
-            var customAiTenants = new HashSet<Guid>();
-            foreach (var t in tenants)
-            {
-                if (await PitakoBotTrainingHelper.HasCustomStoreAiKeyAsync(settingRepo, t.Id, ct))
-                    customAiTenants.Add(t.Id);
-            }
+            var customAiTenants = await PitakoBotTrainingHelper.ListCustomStoreAiTenantIdsAsync(settingRepo, ct);
+            var visuals = await visualRepo.ListVisualSummariesByTenantIdsAsync(tenants.Select(t => t.Id).ToList(), ct);
+            var customerMap = customers.ToDictionary(c => c.Id);
 
             return Results.Ok(new
             {
-                customers = customers.Select(c =>
-                {
-                    var latestSub = subs.Where(s => s.CustomerAccountId == c.Id).OrderByDescending(s => s.StartedAtUtc).FirstOrDefault();
-                    var plan = latestSub is not null && plans.TryGetValue(latestSub.PlanId, out var pl) ? pl : null;
-                    var openInvoice = latestSub?.Invoices
-                        .Where(i => i.Status is InvoiceStatus.Overdue or InvoiceStatus.Pending)
-                        .OrderBy(i => i.DueDateUtc)
-                        .FirstOrDefault();
-                    var dueDateUtc = latestSub is null
-                        ? (DateTimeOffset?)null
-                        : latestSub.Status == SubscriptionStatus.Trialing
-                            ? (latestSub.TrialEndsAtUtc ?? latestSub.CurrentPeriodEndUtc)
-                            : (openInvoice?.DueDateUtc ?? latestSub.CurrentPeriodEndUtc);
-                    var daysUntilDue = dueDateUtc.HasValue ? (int)Math.Ceiling((dueDateUtc.Value - utcNow).TotalDays) : 0;
-                    var isTrial = latestSub?.Status == SubscriptionStatus.Trialing ||
-                        (plan is not null && plan.Code.Contains("free-teste", StringComparison.OrdinalIgnoreCase));
-                    var isDelinquent = latestSub is not null &&
-                        (latestSub.Status is SubscriptionStatus.PastDue or SubscriptionStatus.Suspended ||
-                         (dueDateUtc.HasValue && dueDateUtc.Value <= utcNow && latestSub.Status != SubscriptionStatus.Cancelled));
-
-                    return new
-                    {
-                        c.Id,
-                        customerName = c.Name,
-                        document = c.DocumentNumber,
-                        c.BillingEmail,
-                        c.Phone,
-                        status = c.Status.ToString(),
-                        planId = plan?.Id,
-                        planName = plan?.Name ?? "—",
-                        billingCycle = plan?.BillingCycle.ToString() ?? "Monthly",
-                        subscriptionId = latestSub?.Id,
-                        subscriptionStatus = latestSub?.Status.ToString() ?? "None",
-                        dueDateUtc,
-                        trialEndsAtUtc = latestSub?.TrialEndsAtUtc,
-                        daysUntilDue,
-                        isTrial,
-                        isDelinquent,
-                        suspensionReason = latestSub?.SuspensionReason
-                    };
-                }),
-                establishments = tenants.Select(t => new
-                {
-                    t.Id,
-                    t.CustomerAccountId,
-                    t.TradeName,
-                    t.LegalName,
-                    t.Slug,
-                    t.SegmentCode,
-                    cnpj = t.Cnpj.Formatted,
-                    cnpjDigits = t.Cnpj.Digits,
-                    status = t.Status.ToString(),
-                    hasCustomAiKey = customAiTenants.Contains(t.Id)
-                }),
+                customers = customers.Select(c => BuildCustomerSummaryDto(c, latestSubByCustomer, plans, utcNow)),
+                establishments = tenants.Select(t => BuildEstablishmentSummaryDto(t, customAiTenants, visuals, customerMap)),
                 segments
+            });
+        });
+
+        master.MapGet("/establishments", async (
+            ApiSecurityGuard guard,
+            ITenantRepository tenantRepo,
+            IStoreVisualIdentityRepository visualRepo,
+            IMasterCustomerRepository customerRepo,
+            IGlobalSettingRepository settingRepo,
+            HttpContext http,
+            CancellationToken ct,
+            int page = 1,
+            int pageSize = 20,
+            string? search = null,
+            TenantStatus? status = null,
+            string? segmentCode = null,
+            string? aiMode = null,
+            Guid? customerAccountId = null) =>
+        {
+            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.View, ct);
+            if (err is not null)
+                return err;
+
+            var safePage = Math.Max(1, page);
+            var safeSize = Math.Clamp(pageSize, 1, 100);
+            var customAiTenants = await PitakoBotTrainingHelper.ListCustomStoreAiTenantIdsAsync(settingRepo, ct);
+
+            var cleanAiMode = aiMode?.Trim().ToLowerInvariant();
+            IReadOnlyCollection<Guid>? includeIds = cleanAiMode == "custom" ? customAiTenants : null;
+            IReadOnlyCollection<Guid>? excludeIds = cleanAiMode == "global" ? customAiTenants : null;
+
+            var (items, totalCount) = await tenantRepo.SearchPagedAsync(
+                search,
+                status,
+                segmentCode,
+                customerAccountId,
+                includeIds,
+                excludeIds,
+                safePage,
+                safeSize,
+                ct);
+
+            var tenantIds = items.Select(t => t.Id).ToList();
+            var visuals = await visualRepo.ListVisualSummariesByTenantIdsAsync(tenantIds, ct);
+            var customerMap = (await customerRepo.ListAllAsync(ct)).ToDictionary(c => c.Id);
+            var totalPages = Math.Max(1, (int)Math.Ceiling(totalCount / (double)safeSize));
+
+            return Results.Ok(new
+            {
+                items = items.Select(t => BuildEstablishmentSummaryDto(t, customAiTenants, visuals, customerMap)),
+                page = safePage,
+                pageSize = safeSize,
+                totalCount,
+                totalPages
             });
         });
 
@@ -814,6 +951,7 @@ public static class PitakoV1Endpoints
             ConfirmCustomerPaidReq? req,
             ApiSecurityGuard guard,
             MasterPlanAndSubscriptionService planSvc,
+            SaasFinanceService saasFinanceSvc,
             ISubscriptionRepository subRepo,
             IMasterCustomerRepository customerRepo,
             ITenantRepository tenantRepo,
@@ -828,14 +966,30 @@ public static class PitakoV1Endpoints
             if (sub is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Subscription.NotFound", "Assinatura do cliente não encontrada."));
 
+            var payMethod = string.IsNullOrWhiteSpace(req?.PaymentMethod) ? "PIX / Transferência" : req!.PaymentMethod!.Trim();
+            var gatewayRef = string.IsNullOrWhiteSpace(req?.Reference) ? $"MASTER-{DateTimeOffset.UtcNow:yyyyMMddHHmm}" : req!.Reference!.Trim();
+
             var res = await planSvc.ConfirmPaidAndRenewAsync(
                 user!,
                 sub.Id,
-                string.IsNullOrWhiteSpace(req?.PaymentMethod) ? "PIX / Transferência" : req!.PaymentMethod!.Trim(),
-                string.IsNullOrWhiteSpace(req?.Reference) ? $"MASTER-{DateTimeOffset.UtcNow:yyyyMMddHHmm}" : req!.Reference!.Trim(),
+                payMethod,
+                gatewayRef,
                 ct);
             if (res.IsFailure)
                 return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            var cust = await customerRepo.FindByIdAsync(customerId, ct);
+            foreach (var inv in res.Value.Invoices.Where(i => i.Status == InvoiceStatus.Paid))
+            {
+                await saasFinanceSvc.ReconcilePaidInvoiceAsync(
+                    inv,
+                    cust?.Name ?? "Cliente PITAKO",
+                    customerId,
+                    user!.Id,
+                    inv.PaymentMethod ?? payMethod,
+                    http.Connection.RemoteIpAddress?.ToString(),
+                    ct);
+            }
 
             var tenants = await tenantRepo.ListAllAsync(ct);
             var reactivatedStores = 0;
@@ -847,7 +1001,6 @@ public static class PitakoV1Endpoints
             if (reactivatedStores > 0)
                 await tenantRepo.SaveChangesAsync(ct);
 
-            var cust = await customerRepo.FindByIdAsync(customerId, ct);
             if (cust is not null && !string.IsNullOrWhiteSpace(cust.BillingEmail))
             {
                 await emailSvc.SendAsync(
@@ -1057,10 +1210,13 @@ public static class PitakoV1Endpoints
             UpdateEstablishmentMasterReq req,
             ApiSecurityGuard guard,
             ITenantRepository tenantRepo,
+            UserAuthorizationService userAuth,
+            Pitako.Api.Realtime.PitakoRealtimeConnectionRegistry realtimeRegistry,
+            ITenantContextSetter setter,
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.Tenants, PermissionAction.Edit, ct);
             if (err is not null)
                 return err;
 
@@ -1072,6 +1228,7 @@ public static class PitakoV1Endpoints
             if (tenant is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Tenant.NotFound", "Loja não encontrada."));
 
+            var previousStatus = tenant.Status;
             var existingSlugOwner = await tenantRepo.FindBySlugAsync(req.Slug, ct);
             if (existingSlugOwner is not null && existingSlugOwner.Id != tenant.Id)
                 return ApiSecurityGuard.ProblemFromError(Error.Conflict("Tenant.SlugAlreadyExists", $"O slug '{req.Slug}' já está em uso por outra loja."));
@@ -1088,6 +1245,25 @@ public static class PitakoV1Endpoints
                 return ApiSecurityGuard.ProblemFromError(Error.Conflict("Tenant.DuplicateStore", "Já existe outra loja cadastrada com este nome ou CNPJ."));
 
             await tenantRepo.SaveChangesAsync(ct);
+
+            if (tenant.Status is TenantStatus.Suspended or TenantStatus.Cancelled &&
+                previousStatus != tenant.Status)
+            {
+                setter.Clear();
+                setter.SetTenant(tenant.Id, TenantResolutionSource.BackgroundJob);
+                try
+                {
+                    var reason = $"Estabelecimento alterado para {tenant.Status} pelo Painel Master.";
+                    await userAuth.RevokeAllTenantSessionsAsync(tenant.Id, user!.Id, reason, deactivateUsers: false, http.Connection.RemoteIpAddress?.ToString(), ct);
+                    await realtimeRegistry.DisconnectTenantAsync(tenant.Id, reason, ct);
+                }
+                finally
+                {
+                    setter.Clear();
+                    setter.SetMasterScope();
+                }
+            }
+
             return Results.Ok(new { tenant.Id, tenant.TradeName, tenant.Slug, tenant.SegmentCode, status = tenant.Status.ToString() });
         });
 
@@ -1102,7 +1278,7 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.Tenants, PermissionAction.Edit, ct);
             if (err is not null)
                 return err;
 
@@ -1129,11 +1305,13 @@ public static class PitakoV1Endpoints
             Guid id,
             ApiSecurityGuard guard,
             ITenantRepository tenantRepo,
+            UserAuthorizationService userAuth,
+            Pitako.Api.Realtime.PitakoRealtimeConnectionRegistry realtimeRegistry,
             ITenantContextSetter setter,
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.Tenants, PermissionAction.Delete, ct);
             if (err is not null)
                 return err;
 
@@ -1149,6 +1327,10 @@ public static class PitakoV1Endpoints
             setter.SetTenant(tenant.Id, TenantResolutionSource.BackgroundJob);
             try
             {
+                // Desativa usuários vinculados e revoga sessões/SignalR antes da remoção, preservando histórico e auditoria.
+                var reason = $"Estabelecimento '{tenant.TradeName}' ({tenant.Slug}) excluído pelo Painel Master.";
+                await userAuth.RevokeAllTenantSessionsAsync(tenant.Id, user!.Id, reason, deactivateUsers: true, http.Connection.RemoteIpAddress?.ToString(), ct);
+                await realtimeRegistry.DisconnectTenantAsync(tenant.Id, reason, ct);
                 await tenantRepo.RemoveWithChildrenAsync(tenant, ct);
             }
             finally
@@ -1166,7 +1348,7 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.View, ct);
             if (err is not null) return err;
             return ToHttp(await ops.GetOverviewIndicatorsAsync(user!, ct));
         });
@@ -1178,7 +1360,7 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.View, ct);
             if (err is not null) return err;
 
             var masked = (await settingRepo.FindByKeyAsync(PitakoBotTrainingHelper.GlobalAiMaskedSettingKey, ct))?.Value;
@@ -1199,10 +1381,10 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.Administer, ct);
             if (err is not null) return err;
 
-            var actorGuard = MasterActorGuard.EnsureMasterPermission(user!, PermissionAction.Edit);
+            var actorGuard = MasterActorGuard.EnsureMasterPermission(user!, PermissionAction.Administer);
             if (actorGuard.IsFailure)
                 return ApiSecurityGuard.ProblemFromError(actorGuard.Error);
 
@@ -1231,7 +1413,7 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.View, ct);
             if (err is not null) return err;
 
             var dbUrl = (await settingRepo.FindByKeyAsync(PitakoBotTrainingHelper.GlobalWaBridgeUrlKey, ct))?.Value;
@@ -1259,10 +1441,10 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.Administer, ct);
             if (err is not null) return err;
 
-            var actorGuard = MasterActorGuard.EnsureMasterPermission(user!, PermissionAction.Edit);
+            var actorGuard = MasterActorGuard.EnsureMasterPermission(user!, PermissionAction.Administer);
             if (actorGuard.IsFailure)
                 return ApiSecurityGuard.ProblemFromError(actorGuard.Error);
 
@@ -1307,7 +1489,7 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.Administer, ct);
             if (err is not null) return err;
 
             var actorGuard = MasterActorGuard.EnsureMasterPermission(user!, PermissionAction.Administer);
@@ -1331,11 +1513,60 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.View, ct);
             if (err is not null)
                 return err;
 
             return Results.Ok(await MasterSegmentCatalogStore.GetEffectiveSegmentsAsync(settingRepo, ct));
+        });
+
+        master.MapGet("/security-audit-logs", async (
+            UserScope? scope,
+            Guid? tenantId,
+            SecurityEventType? eventType,
+            string? search,
+            ApiSecurityGuard guard,
+            ISecurityAuditRepository auditRepo,
+            HttpContext http,
+            CancellationToken ct,
+            int page = 1,
+            int pageSize = 20) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            if (err is not null) return err;
+
+            if (!user!.HasPermission(SystemModules.Security, PermissionAction.View) &&
+                !user.HasPermission(SystemModules.MasterPanel, PermissionAction.Administer))
+            {
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Security.AuditViewForbidden", "Permissão insuficiente para consultar logs de auditoria."));
+            }
+
+            var safePage = Math.Max(1, page);
+            var safeSize = Math.Clamp(pageSize <= 0 ? 20 : pageSize, 1, 100);
+            var (items, total) = await auditRepo.SearchAsync(scope, tenantId, eventType, search, safePage, safeSize, ct);
+            var totalPages = Math.Max(1, (int)Math.Ceiling(total / (double)safeSize));
+
+            return Results.Ok(new
+            {
+                items = items.Select(a => new
+                {
+                    a.Id,
+                    eventType = a.EventType.ToString(),
+                    scope = a.Scope?.ToString(),
+                    a.TenantId,
+                    a.ActorUserId,
+                    a.TargetUserId,
+                    a.Email,
+                    a.IpAddress,
+                    a.Succeeded,
+                    a.ActionDescription,
+                    a.OccurredAtUtc
+                }),
+                page = safePage,
+                pageSize = safeSize,
+                totalCount = total,
+                totalPages
+            });
         });
 
         master.MapPost("/segments", async (
@@ -1346,7 +1577,7 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.Tenants, PermissionAction.Create, ct);
             if (err is not null)
                 return err;
 
@@ -1362,7 +1593,7 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.Tenants, PermissionAction.Edit, ct);
             if (err is not null)
                 return err;
 
@@ -1377,7 +1608,7 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.Tenants, PermissionAction.Delete, ct);
             if (err is not null)
                 return err;
 
@@ -1661,6 +1892,112 @@ public static class PitakoV1Endpoints
         });
     }
 
+    private static (DateTimeOffset? DueDateUtc, int DaysUntilDue, bool IsTrial, bool IsDelinquent) EvaluateSubscriptionWindow(
+        Subscription? latestSub,
+        CommercialPlan? plan,
+        DateTimeOffset utcNow)
+    {
+        var openInvoice = latestSub?.Invoices
+            .Where(i => i.Status is InvoiceStatus.Overdue or InvoiceStatus.Pending)
+            .OrderBy(i => i.DueDateUtc)
+            .FirstOrDefault();
+        var dueDateUtc = latestSub is null
+            ? (DateTimeOffset?)null
+            : latestSub.Status == SubscriptionStatus.Trialing
+                ? (latestSub.TrialEndsAtUtc ?? latestSub.CurrentPeriodEndUtc)
+                : (openInvoice?.DueDateUtc ?? latestSub.CurrentPeriodEndUtc);
+        var daysUntilDue = dueDateUtc.HasValue ? (int)Math.Ceiling((dueDateUtc.Value - utcNow).TotalDays) : 0;
+        var isTrial = latestSub?.Status == SubscriptionStatus.Trialing ||
+            (plan is not null && plan.Code.Contains("free-teste", StringComparison.OrdinalIgnoreCase));
+        var isDelinquent = latestSub is not null &&
+            (latestSub.Status is SubscriptionStatus.PastDue or SubscriptionStatus.Suspended ||
+             (dueDateUtc.HasValue && dueDateUtc.Value <= utcNow && latestSub.Status != SubscriptionStatus.Cancelled));
+
+        return (dueDateUtc, daysUntilDue, isTrial, isDelinquent);
+    }
+
+    private static bool MatchesDelinquencyFilter(
+        Subscription sub,
+        CommercialPlan? plan,
+        string cleanDelinq,
+        DateTimeOffset utcNow)
+    {
+        var (_, daysUntilDue, isTrial, isDelinquent) = EvaluateSubscriptionWindow(sub, plan, utcNow);
+        return cleanDelinq switch
+        {
+            "delinquent" => isDelinquent,
+            "suspended" => sub.Status == SubscriptionStatus.Suspended,
+            "trial" => isTrial,
+            "expiring" => !isDelinquent && daysUntilDue <= 7,
+            "ok" => !isDelinquent && !isTrial && daysUntilDue > 7,
+            _ => true
+        };
+    }
+
+    private static object BuildCustomerSummaryDto(
+        MasterCustomerAccount c,
+        IReadOnlyDictionary<Guid, Subscription> latestSubByCustomer,
+        IReadOnlyDictionary<Guid, CommercialPlan> plans,
+        DateTimeOffset utcNow)
+    {
+        latestSubByCustomer.TryGetValue(c.Id, out var latestSub);
+        var plan = latestSub is not null && plans.TryGetValue(latestSub.PlanId, out var pl) ? pl : null;
+        var (dueDateUtc, daysUntilDue, isTrial, isDelinquent) = EvaluateSubscriptionWindow(latestSub, plan, utcNow);
+
+        return new
+        {
+            c.Id,
+            customerName = c.Name,
+            document = c.DocumentNumber,
+            c.BillingEmail,
+            c.Phone,
+            status = c.Status.ToString(),
+            planId = plan?.Id,
+            planName = plan?.Name ?? "—",
+            billingCycle = plan?.BillingCycle.ToString() ?? "Monthly",
+            subscriptionId = latestSub?.Id,
+            subscriptionStatus = latestSub?.Status.ToString() ?? "None",
+            dueDateUtc,
+            trialEndsAtUtc = latestSub?.TrialEndsAtUtc,
+            daysUntilDue,
+            isTrial,
+            isDelinquent,
+            suspensionReason = latestSub?.SuspensionReason
+        };
+    }
+
+    private static object BuildEstablishmentSummaryDto(
+        Tenant t,
+        IReadOnlySet<Guid> customAiTenants,
+        IReadOnlyDictionary<Guid, StoreVisualSummary> visuals,
+        IReadOnlyDictionary<Guid, MasterCustomerAccount> customerMap)
+    {
+        visuals.TryGetValue(t.Id, out var vis);
+        var logoUrl = !string.IsNullOrWhiteSpace(vis?.PublishedLogoUrl)
+            ? vis!.PublishedLogoUrl
+            : vis?.DraftLogoUrl;
+        var customerName = t.CustomerAccountId.HasValue && customerMap.TryGetValue(t.CustomerAccountId.Value, out var owner)
+            ? owner.Name
+            : null;
+
+        return new
+        {
+            t.Id,
+            t.CustomerAccountId,
+            customerName,
+            t.TradeName,
+            t.LegalName,
+            t.Slug,
+            t.SegmentCode,
+            cnpj = t.Cnpj.Formatted,
+            cnpjDigits = t.Cnpj.Digits,
+            status = t.Status.ToString(),
+            hasCustomAiKey = customAiTenants.Contains(t.Id),
+            logoUrl,
+            primaryColorHex = vis?.PrimaryColorHex ?? "#E11D48"
+        };
+    }
+
     private static async Task<IResult> CreateEstablishmentUserFromMasterAsync(
         Guid tenantId,
         CreateStoreUserReq req,
@@ -1781,7 +2118,7 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.Tenants, PermissionAction.Create, ct);
             if (err is not null)
                 return err;
 
@@ -3331,10 +3668,39 @@ public static class PitakoV1Endpoints
             .Select(mod => new ModulePermissionGrant(mod, selected.Contains(mod) ? PermissionAction.All : PermissionAction.None))
             .ToList();
     }
+
+    private static void AppendRefreshTokenCookie(HttpContext http, string refreshToken, DateTimeOffset expiresAtUtc)
+    {
+        if (string.IsNullOrWhiteSpace(refreshToken))
+            return;
+
+        http.Response.Cookies.Append("pitako_refresh_token", refreshToken, new CookieOptions
+        {
+            HttpOnly = true,
+            Secure = http.Request.IsHttps,
+            SameSite = SameSiteMode.Lax,
+            Expires = expiresAtUtc,
+            Path = "/api/v1/auth",
+            IsEssential = true
+        });
+    }
+
+    private static void ClearRefreshTokenCookie(HttpContext http)
+    {
+        http.Response.Cookies.Delete("pitako_refresh_token", new CookieOptions
+        {
+            HttpOnly = true,
+            Secure = http.Request.IsHttps,
+            SameSite = SameSiteMode.Lax,
+            Path = "/api/v1/auth"
+        });
+    }
 }
 
 public sealed record SaasLoginReq(string Email, string Password);
 public sealed record StoreLoginReq(string StoreSlug, string Email, string Password);
+public sealed record RefreshSessionReq(string? RefreshToken = null);
+public sealed record LogoutSessionReq(string? RefreshToken = null);
 public sealed record PasswordRecoveryReq(string Email, string? StoreSlug = null, string? WebBaseUrl = null);
 public sealed record CompletePasswordResetReq(string Token, string NewPassword);
 public sealed record SaveEmailSmtpReq(string Host, int Port, bool UseSsl, string Username, string? Password, string FromEmail, string FromName, string PublicWebBaseUrl, string? ProviderMode = null, string? HttpApiKeyOrUrl = null);

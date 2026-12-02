@@ -118,6 +118,38 @@ public sealed class ReportDataset
             (rows ?? []).Select(r => (IReadOnlyList<string>)r.ToList()).ToList(),
             kpis is null ? new Dictionary<string, decimal>() : new Dictionary<string, decimal>(kpis)));
     }
+
+    /// <summary>
+    /// Conjunto tabular consolidado exclusivamente para relatórios executivos/financeiros da operadora SaaS no Painel Master.
+    /// </summary>
+    public static Result<ReportDataset> CreateMasterSaaS(
+        ReportCategory category,
+        string reportTitle,
+        DateTimeOffset periodStartUtc,
+        DateTimeOffset periodEndUtc,
+        DateTimeOffset generatedAtUtc,
+        IReadOnlyList<string> columns,
+        IReadOnlyList<IReadOnlyList<string>> rows,
+        IReadOnlyDictionary<string, decimal>? kpis = null)
+    {
+        if (string.IsNullOrWhiteSpace(reportTitle))
+            return Result.Failure<ReportDataset>(Error.Validation("Report.TitleRequired", "Título do relatório é obrigatório."));
+        if (columns is null || columns.Count == 0)
+            return Result.Failure<ReportDataset>(Error.Validation("Report.ColumnsRequired", "Relatório deve possuir ao menos uma coluna."));
+
+        return Result.Success(new ReportDataset(
+            Guid.Empty,
+            category,
+            reportTitle.Trim(),
+            "PITAKO Tecnologia SaaS",
+            "Painel Master Corporativo",
+            periodStartUtc,
+            periodEndUtc,
+            generatedAtUtc,
+            columns.ToList(),
+            (rows ?? []).Select(r => (IReadOnlyList<string>)r.ToList()).ToList(),
+            kpis is null ? new Dictionary<string, decimal>() : new Dictionary<string, decimal>(kpis)));
+    }
 }
 
 /// <summary>

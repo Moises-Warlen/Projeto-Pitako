@@ -119,6 +119,12 @@ public partial class Program
 
         await app.Services.EnsureDatabaseInitializedAsync(useSqlite);
 
+        using (var migScope = app.Services.CreateScope())
+        {
+            var emailSvc = migScope.ServiceProvider.GetRequiredService<PitakoEmailService>();
+            await emailSvc.MigrateLegacyNotificationsAsync();
+        }
+
         await PitakoDevDemoSeeder.BootstrapProductionMasterIfConfiguredAsync(app.Services, app.Configuration);
 
         if (app.Configuration.GetValue<bool>("SeedDemoData") &&

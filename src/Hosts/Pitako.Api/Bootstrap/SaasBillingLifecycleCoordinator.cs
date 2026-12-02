@@ -1,9 +1,11 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Pitako.Api.Endpoints;
+using Pitako.Api.Realtime;
 using Pitako.Api.Services;
 using Pitako.Modules.MasterPanel.Application.Abstractions;
 using Pitako.Modules.MasterPanel.Domain;
+using Pitako.Modules.Security.Application.Services;
 using Pitako.Modules.Tenants.Application.Abstractions;
 using Pitako.Modules.Tenants.Domain;
 using Pitako.MultiTenancy;
@@ -16,12 +18,14 @@ public sealed record SaasBillingSweepSummary(
     int WarningsSentToday,
     int AutoBlockedSubscriptions,
     int AutoBlockedStores,
-    int TrialExpiredBlocked);
+    int TrialExpiredBlocked,
+    int IssuedRecurringInvoices = 0);
 
 /// <summary>
-/// Executa varredura diária de assinaturas SaaS:
-/// - Faltando 7 dias para vencer: envia aviso diário por e-mail até o vencimento;
-/// - Vencido há 2 dias sem confirmação de pagamento: bloqueia assinatura + lojas e envia e-mail de bloqueio;
+/// Executa varredura diária de assinaturas SaaS em fuso BRT (America/Sao_Paulo):
+/// - Emissão pré-vencimento (D-10) idempotente de faturas recorrentes;
+/// - Aviso diário por e-mail + in-app na régua (D-7, D-3, D-0 até o bloqueio);
+/// - Vencido há D+N dias (carência da assinatura ou padrão 2d): bloqueia assinatura + lojas, revoga sessões/SignalR e envia e-mail;
 /// - Plano Free Teste 7 dias: envia aviso diário e bloqueia automático ao expirar (renovável só pelo Admin Master).
 /// </summary>
 public sealed class SaasBillingLifecycleCoordinator(
@@ -30,34 +34,65 @@ public sealed class SaasBillingLifecycleCoordinator(
     ICommercialPlanRepository planRepo,
     ITenantRepository tenantRepo,
     IGlobalSettingRepository settingRepo,
+    IBillingNotificationRepository notificationRepo,
+    UserAuthorizationService userAuthService,
+    PitakoRealtimeConnectionRegistry realtimeRegistry,
     PitakoEmailService emailSvc,
+    IConfiguration configuration,
     IClock clock)
 {
+    private static readonly TimeZoneInfo SaoPauloTimeZone = ResolveSaoPauloTimeZone();
+
+    private static TimeZoneInfo ResolveSaoPauloTimeZone()
+    {
+        foreach (var id in new[] { "America/Sao_Paulo", "E. South America Standard Time" })
+        {
+            try { return TimeZoneInfo.FindSystemTimeZoneById(id); } catch { }
+        }
+        return TimeZoneInfo.CreateCustomTimeZone("BRT", TimeSpan.FromHours(-3), "Horário de Brasília (BRT)", "BRT");
+    }
+
+    private static DateTimeOffset ToBrt(DateTimeOffset utcNow) => TimeZoneInfo.ConvertTime(utcNow, SaoPauloTimeZone);
+
     public async Task<SaasBillingSweepSummary> RunSweepAsync(int gracePeriodDaysBeforeBlock = 2, CancellationToken ct = default)
     {
+        if (string.Equals(configuration["Billing:AutoSweepEnabled"], "false", StringComparison.OrdinalIgnoreCase))
+            return new SaasBillingSweepSummary(0, 0, 0, 0, 0, 0);
+
         var utcNow = clock.UtcNow;
-        var todayKey = utcNow.ToString("yyyyMMdd");
+        var brtNow = ToBrt(utcNow);
+        var todayKey = brtNow.ToString("yyyyMMdd");
         var subs = await subRepo.ListAllAsync(ct);
         var customers = (await customerRepo.ListAllAsync(ct)).ToDictionary(c => c.Id);
         var plans = (await planRepo.ListAllAsync(false, ct)).ToDictionary(p => p.Id);
         var tenants = await tenantRepo.ListAllAsync(ct);
 
         var newlyOverdue = 0;
+        var issuedRecurring = 0;
         var warningsSent = 0;
         var blockedSubs = 0;
         var blockedStores = 0;
         var trialExpiredBlocked = 0;
+        var suspendedTenantsToRevoke = new List<(Guid TenantId, string Reason)>();
 
         foreach (var sub in subs)
         {
             if (sub.Status is SubscriptionStatus.Cancelled)
                 continue;
 
-            newlyOverdue += sub.RefreshOverdueInvoices(utcNow);
             customers.TryGetValue(sub.CustomerAccountId, out var cust);
             plans.TryGetValue(sub.PlanId, out var plan);
             var customerName = cust?.Name ?? "Cliente PITAKO";
             var customerEmail = cust?.BillingEmail;
+
+            // Emissão automática pré-vencimento (D-10) com idempotência por período
+            if (plan is not null && !plan.Code.Contains("enterprise", StringComparison.OrdinalIgnoreCase))
+            {
+                if (sub.EnsureRecurringInvoiceForPeriod(plan, utcNow, leadDays: 10) is not null)
+                    issuedRecurring++;
+            }
+
+            newlyOverdue += sub.RefreshOverdueInvoices(utcNow);
 
             // 1. Free Teste / Trialing
             if (sub.Status == SubscriptionStatus.Trialing)
@@ -65,38 +100,49 @@ public sealed class SaasBillingLifecycleCoordinator(
                 var trialEnd = sub.TrialEndsAtUtc ?? sub.CurrentPeriodEndUtc;
                 if (trialEnd <= utcNow)
                 {
-                    var suspendRes = sub.Suspend("Período Free Teste de 7 dias expirado (renovável somente pelo Administrador Master).", utcNow);
+                    const string trialReason = "Período Free Teste de 7 dias expirado (renovável somente pelo Administrador Master).";
+                    var suspendRes = sub.Suspend(trialReason, utcNow);
                     if (suspendRes.IsSuccess)
                     {
                         blockedSubs++;
                         trialExpiredBlocked++;
                         cust?.Suspend();
-                        blockedStores += SuspendCustomerStores(tenants, sub.CustomerAccountId);
+                        var newlySuspended = SuspendCustomerStores(tenants, sub.CustomerAccountId);
+                        blockedStores += newlySuspended.Count;
+                        foreach (var tid in newlySuspended)
+                            suspendedTenantsToRevoke.Add((tid, trialReason));
 
-                        if (!string.IsNullOrWhiteSpace(customerEmail) && await TryAcquireNoticeOnceAsync($"BILLING_TRIAL_EXP_{sub.Id}_{trialEnd:yyyyMMdd}", "Aviso expiração Free Teste", utcNow, ct))
+                        var trialDateKey = $"{ToBrt(trialEnd):yyyyMMdd}";
+                        if (await CanSendNoticeOnceAsync(sub.Id, "BillingTrialExpired", trialDateKey, $"BILLING_TRIAL_EXP_{sub.Id}_{trialDateKey}", ct))
                         {
-                            await emailSvc.SendAsync(
-                                customerEmail,
-                                "Seu período Free Teste de 7 dias expirou — Acesso suspenso",
-                                $"Olá {customerName}!\n\nSeu período de avaliação gratuita (Plano {plan?.Name ?? "Free Teste"}) encerrou em {trialEnd:dd/MM/yyyy} e o acesso foi bloqueado automaticamente.\n\nPara contratar um plano definitivo ou solicitar uma renovação excepcional do teste ao Administrador Master do SaaS, entre em contato com o suporte.",
-                                kind: "BillingTrialExpired",
-                                ct: ct);
+                            var subject = "Seu período Free Teste de 7 dias expirou — Acesso suspenso";
+                            var body = $"Olá {customerName}!\n\nSeu período de avaliação gratuita (Plano {plan?.Name ?? "Free Teste"}) encerrou em {ToBrt(trialEnd):dd/MM/yyyy} e o acesso foi bloqueado automaticamente.\n\nPara contratar um plano definitivo ou solicitar uma renovação excepcional do teste ao Administrador Master do SaaS, entre em contato com o suporte.";
+                            if (!string.IsNullOrWhiteSpace(customerEmail))
+                                await emailSvc.SendAsync(customerEmail, subject, body, kind: "BillingTrialExpired", ct: ct);
+
+                            await notificationRepo.AddAsync(BillingNotificationRecord.CreateInAppNotice(
+                                sub.Id, null, sub.CustomerAccountId, "BillingTrialExpired", trialDateKey,
+                                $"{customerName}: Free Teste expirado e bloqueado", body, utcNow), ct);
+                            sub.MarkDueNoticeSent($"TRIAL_EXP_{trialDateKey}", null, utcNow);
                             warningsSent++;
                         }
                     }
                     continue;
                 }
 
-                var daysLeftTrial = Math.Ceiling((trialEnd - utcNow).TotalDays);
-                if (daysLeftTrial <= 7 && !string.IsNullOrWhiteSpace(customerEmail) &&
-                    await TryAcquireNoticeOnceAsync($"BILLING_DAILY_WARN_{sub.Id}_{todayKey}", "Aviso diário expiração teste", utcNow, ct))
+                var daysLeftTrial = (int)Math.Ceiling((ToBrt(trialEnd).Date - brtNow.Date).TotalDays);
+                if (daysLeftTrial <= 7 &&
+                    await CanSendNoticeOnceAsync(sub.Id, "BillingExpiringWarning", todayKey, $"BILLING_DAILY_WARN_{sub.Id}_{todayKey}", ct))
                 {
-                    await emailSvc.SendAsync(
-                        customerEmail,
-                        $"Aviso: faltam {(int)Math.Max(1, daysLeftTrial)} dia(s) para expirar seu Free Teste",
-                        $"Olá {customerName}!\n\nFaltam {(int)Math.Max(1, daysLeftTrial)} dia(s) para vencer seu período gratuito ({trialEnd:dd/MM/yyyy}).\n\nEscolha seu plano mensal, semestral ou anual com o time PITAKO para evitar interrupção do acesso.",
-                        kind: "BillingExpiringWarning",
-                        ct: ct);
+                    var subject = $"Aviso: faltam {Math.Max(1, daysLeftTrial)} dia(s) para expirar seu Free Teste";
+                    var body = $"Olá {customerName}!\n\nFaltam {Math.Max(1, daysLeftTrial)} dia(s) para vencer seu período gratuito ({ToBrt(trialEnd):dd/MM/yyyy}).\n\nEscolha seu plano mensal, semestral ou anual com o time PITAKO para evitar interrupção do acesso.";
+                    if (!string.IsNullOrWhiteSpace(customerEmail))
+                        await emailSvc.SendAsync(customerEmail, subject, body, kind: "BillingExpiringWarning", ct: ct);
+
+                    await notificationRepo.AddAsync(BillingNotificationRecord.CreateInAppNotice(
+                        sub.Id, null, sub.CustomerAccountId, "BillingExpiringWarning", todayKey,
+                        $"{customerName}: Free Teste vence em {Math.Max(1, daysLeftTrial)}d", body, utcNow), ct);
+                    sub.MarkDueNoticeSent($"TRIAL_{todayKey}", null, utcNow);
                     warningsSent++;
                 }
                 continue;
@@ -111,45 +157,60 @@ public sealed class SaasBillingLifecycleCoordinator(
                     .FirstOrDefault();
 
                 var dueDate = oldestOpenInvoice?.DueDateUtc ?? sub.CurrentPeriodEndUtc;
-                var graceDays = Math.Max(0, gracePeriodDaysBeforeBlock);
+                var effectiveGrace = sub.GracePeriodDays > 0 ? sub.GracePeriodDays : Math.Max(0, gracePeriodDaysBeforeBlock);
+                var dueBrt = ToBrt(dueDate);
 
-                if (dueDate.AddDays(graceDays) <= utcNow)
+                if (dueDate.AddDays(effectiveGrace) <= utcNow)
                 {
-                    var suspendRes = sub.Suspend($"Bloqueio automático após {graceDays} dias de vencimento em {dueDate:dd/MM/yyyy}.", utcNow);
+                    var blockReason = $"Bloqueio automático após {effectiveGrace} dias de vencimento em {dueBrt:dd/MM/yyyy}.";
+                    var suspendRes = sub.Suspend(blockReason, utcNow);
                     if (suspendRes.IsSuccess)
                     {
                         blockedSubs++;
                         cust?.Suspend();
-                        blockedStores += SuspendCustomerStores(tenants, sub.CustomerAccountId);
+                        var newlySuspended = SuspendCustomerStores(tenants, sub.CustomerAccountId);
+                        blockedStores += newlySuspended.Count;
+                        foreach (var tid in newlySuspended)
+                            suspendedTenantsToRevoke.Add((tid, blockReason));
 
-                        if (!string.IsNullOrWhiteSpace(customerEmail) &&
-                            await TryAcquireNoticeOnceAsync($"BILLING_BLOCKED_{sub.Id}_{dueDate:yyyyMMdd}", "Aviso bloqueio automático 2d", utcNow, ct))
+                        var dueDateKey = $"{dueBrt:yyyyMMdd}";
+                        if (await CanSendNoticeOnceAsync(sub.Id, "BillingAutoBlocked", dueDateKey, $"BILLING_BLOCKED_{sub.Id}_{dueDateKey}", ct))
                         {
-                            await emailSvc.SendAsync(
-                                customerEmail,
-                                "Acesso bloqueado automaticamente — Fatura vencida",
-                                $"Olá {customerName}!\n\nSua assinatura do plano {plan?.Name ?? "PITAKO"} venceu em {dueDate:dd/MM/yyyy} e, após {graceDays} dias sem confirmação de pagamento, o sistema bloqueou automaticamente o acesso às lojas.\n\nRegularize o pagamento junto ao financeiro do SaaS para reativação imediata.",
-                                kind: "BillingAutoBlocked",
-                                ct: ct);
+                            var subject = "Acesso bloqueado automaticamente — Fatura vencida";
+                            var body = $"Olá {customerName}!\n\nSua assinatura do plano {plan?.Name ?? "PITAKO"} venceu em {dueBrt:dd/MM/yyyy} e, após {effectiveGrace} dias sem confirmação de pagamento, o sistema bloqueou automaticamente o acesso às lojas.\n\nRegularize o pagamento junto ao financeiro do SaaS para reativação imediata.";
+                            if (!string.IsNullOrWhiteSpace(customerEmail))
+                                await emailSvc.SendAsync(customerEmail, subject, body, kind: "BillingAutoBlocked", ct: ct);
+
+                            await notificationRepo.AddAsync(BillingNotificationRecord.CreateInAppNotice(
+                                sub.Id, oldestOpenInvoice?.Id, sub.CustomerAccountId, "BillingAutoBlocked", dueDateKey,
+                                $"{customerName}: bloqueado por inadimplência (D+{effectiveGrace})", body, utcNow), ct);
+                            sub.MarkDueNoticeSent($"BLOCKED_{dueDateKey}", null, utcNow);
                             warningsSent++;
                         }
                     }
                     continue;
                 }
 
-                var daysUntilDue = Math.Ceiling((dueDate - utcNow).TotalDays);
-                if (daysUntilDue <= 7 && !string.IsNullOrWhiteSpace(customerEmail) &&
-                    await TryAcquireNoticeOnceAsync($"BILLING_DAILY_WARN_{sub.Id}_{todayKey}", "Aviso diário vencimento", utcNow, ct))
+                var daysUntilDue = (int)Math.Ceiling((dueBrt.Date - brtNow.Date).TotalDays);
+                if (daysUntilDue <= 7 &&
+                    await CanSendNoticeOnceAsync(sub.Id, "BillingExpiringWarning", todayKey, $"BILLING_DAILY_WARN_{sub.Id}_{todayKey}", ct))
                 {
+                    var noticeTag = daysUntilDue <= 0 ? "D-0" : daysUntilDue <= 3 ? "D-3" : "D-7";
                     var subject = daysUntilDue <= 0
                         ? "URGENTE: sua assinatura PITAKO venceu — pague hoje para evitar bloqueio"
-                        : $"Aviso: faltam {(int)Math.Max(1, daysUntilDue)} dia(s) para vencer sua assinatura PITAKO";
+                        : $"Aviso ({noticeTag}): faltam {Math.Max(1, daysUntilDue)} dia(s) para vencer sua assinatura PITAKO";
 
                     var body = daysUntilDue <= 0
-                        ? $"Olá {customerName}!\n\nSua assinatura do plano {plan?.Name ?? "PITAKO"} venceu em {dueDate:dd/MM/yyyy}.\n\nSe o pagamento não for confirmado em até {graceDays} dias após o vencimento, o sistema bloqueará o acesso automaticamente.\n\nEntre em contato para confirmar o pagamento."
-                        : $"Olá {customerName}!\n\nSua assinatura do plano {plan?.Name ?? "PITAKO"} vence em {dueDate:dd/MM/yyyy} (faltam {(int)daysUntilDue} dia(s)).\n\nRenove e confirme seu pagamento antes do vencimento para continuar operando sem bloqueios.";
+                        ? $"Olá {customerName}!\n\nSua assinatura do plano {plan?.Name ?? "PITAKO"} venceu em {dueBrt:dd/MM/yyyy}.\n\nSe o pagamento não for confirmado em até {effectiveGrace} dias após o vencimento, o sistema bloqueará o acesso automaticamente.\n\nEntre em contato para confirmar o pagamento."
+                        : $"Olá {customerName}!\n\nSua assinatura do plano {plan?.Name ?? "PITAKO"} vence em {dueBrt:dd/MM/yyyy} (faltam {daysUntilDue} dia(s)).\n\nRenove e confirme seu pagamento antes do vencimento para continuar operando sem bloqueios.";
 
-                    await emailSvc.SendAsync(customerEmail, subject, body, kind: "BillingExpiringWarning", ct: ct);
+                    if (!string.IsNullOrWhiteSpace(customerEmail))
+                        await emailSvc.SendAsync(customerEmail, subject, body, kind: "BillingExpiringWarning", ct: ct);
+
+                    await notificationRepo.AddAsync(BillingNotificationRecord.CreateInAppNotice(
+                        sub.Id, oldestOpenInvoice?.Id, sub.CustomerAccountId, "BillingExpiringWarning", todayKey,
+                        $"{customerName} [{noticeTag}]: {subject}", body, utcNow), ct);
+                    sub.MarkDueNoticeSent($"{noticeTag}_{todayKey}", utcNow.AddDays(1), utcNow);
                     warningsSent++;
                 }
             }
@@ -158,34 +219,55 @@ public sealed class SaasBillingLifecycleCoordinator(
         await subRepo.SaveChangesAsync(ct);
         if (blockedStores > 0)
             await tenantRepo.SaveChangesAsync(ct);
-        await settingRepo.SaveChangesAsync(ct);
+        await notificationRepo.SaveChangesAsync(ct);
 
-        return new SaasBillingSweepSummary(newlyOverdue, warningsSent, blockedSubs, blockedStores, trialExpiredBlocked);
+        foreach (var (tid, reason) in suspendedTenantsToRevoke)
+        {
+            await userAuthService.RevokeAllTenantSessionsAsync(tid, actorUserId: null, reason, deactivateUsers: false, cancellationToken: ct);
+            await realtimeRegistry.DisconnectTenantAsync(tid, reason, ct);
+        }
+
+        return new SaasBillingSweepSummary(newlyOverdue, warningsSent, blockedSubs, blockedStores, trialExpiredBlocked, issuedRecurring);
     }
 
-    private static int SuspendCustomerStores(IReadOnlyList<Tenant> tenants, Guid customerId)
+    private static List<Guid> SuspendCustomerStores(IReadOnlyList<Tenant> tenants, Guid customerId)
     {
-        var count = 0;
+        var suspendedIds = new List<Guid>();
         foreach (var t in tenants)
         {
             if (t.CustomerAccountId == customerId && t.Status is TenantStatus.Trial or TenantStatus.Active)
             {
                 t.Suspend();
-                count++;
+                suspendedIds.Add(t.Id);
             }
         }
-        return count;
+        return suspendedIds;
     }
 
-    private async Task<bool> TryAcquireNoticeOnceAsync(string key, string description, DateTimeOffset now, CancellationToken ct)
+    private async Task<bool> CanSendNoticeOnceAsync(
+        Guid subscriptionId,
+        string noticeKind,
+        string dateKey,
+        string legacySettingKey,
+        CancellationToken ct)
     {
-        var existing = await settingRepo.FindByKeyAsync(key, ct);
-        if (existing is not null)
+        if (await notificationRepo.ExistsNoticeAsync(subscriptionId, noticeKind, dateKey, "Email", ct))
             return false;
 
-        var rec = new GlobalPlatformSetting(Guid.NewGuid(), key, now.ToString("O"), description, false);
-        rec.SetCreatedAudit(now);
-        await settingRepo.AddAsync(rec, ct);
+        if (await notificationRepo.FindByLegacyKeyAsync(legacySettingKey, ct) is not null)
+            return false;
+
+        if (await settingRepo.FindByKeyAsync(legacySettingKey, ct) is not null)
+            return false;
+
+        var marker = BillingNotificationRecord.CreateLegacyMarker(
+            subscriptionId,
+            noticeKind,
+            dateKey,
+            legacySettingKey,
+            $"Marcador diário {noticeKind}",
+            clock.UtcNow);
+        await notificationRepo.AddAsync(marker, ct);
         return true;
     }
 }

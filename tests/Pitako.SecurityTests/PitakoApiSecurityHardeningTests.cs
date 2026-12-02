@@ -383,4 +383,538 @@ public sealed class PitakoApiSecurityHardeningTests : IAsyncLifetime
         var ckJson = await ckRes.Content.ReadFromJsonAsync<JsonElement>();
         Assert.False(ckJson.GetProperty("isPaymentConfirmed").GetBoolean());
     }
+
+    [Fact]
+    public async Task Etapa1_RefreshRotation_Logout_Rbac_OrphanUsers_And_LegacyNotifications_ShouldEnforceStrictly()
+    {
+        // 1. Login SaaS Master -> Refresh Rotation -> Reuse Detection -> Server Logout
+        var masterLoginRes = await _client!.PostAsJsonAsync("/api/v1/auth/login-saas", new
+        {
+            email = "master@pitako.com.br",
+            password = "Master@12345"
+        });
+        Assert.Equal(HttpStatusCode.OK, masterLoginRes.StatusCode);
+        var masterLoginJson = await masterLoginRes.Content.ReadFromJsonAsync<JsonElement>();
+        var initialRefresh = masterLoginJson.GetProperty("refreshToken").GetString()!;
+        Assert.False(string.IsNullOrWhiteSpace(initialRefresh));
+
+        var refreshRes = await _client.PostAsJsonAsync("/api/v1/auth/refresh", new { refreshToken = initialRefresh });
+        Assert.Equal(HttpStatusCode.OK, refreshRes.StatusCode);
+        var refreshJson = await refreshRes.Content.ReadFromJsonAsync<JsonElement>();
+        var rotatedAccess = refreshJson.GetProperty("accessToken").GetString()!;
+        var rotatedRefresh = refreshJson.GetProperty("refreshToken").GetString()!;
+        Assert.NotEqual(initialRefresh, rotatedRefresh);
+
+        // Reuso do refresh antigo -> 401 e invalida sessão atual (/auth/me -> 401)
+        var reuseRes = await _client.PostAsJsonAsync("/api/v1/auth/refresh", new { refreshToken = initialRefresh });
+        Assert.Equal(HttpStatusCode.Unauthorized, reuseRes.StatusCode);
+
+        using (var meAfterReuseReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/auth/me"))
+        {
+            meAfterReuseReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", rotatedAccess);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await _client.SendAsync(meAfterReuseReq)).StatusCode);
+        }
+
+        // Novo login Master + Logoff efetivo no servidor
+        var masterLogin2 = await _client.PostAsJsonAsync("/api/v1/auth/login-saas", new
+        {
+            email = "master@pitako.com.br",
+            password = "Master@12345"
+        });
+        Assert.Equal(HttpStatusCode.OK, masterLogin2.StatusCode);
+        var masterJson2 = await masterLogin2.Content.ReadFromJsonAsync<JsonElement>();
+        var masterAccess2 = masterJson2.GetProperty("accessToken").GetString()!;
+        var masterRefresh2 = masterJson2.GetProperty("refreshToken").GetString()!;
+
+        using (var logoutReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/auth/logout"))
+        {
+            logoutReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterAccess2);
+            logoutReq.Content = JsonContent.Create(new { refreshToken = masterRefresh2 });
+            Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(logoutReq)).StatusCode);
+        }
+
+        using (var meAfterLogout = new HttpRequestMessage(HttpMethod.Get, "/api/v1/auth/me"))
+        {
+            meAfterLogout.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterAccess2);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await _client.SendAsync(meAfterLogout)).StatusCode);
+        }
+
+        // Login fresco de MasterAdministrator para as etapas seguintes
+        var freshMasterRes = await _client.PostAsJsonAsync("/api/v1/auth/login-saas", new
+        {
+            email = "master@pitako.com.br",
+            password = "Master@12345"
+        });
+        var masterToken = (await freshMasterRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        // 2. RBAC granular no Painel Master: SaasRole.Support não pode alterar email/AI settings, sweep nem ver logs de auditoria
+        using (var scope = _app!.Services.CreateScope())
+        {
+            var sp = scope.ServiceProvider;
+            sp.GetRequiredService<ITenantContextSetter>().SetMasterScope();
+            var userRepo = sp.GetRequiredService<IUserRepository>();
+            var userAuth = sp.GetRequiredService<UserAuthorizationService>();
+            var masterUser = (await userRepo.FindByEmailAsync(UserScope.Saas, null, "MASTER@PITAKO.COM.BR"))!;
+            var sup = await userAuth.CreateSaasUserAsync(masterUser, "Suporte SaaS", "suporte.saas@pitako.com.br", "Support@12345", SaasRole.Support);
+            Assert.True(sup.IsSuccess);
+        }
+
+        var supLogin = await _client.PostAsJsonAsync("/api/v1/auth/login-saas", new
+        {
+            email = "suporte.saas@pitako.com.br",
+            password = "Support@12345"
+        });
+        Assert.Equal(HttpStatusCode.OK, supLogin.StatusCode);
+        var supToken = (await supLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        using (var auditDeny = new HttpRequestMessage(HttpMethod.Get, "/api/v1/master/security-audit-logs"))
+        {
+            auditDeny.Headers.Authorization = new AuthenticationHeaderValue("Bearer", supToken);
+            Assert.Equal(HttpStatusCode.Forbidden, (await _client.SendAsync(auditDeny)).StatusCode);
+        }
+
+        using (var sweepDeny = new HttpRequestMessage(HttpMethod.Post, "/api/v1/master/billing/sweep-delinquency"))
+        {
+            sweepDeny.Headers.Authorization = new AuthenticationHeaderValue("Bearer", supToken);
+            Assert.Equal(HttpStatusCode.Forbidden, (await _client.SendAsync(sweepDeny)).StatusCode);
+        }
+
+        using (var auditAllow = new HttpRequestMessage(HttpMethod.Get, "/api/v1/master/security-audit-logs"))
+        {
+            auditAllow.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(auditAllow)).StatusCode);
+        }
+
+        // 3. Exclusão de loja desativa usuários órfãos + revoga sessões mantendo histórico & auditoria
+        var loginB = await _client.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "loja-b",
+            email = "admin@lojab.com",
+            password = "StoreB@123"
+        });
+        Assert.Equal(HttpStatusCode.OK, loginB.StatusCode);
+        var tokenB = (await loginB.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        using (var delResReq = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/master/establishments/{_tenantBId}"))
+        {
+            delResReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            var delRes = await _client.SendAsync(delResReq);
+            Assert.Equal(HttpStatusCode.OK, delRes.StatusCode);
+        }
+
+        using (var afterDeleteB = new HttpRequestMessage(HttpMethod.Get, "/api/v1/auth/me"))
+        {
+            afterDeleteB.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenB);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await _client.SendAsync(afterDeleteB)).StatusCode);
+        }
+
+        using (var scope = _app.Services.CreateScope())
+        {
+            var sp = scope.ServiceProvider;
+            sp.GetRequiredService<ITenantContextSetter>().SetTenant(_tenantBId, TenantResolutionSource.BackgroundJob);
+            var userRepo = sp.GetRequiredService<IUserRepository>();
+            var users = await userRepo.ListByTenantAsync(_tenantBId);
+            Assert.Single(users);
+            Assert.False(users[0].IsActive);
+            Assert.All(users[0].Sessions, s => Assert.NotNull(s.RevokedAtUtc));
+        }
+
+        // 4. Migração idempotente de notificações legadas (global_settings -> billing_notifications) preserva e-mails e marcadores antigos
+        var legacyOutboxId = Guid.NewGuid();
+        var longSegmentJson = new string('A', 2500);
+        using (var scope = _app.Services.CreateScope())
+        {
+            var sp = scope.ServiceProvider;
+            var settingRepo = sp.GetRequiredService<Pitako.Modules.MasterPanel.Application.Abstractions.IGlobalSettingRepository>();
+            var outboxPayload = JsonSerializer.Serialize(new[]
+            {
+                new Pitako.Api.Services.EmailOutboxEntry(
+                    legacyOutboxId,
+                    DateTimeOffset.UtcNow.AddDays(-2),
+                    "legado@loja.com.br",
+                    "Aviso antigo preservado",
+                    "Corpo legado completo",
+                    "BillingNotice",
+                    "Sent:SMTP")
+            }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+            var outboxSetting = new GlobalPlatformSetting(Guid.NewGuid(), "email:outbox", outboxPayload, "Legado Outbox", false);
+            outboxSetting.SetCreatedAudit(DateTimeOffset.UtcNow);
+            await settingRepo.AddAsync(outboxSetting);
+
+            var dailyKey = $"billing_daily_warn_{Guid.NewGuid():N}_2026-12-01";
+            var dailySetting = new GlobalPlatformSetting(Guid.NewGuid(), dailyKey, "Aviso enviado", "Marcador legado", false);
+            dailySetting.SetCreatedAudit(DateTimeOffset.UtcNow);
+            await settingRepo.AddAsync(dailySetting);
+
+            var customSeg = new GlobalPlatformSetting(Guid.NewGuid(), "master.custom_segments", longSegmentJson, "Segmentos customizados", false);
+            customSeg.SetCreatedAudit(DateTimeOffset.UtcNow);
+            await settingRepo.AddAsync(customSeg);
+            await settingRepo.SaveChangesAsync();
+
+            var emailSvc = sp.GetRequiredService<Pitako.Api.Services.PitakoEmailService>();
+            var migrated = await emailSvc.MigrateLegacyNotificationsAsync();
+            Assert.True(migrated >= 2);
+            // Idempotente na segunda execução
+            Assert.Equal(0, await emailSvc.MigrateLegacyNotificationsAsync());
+
+            var outboxItems = await emailSvc.ListOutboxAsync();
+            Assert.Contains(outboxItems, x => x.Id == legacyOutboxId && x.Subject == "Aviso antigo preservado");
+
+            var preservedSegments = await settingRepo.FindByKeyAsync("master.custom_segments");
+            Assert.NotNull(preservedSegments);
+            Assert.Equal(2500, preservedSegments!.Value.Length);
+        }
+    }
+
+    [Fact]
+    public async Task Etapa2_PaginatedEstablishmentsAndCustomers_BatchLogos_And_Filters_ShouldWorkEndToEnd()
+    {
+        var masterLogin = await _client!.PostAsJsonAsync("/api/v1/auth/login-saas", new
+        {
+            email = "master@pitako.com.br",
+            password = "Master@12345"
+        });
+        Assert.Equal(HttpStatusCode.OK, masterLogin.StatusCode);
+        var masterToken = (await masterLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        // 1. Store admin não pode acessar endpoint paginado Master -> 403
+        var storeLogin = await _client.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "acai-demo",
+            email = "admin@tropicalexpress.com.br",
+            password = "Store@12345"
+        });
+        var storeToken = (await storeLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+        using (var denyReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/master/establishments?page=1&pageSize=10"))
+        {
+            denyReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", storeToken);
+            Assert.Equal(HttpStatusCode.Forbidden, (await _client.SendAsync(denyReq)).StatusCode);
+        }
+
+        // 2. Define chave IA própria na Loja B e logo visual via repositório/endpoint
+        using (var aiReq = new HttpRequestMessage(HttpMethod.Put, $"/api/v1/master/establishments/{_tenantBId}/ai-settings"))
+        {
+            aiReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            aiReq.Content = JsonContent.Create(new { apiKey = "AIzaSyEtapa2TestCustomKey123456789" });
+            Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(aiReq)).StatusCode);
+        }
+
+        using (var scope = _app!.Services.CreateScope())
+        {
+            var sp = scope.ServiceProvider;
+            sp.GetRequiredService<ITenantContextSetter>().SetTenant(_tenantBId, TenantResolutionSource.BackgroundJob);
+            var visualRepo = sp.GetRequiredService<IStoreVisualIdentityRepository>();
+            var vis = await visualRepo.FindCurrentTenantIdentityAsync();
+            var isNew = vis is null;
+            vis ??= StoreVisualIdentity.CreateDefault(_tenantBId);
+            var updateRes = vis.UpdateDraftBranding(
+                logoUrl: "/api/v1/public/store-media/demo-logo",
+                coverImageUrl: null,
+                slogan: "Sorvete Artesanal",
+                primaryColorHex: "#10B981",
+                secondaryColorHex: "#064E3B",
+                accentColorHex: "#F59E0B",
+                menuLayoutMode: "grid");
+            Assert.True(updateRes.IsSuccess);
+            vis.Publish(DateTimeOffset.UtcNow);
+            if (isNew)
+                await visualRepo.AddAsync(vis);
+            await visualRepo.SaveChangesAsync();
+        }
+
+        // 3. Paginação real de Lojas (pageSize = 1) e filtro combinado search / segmentCode / aiMode
+        using (var p1Req = new HttpRequestMessage(HttpMethod.Get, "/api/v1/master/establishments?page=1&pageSize=1"))
+        {
+            p1Req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            var p1Res = await _client.SendAsync(p1Req);
+            Assert.Equal(HttpStatusCode.OK, p1Res.StatusCode);
+            var p1Json = await p1Res.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(2, p1Json.GetProperty("totalCount").GetInt32());
+            Assert.Equal(2, p1Json.GetProperty("totalPages").GetInt32());
+            Assert.Single(p1Json.GetProperty("items").EnumerateArray());
+        }
+
+        using (var filterCustomReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/master/establishments?page=1&pageSize=10&aiMode=custom&search=Sorveteria"))
+        {
+            filterCustomReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            var filterRes = await _client.SendAsync(filterCustomReq);
+            Assert.Equal(HttpStatusCode.OK, filterRes.StatusCode);
+            var filterJson = await filterRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(1, filterJson.GetProperty("totalCount").GetInt32());
+            var item = filterJson.GetProperty("items")[0];
+            Assert.Equal("loja-b", item.GetProperty("slug").GetString());
+            Assert.True(item.GetProperty("hasCustomAiKey").GetBoolean());
+            Assert.Equal("/api/v1/public/store-media/demo-logo", item.GetProperty("logoUrl").GetString());
+        }
+
+        // Busca parcial por dígitos do CNPJ (Loja B = 98765432000198)
+        using (var cnpjReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/master/establishments?page=1&pageSize=10&search=98765"))
+        {
+            cnpjReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            var cnpjJson = await (await _client.SendAsync(cnpjReq)).Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(1, cnpjJson.GetProperty("totalCount").GetInt32());
+            Assert.Equal("loja-b", cnpjJson.GetProperty("items")[0].GetProperty("slug").GetString());
+        }
+
+        // 4. Paginação + filtro de Clientes e retrocompatibilidade do modo sem page
+        using (var custPagedReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/master/customers?page=1&pageSize=1&search=Loja%20B"))
+        {
+            custPagedReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            var custPagedJson = await (await _client.SendAsync(custPagedReq)).Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(1, custPagedJson.GetProperty("totalCount").GetInt32());
+            Assert.Single(custPagedJson.GetProperty("items").EnumerateArray());
+            Assert.Contains("Loja B", custPagedJson.GetProperty("items")[0].GetProperty("customerName").GetString());
+        }
+
+        using (var custLegacyReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/master/customers"))
+        {
+            custLegacyReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            var legacyJson = await (await _client.SendAsync(custLegacyReq)).Content.ReadFromJsonAsync<JsonElement>();
+            Assert.True(legacyJson.TryGetProperty("customers", out _));
+            Assert.True(legacyJson.TryGetProperty("establishments", out var ests));
+            Assert.True(legacyJson.TryGetProperty("segments", out _));
+            var lojaB = ests.EnumerateArray().First(x => x.GetProperty("slug").GetString() == "loja-b");
+            Assert.Equal("/api/v1/public/store-media/demo-logo", lojaB.GetProperty("logoUrl").GetString());
+        }
+    }
+
+    [Fact]
+    public async Task Etapas3a6_BillingSweep_HmacWebhook_SaasFinance_BiAnalytics_Export_And_Lgpd_ShouldEnforceStrictly()
+    {
+        var masterLogin = await _client!.PostAsJsonAsync("/api/v1/auth/login-saas", new
+        {
+            email = "master@pitako.com.br",
+            password = "Master@12345"
+        });
+        var masterToken = (await masterLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        var storeLogin = await _client.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "loja-b",
+            email = "admin@lojab.com",
+            password = "StoreB@123"
+        });
+        var storeBToken = (await storeLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        // 0. Usuário de loja NÃO acessa Financeiro SaaS nem BI nem Export/LGPD Master -> 403
+        using (var denyFin = new HttpRequestMessage(HttpMethod.Get, "/api/v1/master/finance/overview"))
+        {
+            denyFin.Headers.Authorization = new AuthenticationHeaderValue("Bearer", storeBToken);
+            Assert.Equal(HttpStatusCode.Forbidden, (await _client.SendAsync(denyFin)).StatusCode);
+        }
+
+        // Busca customerId da Loja B
+        Guid lojaBCustomerId;
+        Guid lojaBSubId;
+        using (var custReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/master/customers?page=1&pageSize=10&search=Loja%20B"))
+        {
+            custReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            var custJson = await (await _client.SendAsync(custReq)).Content.ReadFromJsonAsync<JsonElement>();
+            var item = custJson.GetProperty("items")[0];
+            lojaBCustomerId = item.GetProperty("id").GetGuid();
+            lojaBSubId = item.GetProperty("subscriptionId").GetGuid();
+        }
+
+        // 1. Etapa 3: Emissão de fatura + abertura e resolução de chamado + régua BRT
+        Guid invoiceId;
+        using (var issueReq = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/master/subscriptions/{lojaBSubId}/issue-invoice"))
+        {
+            issueReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            issueReq.Content = JsonContent.Create(new { referencePeriod = "2026-12", dueDateUtc = DateTimeOffset.UtcNow.AddDays(3) });
+            var issueRes = await _client.SendAsync(issueReq);
+            Assert.Equal(HttpStatusCode.OK, issueRes.StatusCode);
+            invoiceId = (await issueRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        }
+
+        using (var sweepReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/master/billing/sweep-delinquency"))
+        {
+            sweepReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(sweepReq)).StatusCode);
+        }
+
+        using (var notifReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/master/notifications?channel=InApp&page=1&pageSize=10"))
+        {
+            notifReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            var notifJson = await (await _client.SendAsync(notifReq)).Content.ReadFromJsonAsync<JsonElement>();
+            Assert.True(notifJson.GetProperty("totalCount").GetInt32() >= 1);
+        }
+
+        Guid ticketId;
+        using (var tOpenReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/master/tickets"))
+        {
+            tOpenReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            tOpenReq.Content = JsonContent.Create(new
+            {
+                customerAccountId = lojaBCustomerId,
+                tenantId = _tenantBId,
+                subject = "Dúvida Webhook Etapa 3",
+                description = "Configurar cobrança automática",
+                priority = 3
+            });
+            var tOpenRes = await _client.SendAsync(tOpenReq);
+            Assert.Equal(HttpStatusCode.OK, tOpenRes.StatusCode);
+            ticketId = (await tOpenRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        }
+
+        using (var tResReq = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/master/tickets/{ticketId}/resolve"))
+        {
+            tResReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            tResReq.Content = JsonContent.Create(new { resolutionNotes = "Resolvido na auditoria E2E." });
+            Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(tResReq)).StatusCode);
+        }
+
+        // 2. Etapa 4: Gateway Config + Checkout PIX + Webhook HMAC válido + rejeição 401 inválido + replay idempotente
+        const string webhookSecret = "pitako_webhook_hmac_secret_2026_test";
+        using (var gwReq = new HttpRequestMessage(HttpMethod.Put, "/api/v1/master/billing-gateway-settings"))
+        {
+            gwReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            gwReq.Content = JsonContent.Create(new
+            {
+                provider = "ManualPix",
+                enabled = true,
+                apiKey = "",
+                webhookSecret,
+                sandboxMode = true,
+                pixKeyFallback = "pix@pitako.com.br"
+            });
+            Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(gwReq)).StatusCode);
+        }
+
+        using (var chkReq = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/master/invoices/{invoiceId}/checkout"))
+        {
+            chkReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            var chkRes = await _client.SendAsync(chkReq);
+            Assert.Equal(HttpStatusCode.OK, chkRes.StatusCode);
+            var chkJson = await chkRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Contains("pix@pitako.com.br", chkJson.GetProperty("pixCopyPaste").GetString());
+        }
+
+        var webhookPayload = JsonSerializer.Serialize(new
+        {
+            id = "evt-etapa4-001",
+            type = "payment.updated",
+            data = new
+            {
+                id = "chg-001",
+                status = "approved",
+                external_reference = invoiceId.ToString("D"),
+                payment_method_id = "pix"
+            }
+        });
+
+        // Assinatura errada -> 401 Unauthorized
+        using (var badWh = new HttpRequestMessage(HttpMethod.Post, "/api/v1/webhooks/saas-billing/mercadopago"))
+        {
+            badWh.Headers.TryAddWithoutValidation("x-signature", "assinatura_falsa");
+            badWh.Content = new StringContent(webhookPayload, System.Text.Encoding.UTF8, "application/json");
+            Assert.Equal(HttpStatusCode.Unauthorized, (await _client.SendAsync(badWh)).StatusCode);
+        }
+
+        // Assinatura HMAC-SHA256 válida -> 200 OK e baixa + conciliação automática no Financeiro SaaS
+        var validHmac = Pitako.Api.Services.SaasBillingGatewayService.ComputeHmacHex(webhookPayload, webhookSecret);
+        using (var goodWh = new HttpRequestMessage(HttpMethod.Post, "/api/v1/webhooks/saas-billing/mercadopago"))
+        {
+            goodWh.Headers.TryAddWithoutValidation("x-signature", validHmac);
+            goodWh.Content = new StringContent(webhookPayload, System.Text.Encoding.UTF8, "application/json");
+            var whRes = await _client.SendAsync(goodWh);
+            Assert.Equal(HttpStatusCode.OK, whRes.StatusCode);
+            var whJson = await whRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.False(whJson.GetProperty("duplicateIgnored").GetBoolean());
+        }
+
+        // Replay do mesmo evento -> 200 OK com duplicateIgnored = true (sem duplicar receita!)
+        using (var replayWh = new HttpRequestMessage(HttpMethod.Post, "/api/v1/webhooks/saas-billing/mercadopago"))
+        {
+            replayWh.Headers.TryAddWithoutValidation("x-signature", validHmac);
+            replayWh.Content = new StringContent(webhookPayload, System.Text.Encoding.UTF8, "application/json");
+            var repRes = await _client.SendAsync(replayWh);
+            Assert.Equal(HttpStatusCode.OK, repRes.StatusCode);
+            var repJson = await repRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.True(repJson.GetProperty("duplicateIgnored").GetBoolean());
+        }
+
+        // 3. Etapa 5: Financeiro SaaS isolado (conciliou exatamente R$ 99,00 da fatura + nova despesa Cloud R$ 40,00 -> Lucro R$ 59,00)
+        using (var expReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/master/finance/entries"))
+        {
+            expReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            expReq.Content = JsonContent.Create(new
+            {
+                kind = 2, // Payable
+                category = 4, // CloudInfra
+                description = "Servidor PostgreSQL Produção",
+                counterpartyName = "Cloud Provider",
+                amount = 40.00m,
+                currency = "BRL",
+                dueDateUtc = DateTimeOffset.UtcNow,
+                settleImmediately = true,
+                paymentMethod = "Cartão Corporativo"
+            });
+            Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(expReq)).StatusCode);
+        }
+
+        using (var finOvReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/master/finance/overview?months=6"))
+        {
+            finOvReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            var finJson = await (await _client.SendAsync(finOvReq)).Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(99.00m, finJson.GetProperty("realizedInflow").GetDecimal());
+            Assert.Equal(40.00m, finJson.GetProperty("realizedOutflow").GetDecimal());
+            Assert.Equal(59.00m, finJson.GetProperty("dre").GetProperty("netProfit").GetDecimal());
+        }
+
+        // 4. Etapa 6: BI Executivo + Exportação real PDF / XLSX + Portabilidade e Anonimização LGPD
+        using (var biReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/master/analytics?months=6"))
+        {
+            biReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            var biRes = await _client.SendAsync(biReq);
+            Assert.Equal(HttpStatusCode.OK, biRes.StatusCode);
+            var biJson = await biRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.True(biJson.GetProperty("summary").GetProperty("mrr").GetDecimal() > 0m);
+            Assert.True(biJson.GetProperty("segmentDistribution").GetArrayLength() >= 1);
+        }
+
+        using (var pdfReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/master/reports/export"))
+        {
+            pdfReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            pdfReq.Content = JsonContent.Create(new { datasetType = "finance_dre", format = 3 });
+            var pdfRes = await _client.SendAsync(pdfReq);
+            Assert.Equal(HttpStatusCode.OK, pdfRes.StatusCode);
+            Assert.True(pdfRes.Headers.Contains("X-Report-Sha256"));
+            var bytes = await pdfRes.Content.ReadAsByteArrayAsync();
+            Assert.StartsWith("%PDF-", System.Text.Encoding.ASCII.GetString(bytes, 0, Math.Min(10, bytes.Length)));
+        }
+
+        using (var xlsxReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/master/reports/export"))
+        {
+            xlsxReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            xlsxReq.Content = JsonContent.Create(new { datasetType = "invoices", format = 2 });
+            var xlsxRes = await _client.SendAsync(xlsxReq);
+            Assert.Equal(HttpStatusCode.OK, xlsxRes.StatusCode);
+            var xBytes = await xlsxRes.Content.ReadAsByteArrayAsync();
+            Assert.True(xBytes.Length > 20 && xBytes[0] == (byte)'P' && xBytes[1] == (byte)'K');
+        }
+
+        // LGPD Export -> Anonymize -> Sessão do Admin da Loja B imediatamente revogada (401)
+        using (var lgpdExpReq = new HttpRequestMessage(HttpMethod.Get, $"/api/v1/master/lgpd/customers/{lojaBCustomerId}/export"))
+        {
+            lgpdExpReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            var lgpdRes = await _client.SendAsync(lgpdExpReq);
+            Assert.Equal(HttpStatusCode.OK, lgpdRes.StatusCode);
+        }
+
+        using (var anonReq = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/master/lgpd/customers/{lojaBCustomerId}/anonymize"))
+        {
+            anonReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            var anonRes = await _client.SendAsync(anonReq);
+            Assert.Equal(HttpStatusCode.OK, anonRes.StatusCode);
+            var anonJson = await anonRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Contains("@lgpd.local", anonJson.GetProperty("anonymizedEmail").GetString());
+        }
+
+        using (var meAfterAnon = new HttpRequestMessage(HttpMethod.Get, "/api/v1/auth/me"))
+        {
+            meAfterAnon.Headers.Authorization = new AuthenticationHeaderValue("Bearer", storeBToken);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await _client.SendAsync(meAfterAnon)).StatusCode);
+        }
+    }
 }

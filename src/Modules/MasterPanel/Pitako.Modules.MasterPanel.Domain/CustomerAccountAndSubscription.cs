@@ -132,6 +132,17 @@ public sealed class MasterCustomerAccount : AggregateRoot<Guid>, IAuditableEntit
     public void Activate() => Status = CustomerAccountStatus.Active;
     public void Cancel() => Status = CustomerAccountStatus.Cancelled;
 
+    public void AnonymizeForLgpd(DateTimeOffset utcNow)
+    {
+        var suffix = Id.ToString("N")[..8];
+        Name = $"Titular Anonimizado ({suffix})";
+        DocumentNumber = "00000000000";
+        BillingEmail = $"anonimizado.{suffix}@lgpd.local";
+        Phone = null;
+        Status = CustomerAccountStatus.Cancelled;
+        UpdatedAtUtc = utcNow;
+    }
+
     public void SetCreatedAudit(DateTimeOffset timestampUtc)
     {
         if (CreatedAtUtc == default)
@@ -171,6 +182,24 @@ public sealed class SubscriptionInvoice : Entity<Guid>
     public DateTimeOffset? PaidAtUtc { get; private set; }
     public string? PaymentGatewayReference { get; private set; }
     public string? PaymentMethod { get; private set; }
+    public string? PaymentGatewayProvider { get; private set; }
+    public string? ExternalPaymentUrl { get; private set; }
+    public string? PixCopyPaste { get; private set; }
+    public string? BoletoDigitableLine { get; private set; }
+
+    public void AttachGatewayCharge(
+        string provider,
+        string reference,
+        string? paymentUrl,
+        string? pixCopyPaste,
+        string? boletoDigitableLine)
+    {
+        PaymentGatewayProvider = string.IsNullOrWhiteSpace(provider) ? null : provider.Trim();
+        PaymentGatewayReference = string.IsNullOrWhiteSpace(reference) ? PaymentGatewayReference : reference.Trim();
+        ExternalPaymentUrl = string.IsNullOrWhiteSpace(paymentUrl) ? null : paymentUrl.Trim();
+        PixCopyPaste = string.IsNullOrWhiteSpace(pixCopyPaste) ? null : pixCopyPaste.Trim();
+        BoletoDigitableLine = string.IsNullOrWhiteSpace(boletoDigitableLine) ? null : boletoDigitableLine.Trim();
+    }
 
     internal Result MarkPaid(DateTimeOffset paidAtUtc, string gatewayReference, string paymentMethod)
     {
@@ -240,6 +269,10 @@ public sealed class Subscription : AggregateRoot<Guid>, IAuditableEntity
     public DateTimeOffset? SuspendedAtUtc { get; private set; }
     public string? SuspensionReason { get; private set; }
     public DateTimeOffset? CancelledAtUtc { get; private set; }
+    public bool AutoRenew { get; private set; } = true;
+    public int GracePeriodDays { get; private set; } = 2;
+    public DateTimeOffset? NextBillingAttemptUtc { get; private set; }
+    public string? LastNotifiedDueKey { get; private set; }
     public DateTimeOffset CreatedAtUtc { get; private set; }
     public DateTimeOffset? UpdatedAtUtc { get; private set; }
 
@@ -287,6 +320,49 @@ public sealed class Subscription : AggregateRoot<Guid>, IAuditableEntity
         var invoice = new SubscriptionInvoice(Guid.NewGuid(), Id, referencePeriod.Trim(), amount, dueDateUtc);
         _invoices.Add(invoice);
         return invoice;
+    }
+
+    /// <summary>
+    /// Emite fatura pré-vencimento (D-10 padrão) de forma idempotente para o período vigente.
+    /// </summary>
+    public SubscriptionInvoice? EnsureRecurringInvoiceForPeriod(CommercialPlan plan, DateTimeOffset utcNow, int leadDays = 10)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+
+        if (Status is not (SubscriptionStatus.Active or SubscriptionStatus.PastDue) || !AutoRenew)
+            return null;
+
+        if (plan.Price.Amount <= 0m)
+            return null;
+
+        if (CurrentPeriodEndUtc > utcNow.AddDays(Math.Max(1, leadDays)))
+            return null;
+
+        var periodKey = CurrentPeriodEndUtc.ToString("yyyy-MM");
+        var existing = _invoices.FirstOrDefault(i =>
+            string.Equals(i.ReferencePeriod, periodKey, StringComparison.OrdinalIgnoreCase) &&
+            i.Status != InvoiceStatus.Voided);
+        if (existing is not null)
+            return null;
+
+        var invoice = IssueInvoice(periodKey, plan.Price, CurrentPeriodEndUtc);
+        UpdatedAtUtc = utcNow;
+        return invoice;
+    }
+
+    public void MarkDueNoticeSent(string noticeKey, DateTimeOffset? nextAttemptUtc, DateTimeOffset utcNow)
+    {
+        LastNotifiedDueKey = string.IsNullOrWhiteSpace(noticeKey) ? LastNotifiedDueKey : noticeKey.Trim();
+        if (nextAttemptUtc.HasValue)
+            NextBillingAttemptUtc = nextAttemptUtc;
+        UpdatedAtUtc = utcNow;
+    }
+
+    public void ConfigureRenewal(bool autoRenew, int gracePeriodDays, DateTimeOffset utcNow)
+    {
+        AutoRenew = autoRenew;
+        GracePeriodDays = Math.Clamp(gracePeriodDays, 0, 30);
+        UpdatedAtUtc = utcNow;
     }
 
     public Result RegisterPayment(Guid invoiceId, DateTimeOffset paidAtUtc, string gatewayReference, string paymentMethod)

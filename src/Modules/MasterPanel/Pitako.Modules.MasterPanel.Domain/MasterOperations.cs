@@ -149,3 +149,239 @@ public sealed class GlobalPlatformSetting : Entity<Guid>, IAuditableEntity
 
     public void SetUpdatedAudit(DateTimeOffset timestampUtc) => UpdatedAtUtc = timestampUtc;
 }
+
+/// <summary>
+/// Registro estruturado e auditável de notificações de cobrança e e-mails transacionais da plataforma PITAKO,
+/// substituindo o armazenamento em JSON dentro de global_settings.
+/// </summary>
+public sealed class BillingNotificationRecord : Entity<Guid>, IAuditableEntity
+{
+    private BillingNotificationRecord()
+    {
+        NoticeKind = string.Empty;
+        Channel = string.Empty;
+        Recipient = string.Empty;
+        Subject = string.Empty;
+        BodyText = string.Empty;
+        DeliveryStatus = string.Empty;
+    }
+
+    private BillingNotificationRecord(
+        Guid id,
+        Guid? subscriptionId,
+        Guid? invoiceId,
+        Guid? customerAccountId,
+        string noticeKind,
+        string? noticeDateKey,
+        string? legacySettingKey,
+        string channel,
+        string recipient,
+        string subject,
+        string bodyText,
+        string deliveryStatus,
+        string? errorDetail,
+        int attempts,
+        bool isLegacyMigrated,
+        DateTimeOffset sentAtUtc) : base(id)
+    {
+        SubscriptionId = subscriptionId;
+        InvoiceId = invoiceId;
+        CustomerAccountId = customerAccountId;
+        NoticeKind = noticeKind;
+        NoticeDateKey = noticeDateKey;
+        LegacySettingKey = legacySettingKey;
+        Channel = channel;
+        Recipient = recipient;
+        Subject = subject;
+        BodyText = bodyText;
+        DeliveryStatus = deliveryStatus;
+        ErrorDetail = errorDetail;
+        Attempts = Math.Max(1, attempts);
+        IsLegacyMigrated = isLegacyMigrated;
+        IsRead = false;
+        SentAtUtc = sentAtUtc;
+    }
+
+    public Guid? SubscriptionId { get; private set; }
+    public Guid? InvoiceId { get; private set; }
+    public Guid? CustomerAccountId { get; private set; }
+    public string NoticeKind { get; private set; }
+    public string? NoticeDateKey { get; private set; }
+    public string? LegacySettingKey { get; private set; }
+    public string Channel { get; private set; }
+    public string Recipient { get; private set; }
+    public string Subject { get; private set; }
+    public string BodyText { get; private set; }
+    public string DeliveryStatus { get; private set; }
+    public string? ErrorDetail { get; private set; }
+    public int Attempts { get; private set; }
+    public bool IsLegacyMigrated { get; private set; }
+    public bool IsRead { get; private set; }
+    public DateTimeOffset SentAtUtc { get; private set; }
+    public DateTimeOffset CreatedAtUtc { get; private set; }
+    public DateTimeOffset? UpdatedAtUtc { get; private set; }
+
+    public static BillingNotificationRecord CreateTransactionalEmail(
+        Guid id,
+        string toEmail,
+        string subject,
+        string bodyText,
+        string noticeKind,
+        string deliveryStatus,
+        string? errorDetail,
+        DateTimeOffset sentAtUtc,
+        Guid? subscriptionId = null,
+        Guid? customerAccountId = null,
+        string? noticeDateKey = null,
+        string? legacySettingKey = null,
+        bool isLegacyMigrated = false) =>
+        new(
+            id == Guid.Empty ? Guid.NewGuid() : id,
+            subscriptionId,
+            invoiceId: null,
+            customerAccountId,
+            string.IsNullOrWhiteSpace(noticeKind) ? "Transactional" : noticeKind.Trim(),
+            string.IsNullOrWhiteSpace(noticeDateKey) ? null : noticeDateKey.Trim(),
+            string.IsNullOrWhiteSpace(legacySettingKey) ? null : legacySettingKey.Trim().ToLowerInvariant(),
+            "Email",
+            (toEmail ?? string.Empty).Trim(),
+            (subject ?? string.Empty).Trim(),
+            bodyText ?? string.Empty,
+            string.IsNullOrWhiteSpace(deliveryStatus) ? "DeliveredToOutbox" : deliveryStatus.Trim(),
+            string.IsNullOrWhiteSpace(errorDetail) ? null : errorDetail.Trim(),
+            attempts: 1,
+            isLegacyMigrated: isLegacyMigrated,
+            sentAtUtc: sentAtUtc);
+
+    public static BillingNotificationRecord CreateLegacyMarker(
+        Guid? subscriptionId,
+        string noticeKind,
+        string? noticeDateKey,
+        string legacySettingKey,
+        string? description,
+        DateTimeOffset recordedAtUtc) =>
+        new(
+            Guid.NewGuid(),
+            subscriptionId,
+            invoiceId: null,
+            customerAccountId: null,
+            noticeKind.Trim(),
+            string.IsNullOrWhiteSpace(noticeDateKey) ? null : noticeDateKey.Trim(),
+            legacySettingKey.Trim().ToLowerInvariant(),
+            "Email",
+            string.Empty,
+            string.IsNullOrWhiteSpace(description) ? "Aviso legado migrado" : description.Trim(),
+            string.Empty,
+            "RecordedLegacy",
+            errorDetail: null,
+            attempts: 1,
+            isLegacyMigrated: true,
+            sentAtUtc: recordedAtUtc);
+
+    public static BillingNotificationRecord CreateInAppNotice(
+        Guid? subscriptionId,
+        Guid? invoiceId,
+        Guid? customerAccountId,
+        string noticeKind,
+        string noticeDateKey,
+        string subject,
+        string bodyText,
+        DateTimeOffset sentAtUtc) =>
+        new(
+            Guid.NewGuid(),
+            subscriptionId,
+            invoiceId,
+            customerAccountId,
+            string.IsNullOrWhiteSpace(noticeKind) ? "BillingNotice" : noticeKind.Trim(),
+            string.IsNullOrWhiteSpace(noticeDateKey) ? null : noticeDateKey.Trim(),
+            legacySettingKey: null,
+            "InApp",
+            "MasterPanel",
+            (subject ?? string.Empty).Trim(),
+            bodyText ?? string.Empty,
+            "Unread",
+            errorDetail: null,
+            attempts: 1,
+            isLegacyMigrated: false,
+            sentAtUtc: sentAtUtc);
+
+    public void UpdateDeliveryResult(string deliveryStatus, string? errorDetail, DateTimeOffset utcNow)
+    {
+        DeliveryStatus = string.IsNullOrWhiteSpace(deliveryStatus) ? DeliveryStatus : deliveryStatus.Trim();
+        ErrorDetail = string.IsNullOrWhiteSpace(errorDetail) ? null : errorDetail.Trim();
+        Attempts++;
+        SentAtUtc = utcNow;
+        UpdatedAtUtc = utcNow;
+    }
+
+    public void MarkRead() => IsRead = true;
+
+    public void SetCreatedAudit(DateTimeOffset timestampUtc)
+    {
+        if (CreatedAtUtc == default)
+            CreatedAtUtc = timestampUtc;
+    }
+
+    public void SetUpdatedAudit(DateTimeOffset timestampUtc) => UpdatedAtUtc = timestampUtc;
+}
+
+public enum BillingWebhookProcessingStatus
+{
+    Processed = 1,
+    DuplicateIgnored = 2,
+    RejectedSignature = 3,
+    Failed = 4
+}
+
+/// <summary>
+/// Registro idempotente de eventos recebidos de gateways de pagamento SaaS (anti-replay e auditoria).
+/// </summary>
+public sealed class BillingWebhookEvent : Entity<Guid>
+{
+    private BillingWebhookEvent()
+    {
+        Provider = string.Empty;
+        ExternalEventId = string.Empty;
+        PayloadHash = string.Empty;
+        EventType = string.Empty;
+    }
+
+    public BillingWebhookEvent(
+        Guid id,
+        string provider,
+        string externalEventId,
+        string payloadHash,
+        bool signatureValid,
+        string eventType,
+        BillingWebhookProcessingStatus status,
+        Guid? subscriptionId,
+        Guid? invoiceId,
+        string? errorMessage,
+        DateTimeOffset receivedAtUtc,
+        DateTimeOffset? processedAtUtc) : base(id)
+    {
+        Provider = provider.Trim().ToLowerInvariant();
+        ExternalEventId = externalEventId.Trim();
+        PayloadHash = payloadHash.Trim();
+        SignatureValid = signatureValid;
+        EventType = eventType.Trim();
+        Status = status;
+        SubscriptionId = subscriptionId;
+        InvoiceId = invoiceId;
+        ErrorMessage = string.IsNullOrWhiteSpace(errorMessage) ? null : errorMessage.Trim();
+        ReceivedAtUtc = receivedAtUtc;
+        ProcessedAtUtc = processedAtUtc;
+    }
+
+    public string Provider { get; private set; }
+    public string ExternalEventId { get; private set; }
+    public string PayloadHash { get; private set; }
+    public bool SignatureValid { get; private set; }
+    public string EventType { get; private set; }
+    public BillingWebhookProcessingStatus Status { get; private set; }
+    public Guid? SubscriptionId { get; private set; }
+    public Guid? InvoiceId { get; private set; }
+    public string? ErrorMessage { get; private set; }
+    public DateTimeOffset ReceivedAtUtc { get; private set; }
+    public DateTimeOffset? ProcessedAtUtc { get; private set; }
+}

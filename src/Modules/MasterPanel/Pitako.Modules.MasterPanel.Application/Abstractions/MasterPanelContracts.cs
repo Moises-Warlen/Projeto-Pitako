@@ -18,6 +18,14 @@ public interface IMasterCustomerRepository
 {
     Task<MasterCustomerAccount?> FindByIdAsync(Guid customerId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<MasterCustomerAccount>> ListAllAsync(CancellationToken cancellationToken = default);
+    Task<(IReadOnlyList<MasterCustomerAccount> Items, int TotalCount)> SearchPagedAsync(
+        string? search,
+        CustomerAccountStatus? status,
+        IReadOnlyCollection<Guid>? customerIdsFilter,
+        bool applyCustomerIdsFilter,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken = default);
     Task AddAsync(MasterCustomerAccount customer, CancellationToken cancellationToken = default);
     void Remove(MasterCustomerAccount customer);
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
@@ -37,6 +45,13 @@ public interface ISupportTicketRepository
 {
     Task<SupportTicket?> FindByIdAsync(Guid ticketId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<SupportTicket>> ListOpenAsync(CancellationToken cancellationToken = default);
+    Task<(IReadOnlyList<SupportTicket> Items, int TotalCount)> ListPagedAsync(
+        SupportTicketStatus? status,
+        SupportTicketPriority? priority,
+        string? search,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken = default);
     Task AddAsync(SupportTicket ticket, CancellationToken cancellationToken = default);
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
 }
@@ -48,6 +63,111 @@ public interface IGlobalSettingRepository
     Task<IReadOnlyList<GlobalPlatformSetting>> ListAllAsync(CancellationToken cancellationToken = default);
     Task AddAsync(GlobalPlatformSetting setting, CancellationToken cancellationToken = default);
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
+}
+
+public interface IBillingNotificationRepository
+{
+    Task<BillingNotificationRecord?> FindByIdAsync(Guid id, CancellationToken cancellationToken = default);
+    Task<BillingNotificationRecord?> FindByLegacyKeyAsync(string legacySettingKey, CancellationToken cancellationToken = default);
+    Task<bool> ExistsNoticeAsync(Guid subscriptionId, string noticeKind, string noticeDateKey, string channel = "Email", CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<BillingNotificationRecord>> ListOutboxEmailsAsync(int limit = 100, CancellationToken cancellationToken = default);
+    Task<(IReadOnlyList<BillingNotificationRecord> Items, int TotalCount)> ListPagedAsync(
+        string? channel,
+        bool? unreadOnly,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken = default);
+    Task AddAsync(BillingNotificationRecord record, CancellationToken cancellationToken = default);
+    Task SaveChangesAsync(CancellationToken cancellationToken = default);
+}
+
+public interface IBillingWebhookEventRepository
+{
+    Task<bool> ExistsAsync(string provider, string externalEventId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<BillingWebhookEvent>> ListRecentAsync(int limit = 50, CancellationToken cancellationToken = default);
+    Task AddAsync(BillingWebhookEvent webhookEvent, CancellationToken cancellationToken = default);
+    Task SaveChangesAsync(CancellationToken cancellationToken = default);
+}
+
+public interface ISaasFinanceRepository
+{
+    Task<SaasFinancialEntry?> FindEntryByIdAsync(Guid entryId, CancellationToken cancellationToken = default);
+    Task<SaasFinancialEntry?> FindEntryBySourceInvoiceIdAsync(Guid invoiceId, CancellationToken cancellationToken = default);
+    Task<(IReadOnlyList<SaasFinancialEntry> Items, int TotalCount)> SearchEntriesAsync(
+        SaasFinancialKind? kind,
+        SaasEntryStatus? status,
+        SaasFinancialCategory? category,
+        string? search,
+        DateTimeOffset? startDueUtc,
+        DateTimeOffset? endDueUtc,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<SaasFinancialEntry>> ListAllEntriesAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<SaasCashFlowLedgerEntry>> ListCashFlowAsync(
+        DateTimeOffset? startUtc,
+        DateTimeOffset? endUtc,
+        CancellationToken cancellationToken = default);
+    Task AddEntryAsync(SaasFinancialEntry entry, CancellationToken cancellationToken = default);
+    Task AddCashFlowAsync(SaasCashFlowLedgerEntry ledgerEntry, CancellationToken cancellationToken = default);
+    Task AddAuditLogAsync(SaasFinancialAuditLog log, CancellationToken cancellationToken = default);
+    Task<(IReadOnlyList<SaasFinancialAuditLog> Items, int TotalCount)> ListAuditLogsPagedAsync(
+        string? entityType,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken = default);
+    Task SaveChangesAsync(CancellationToken cancellationToken = default);
+}
+
+public sealed record SaasGatewaySettingsSnapshot(
+    string Provider,
+    bool Enabled,
+    string ApiKey,
+    string WebhookSecret,
+    bool SandboxMode,
+    string? PixKeyFallback);
+
+public sealed record SaasChargeRequest(
+    Guid InvoiceId,
+    Guid SubscriptionId,
+    Guid CustomerAccountId,
+    string CustomerName,
+    string CustomerDocument,
+    string CustomerEmail,
+    decimal Amount,
+    string Currency,
+    DateTimeOffset DueDateUtc,
+    string Description);
+
+public sealed record SaasChargeResult(
+    string Provider,
+    string ExternalChargeId,
+    string? PaymentUrl,
+    string? PixCopyPaste,
+    string? BoletoDigitableLine);
+
+public sealed record SaasWebhookVerificationResult(
+    bool SignatureValid,
+    string ExternalEventId,
+    string EventType,
+    bool IsPaymentConfirmed,
+    Guid? InvoiceId,
+    string? ExternalChargeId,
+    string? PaymentMethod,
+    string? FailureReason);
+
+public interface ISaasBillingGateway
+{
+    Task<Result<SaasChargeResult>> CreateChargeAsync(
+        SaasChargeRequest request,
+        SaasGatewaySettingsSnapshot settings,
+        CancellationToken cancellationToken = default);
+
+    SaasWebhookVerificationResult VerifyAndParseWebhook(
+        string provider,
+        string rawBody,
+        IReadOnlyDictionary<string, string> headers,
+        SaasGatewaySettingsSnapshot settings);
 }
 
 /// <summary>

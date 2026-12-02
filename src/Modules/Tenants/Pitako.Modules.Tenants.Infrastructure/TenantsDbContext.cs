@@ -73,6 +73,7 @@ internal sealed class TenantEntityConfiguration : IEntityTypeConfiguration<Tenan
         builder.HasIndex(x => x.Slug).IsUnique();
         builder.HasIndex(x => x.Cnpj).IsUnique();
         builder.HasIndex(x => x.CustomerAccountId);
+        builder.HasIndex(x => new { x.Status, x.SegmentCode, x.TradeName });
     }
 }
 

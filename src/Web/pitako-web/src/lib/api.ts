@@ -43,6 +43,7 @@ export async function compressImageFileToDataUrl(file: File, maxDim = 480, quali
 
 export interface AuthSession {
   accessToken: string;
+  refreshToken?: string;
   scope: "Saas" | "Establishment";
   tenantId?: string;
   storeSlug?: string;
@@ -50,6 +51,7 @@ export interface AuthSession {
 }
 
 const SESSION_KEY = "pitako_auth_session";
+let inflightRefreshPromise: Promise<AuthSession | null> | null = null;
 
 export function loadSession(): AuthSession | null {
   if (typeof window === "undefined") return null;
@@ -71,6 +73,80 @@ export function clearSession(): void {
   window.localStorage.removeItem(SESSION_KEY);
 }
 
+export async function refreshAuthSession(): Promise<AuthSession | null> {
+  if (typeof window === "undefined") return null;
+  if (inflightRefreshPromise) return inflightRefreshPromise;
+
+  inflightRefreshPromise = (async () => {
+    const current = loadSession();
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/auth/refresh`, {
+        method: "POST",
+        credentials: "include",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ refreshToken: current?.refreshToken || null })
+      });
+
+      if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          clearSession();
+        }
+        return null;
+      }
+
+      const data = (await res.json()) as {
+        accessToken?: string;
+        refreshToken?: string;
+        scope?: number | string;
+        tenantId?: string | null;
+      };
+
+      if (!data?.accessToken) return null;
+
+      const updated: AuthSession = {
+        accessToken: data.accessToken,
+        refreshToken: data.refreshToken || current?.refreshToken,
+        scope:
+          current?.scope ||
+          (data.scope === 1 || String(data.scope).toLowerCase() === "saas" ? "Saas" : "Establishment"),
+        tenantId: data.tenantId ?? current?.tenantId,
+        storeSlug: current?.storeSlug,
+        email: current?.email || ""
+      };
+      saveSession(updated);
+      return updated;
+    } catch {
+      return null;
+    } finally {
+      inflightRefreshPromise = null;
+    }
+  })();
+
+  return inflightRefreshPromise;
+}
+
+export async function logoutSession(): Promise<void> {
+  const current = loadSession();
+  try {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (current?.accessToken) {
+      headers.Authorization = `Bearer ${current.accessToken}`;
+    }
+    await fetch(`${API_BASE_URL}/api/v1/auth/logout`, {
+      method: "POST",
+      credentials: "include",
+      cache: "no-store",
+      headers,
+      body: JSON.stringify({ refreshToken: current?.refreshToken || null })
+    });
+  } catch {
+    // Mesmo sem rede, limpa credenciais locais do navegador.
+  } finally {
+    clearSession();
+  }
+}
+
 export async function apiFetch<T>(
   path: string,
   options: RequestInit = {},
@@ -82,21 +158,39 @@ export async function apiFetch<T>(
   const controller = !options.signal ? new AbortController() : null;
   const timeoutId = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
 
-  try {
+  const isAuthBypassPath =
+    path.startsWith("/api/v1/auth/login-") ||
+    path.startsWith("/api/v1/auth/refresh") ||
+    path.startsWith("/api/v1/auth/logout") ||
+    path.startsWith("/api/v1/auth/password-");
+
+  async function executeRequest(bearerToken?: string): Promise<Response> {
     const headers = new Headers(options.headers || {});
     if (!headers.has("Content-Type") && options.body && !(options.body instanceof FormData)) {
       headers.set("Content-Type", "application/json");
     }
-    if (token) {
-      headers.set("Authorization", `Bearer ${token}`);
+    if (bearerToken) {
+      headers.set("Authorization", `Bearer ${bearerToken}`);
     }
 
-    const res = await fetch(`${API_BASE_URL}${path}`, {
+    return await fetch(`${API_BASE_URL}${path}`, {
       ...options,
       headers,
+      credentials: "include",
       cache: "no-store",
       signal: options.signal ?? controller?.signal
     });
+  }
+
+  try {
+    let res = await executeRequest(token);
+
+    if (res.status === 401 && token && !isAuthBypassPath && !options.signal) {
+      const refreshed = await refreshAuthSession();
+      if (refreshed?.accessToken) {
+        res = await executeRequest(refreshed.accessToken);
+      }
+    }
 
     if (!res.ok) {
       let detail = `Erro HTTP ${res.status}`;

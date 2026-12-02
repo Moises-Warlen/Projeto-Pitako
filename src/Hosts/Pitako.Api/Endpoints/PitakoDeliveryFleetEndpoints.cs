@@ -1624,7 +1624,7 @@ public static class PitakoDeliveryFleetEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.View, ct);
             if (err is not null) return err;
 
             var masked = (await settingRepo.FindByKeyAsync(DeliveryGeocodingHelper.GlobalGoogleMapsMaskedSetting, ct))?.Value;
@@ -1651,10 +1651,10 @@ public static class PitakoDeliveryFleetEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.Administer, ct);
             if (err is not null) return err;
 
-            var actorGuard = MasterActorGuard.EnsureMasterPermission(user!, PermissionAction.Edit);
+            var actorGuard = MasterActorGuard.EnsureMasterPermission(user!, PermissionAction.Administer);
             if (actorGuard.IsFailure) return ApiSecurityGuard.ProblemFromError(actorGuard.Error);
 
             var now = clock.UtcNow;

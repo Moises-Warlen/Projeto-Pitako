@@ -421,6 +421,63 @@ public sealed class UserAuthorizationService
         return Result.Success();
     }
 
+    /// <summary>
+    /// Revoga em lote todas as sessões e invalida o SecurityStamp de usuários vinculados a um estabelecimento
+    /// (ex.: suspensão por inadimplência ou remoção da loja preservando histórico e auditoria).
+    /// </summary>
+    public async Task<(int AffectedUsers, int RevokedSessions)> RevokeAllTenantSessionsAsync(
+        Guid tenantId,
+        Guid? actorUserId,
+        string reason,
+        bool deactivateUsers = false,
+        string? ipAddress = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (tenantId == Guid.Empty)
+            return (0, 0);
+
+        var utcNow = _clock.UtcNow;
+        var users = await _userRepository.ListByTenantAsync(tenantId, cancellationToken);
+        if (users.Count == 0)
+            return (0, 0);
+
+        var affectedUsers = 0;
+        var revokedSessions = 0;
+
+        foreach (var targetUser in users)
+        {
+            if (deactivateUsers)
+            {
+                var beforeActive = targetUser.Sessions.Count(s => s.RevokedAtUtc is null);
+                targetUser.Deactivate(utcNow);
+                revokedSessions += beforeActive;
+            }
+            else
+            {
+                revokedSessions += targetUser.RevokeAllSessions(utcNow, reason);
+            }
+
+            affectedUsers++;
+            await _auditRepository.AddAsync(new SecurityAuditLog(
+                Guid.NewGuid(),
+                SecurityEventType.AllSessionsRevoked,
+                UserScope.Establishment,
+                tenantId,
+                actorUserId,
+                targetUser.Id,
+                targetUser.NormalizedEmail,
+                ipAddress,
+                true,
+                deactivateUsers
+                    ? $"Usuário desativado e sessões revogadas preservando histórico: {reason}"
+                    : $"Todas as sessões do usuário revogadas: {reason}",
+                utcNow), cancellationToken);
+        }
+
+        await _userRepository.SaveChangesAsync(cancellationToken);
+        return (affectedUsers, revokedSessions);
+    }
+
     private async Task RecordCrossTenantAttemptAsync(
         User actor,
         Guid targetTenantId,

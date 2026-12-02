@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Bell, Check, ChevronDown, LogOut, Menu, MessageCircle, Power, Radio, Send, ShieldCheck, Store, UtensilsCrossed, Volume2, VolumeX, X } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiFetch, clearSession, loadSession, resolveMediaUrl, saveSession } from "@/lib/api";
+import { apiFetch, loadSession, logoutSession, resolveMediaUrl, saveSession } from "@/lib/api";
 import { STORE_PERMISSION_MODULES, STORE_ROLES } from "@/lib/permissionsCatalog";
 import {
   getOrderAlarmMuted,
@@ -669,10 +669,10 @@ export function StoreBrandShell({
                   <div className="p-2">
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={async () => {
                         const currentSession = loadSession();
                         const targetSlug = currentSession?.storeSlug;
-                        clearSession();
+                        await logoutSession();
                         setUserMenuOpen(false);
                         router.push(targetSlug ? `/portal/${targetSlug}` : "/login");
                       }}
@@ -948,10 +948,10 @@ export function StoreBrandShell({
                 ))}
                 <button
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
                     const currentSession = loadSession();
                     const targetSlug = currentSession?.storeSlug;
-                    clearSession();
+                    await logoutSession();
                     router.push(targetSlug ? `/portal/${targetSlug}` : "/login");
                   }}
                   title="Sair da sessão do estabelecimento"
@@ -983,10 +983,10 @@ export function StoreBrandShell({
               ))}
               <button
                 type="button"
-                onClick={() => {
+                onClick={async () => {
                   const currentSession = loadSession();
                   const targetSlug = currentSession?.storeSlug;
-                  clearSession();
+                  await logoutSession();
                   router.push(targetSlug ? `/portal/${targetSlug}` : "/login");
                 }}
                 className="mt-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/25 bg-white/10 px-3 py-2 text-xs font-bold text-white hover:bg-rose-600"

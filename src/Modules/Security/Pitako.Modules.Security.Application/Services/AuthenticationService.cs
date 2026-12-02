@@ -29,6 +29,7 @@ public sealed class AuthenticationService
     private readonly ILoginRateLimiter _rateLimiter;
     private readonly IClock _clock;
     private readonly SecurityPolicyOptions _policy;
+    private readonly ISessionQuotaPolicy? _sessionQuotaPolicy;
 
     public AuthenticationService(
         IUserRepository userRepository,
@@ -38,7 +39,8 @@ public sealed class AuthenticationService
         IAccessTokenService accessTokenService,
         ILoginRateLimiter rateLimiter,
         IClock clock,
-        SecurityPolicyOptions? policy = null)
+        SecurityPolicyOptions? policy = null,
+        ISessionQuotaPolicy? sessionQuotaPolicy = null)
     {
         _userRepository = userRepository;
         _auditRepository = auditRepository;
@@ -48,6 +50,7 @@ public sealed class AuthenticationService
         _rateLimiter = rateLimiter;
         _clock = clock;
         _policy = policy ?? new SecurityPolicyOptions();
+        _sessionQuotaPolicy = sessionQuotaPolicy;
     }
 
     public Task<Result<LoginResult>> LoginSaasAsync(
@@ -142,6 +145,27 @@ public sealed class AuthenticationService
                 : Result.Failure<LoginResult>(Error.Unauthorized("Auth.InvalidCredentials", "E-mail ou senha inválidos."));
         }
 
+        if (_sessionQuotaPolicy is not null)
+        {
+            var maxSessions = await _sessionQuotaPolicy.GetMaxConcurrentSessionsAsync(user, cancellationToken);
+            if (maxSessions.HasValue)
+            {
+                var activeCount = user.Sessions.Count(s => s.IsActive(utcNow));
+                if (activeCount >= maxSessions.Value)
+                {
+                    await _auditRepository.AddAsync(new SecurityAuditLog(
+                        Guid.NewGuid(), SecurityEventType.SessionRevoked, scope, tenantId, user.Id, user.Id,
+                        normalizedEmail, ipAddress, false,
+                        $"Login bloqueado: limite de {maxSessions.Value} sessão(ões) simultânea(s) atingido.", utcNow), cancellationToken);
+                    await _userRepository.SaveChangesAsync(cancellationToken);
+
+                    return Result.Failure<LoginResult>(Error.LimitExceeded(
+                        "Plan.ConcurrentSessionsLimitExceeded",
+                        $"Limite de {maxSessions.Value} sessão(ões) simultânea(s) do plano atingido. Encerre uma sessão (Logoff) ou faça upgrade."));
+                }
+            }
+        }
+
         user.RecordSuccessfulLogin(utcNow);
         _rateLimiter.Reset(rateKey);
 
@@ -149,7 +173,7 @@ public sealed class AuthenticationService
         var refreshHash = _tokenGenerator.ComputeSha256Hash(rawRefreshToken);
         var sessionExpiresAt = utcNow.Add(_policy.SessionDuration);
 
-        var session = user.IssueSession(refreshHash, utcNow, sessionExpiresAt, ipAddress, userAgent, deviceId);
+        var session = user.IssueSession(refreshHash, utcNow, sessionExpiresAt, ipAddress, userAgent, deviceId, null, sessionExpiresAt);
         var accessToken = _accessTokenService.IssueAccessToken(user, session.Id);
 
         await _auditRepository.AddAsync(new SecurityAuditLog(
@@ -215,5 +239,139 @@ public sealed class AuthenticationService
 
         await _userRepository.SaveChangesAsync(cancellationToken);
         return Result.Success();
+    }
+
+    /// <summary>
+    /// Rotaciona o refresh token com hash SHA-256 e revoga toda a família de sessões caso detecte reutilização de token já rotacionado.
+    /// </summary>
+    public async Task<Result<LoginResult>> RefreshSessionAsync(
+        string rawRefreshToken,
+        string? ipAddress = null,
+        string? userAgent = null,
+        string? deviceId = null,
+        Func<User, CancellationToken, Task<Result>>? operationalGuard = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(rawRefreshToken))
+            return Result.Failure<LoginResult>(Error.Unauthorized("Auth.RefreshTokenMissing", "Refresh token obrigatório."));
+
+        var utcNow = _clock.UtcNow;
+        var refreshHash = _tokenGenerator.ComputeSha256Hash(rawRefreshToken.Trim());
+        var user = await _userRepository.FindByRefreshTokenHashAsync(refreshHash, cancellationToken);
+        if (user is null)
+            return Result.Failure<LoginResult>(Error.Unauthorized("Auth.InvalidRefreshToken", "Refresh token inválido."));
+
+        var currentSession = user.Sessions.FirstOrDefault(s => string.Equals(s.RefreshTokenHash, refreshHash, StringComparison.Ordinal));
+        if (currentSession is null)
+            return Result.Failure<LoginResult>(Error.Unauthorized("Auth.InvalidRefreshToken", "Refresh token inválido."));
+
+        // Proteção contra reutilização: token já rotacionado indica comprometimento -> revoga toda a família de sessões.
+        if (currentSession.IsRotated)
+        {
+            var familyId = currentSession.SessionFamilyId == Guid.Empty ? currentSession.Id : currentSession.SessionFamilyId;
+            user.RevokeSessionFamily(familyId, utcNow, "Reutilização detectada de refresh token (token reuse attack)");
+
+            await _auditRepository.AddAsync(new SecurityAuditLog(
+                Guid.NewGuid(), SecurityEventType.AllSessionsRevoked, user.Scope, user.TenantId, user.Id, user.Id,
+                user.NormalizedEmail, ipAddress, false,
+                $"ALERTA: Tentativa de reutilização de refresh token detectada na família {familyId}. Família revogada.", utcNow), cancellationToken);
+            await _userRepository.SaveChangesAsync(cancellationToken);
+
+            return Result.Failure<LoginResult>(Error.Unauthorized(
+                "Auth.RefreshTokenReuseDetected",
+                "Reutilização de token detectada. Por segurança, sua sessão foi encerrada."));
+        }
+
+        if (!user.IsActive || !currentSession.IsActive(utcNow) || currentSession.RefreshTokenExpiresAtUtc <= utcNow)
+            return Result.Failure<LoginResult>(Error.Unauthorized("Auth.SessionRevoked", "Sessão expirada ou revogada."));
+
+        if (operationalGuard is not null)
+        {
+            var opRes = await operationalGuard(user, cancellationToken);
+            if (opRes.IsFailure)
+            {
+                user.RevokeSessionFamily(
+                    currentSession.SessionFamilyId == Guid.Empty ? currentSession.Id : currentSession.SessionFamilyId,
+                    utcNow,
+                    opRes.Error.Message);
+                await _userRepository.SaveChangesAsync(cancellationToken);
+                return Result.Failure<LoginResult>(opRes.Error);
+            }
+        }
+
+        var nextRawRefresh = _tokenGenerator.GenerateUrlSafeToken(32);
+        var nextRefreshHash = _tokenGenerator.ComputeSha256Hash(nextRawRefresh);
+        var nextExpiresAt = utcNow.Add(_policy.SessionDuration);
+
+        var nextSession = user.RotateSession(
+            currentSession,
+            nextRefreshHash,
+            utcNow,
+            nextExpiresAt,
+            nextExpiresAt,
+            ipAddress ?? currentSession.IpAddress,
+            userAgent ?? currentSession.UserAgent,
+            deviceId ?? currentSession.DeviceId);
+
+        var accessToken = _accessTokenService.IssueAccessToken(user, nextSession.Id);
+
+        await _auditRepository.AddAsync(new SecurityAuditLog(
+            Guid.NewGuid(), SecurityEventType.LoginSucceeded, user.Scope, user.TenantId, user.Id, user.Id,
+            user.NormalizedEmail, ipAddress, true, "Sessão renovada com rotação de refresh token.", utcNow), cancellationToken);
+        await _userRepository.SaveChangesAsync(cancellationToken);
+
+        return Result.Success(new LoginResult(
+            user.Id,
+            nextSession.Id,
+            user.Scope,
+            user.TenantId,
+            accessToken.Token,
+            nextRawRefresh,
+            accessToken.ExpiresAtUtc,
+            nextSession.ExpiresAtUtc));
+    }
+
+    /// <summary>
+    /// Executa logoff efetivo no servidor revogando a família da sessão pelo refresh token ou access token Bearer.
+    /// </summary>
+    public async Task<(bool Revoked, Guid? SessionId, Guid? UserId, Guid? TenantId)> LogoutSessionAsync(
+        string? rawAccessToken,
+        string? rawRefreshToken,
+        string? ipAddress = null,
+        CancellationToken cancellationToken = default)
+    {
+        User? user = null;
+        UserSession? targetSession = null;
+
+        if (!string.IsNullOrWhiteSpace(rawRefreshToken))
+        {
+            var refreshHash = _tokenGenerator.ComputeSha256Hash(rawRefreshToken.Trim());
+            user = await _userRepository.FindByRefreshTokenHashAsync(refreshHash, cancellationToken);
+            targetSession = user?.Sessions.FirstOrDefault(s => string.Equals(s.RefreshTokenHash, refreshHash, StringComparison.Ordinal));
+        }
+
+        if (user is null && !string.IsNullOrWhiteSpace(rawAccessToken))
+        {
+            var claims = _accessTokenService.ValidateAccessToken(rawAccessToken.Trim());
+            if (claims is not null)
+            {
+                user = await _userRepository.FindBySessionIdAsync(claims.SessionId, cancellationToken);
+                targetSession = user?.Sessions.FirstOrDefault(s => s.Id == claims.SessionId);
+            }
+        }
+
+        if (user is null || targetSession is null)
+            return (false, null, null, null);
+
+        var utcNow = _clock.UtcNow;
+        var familyId = targetSession.SessionFamilyId == Guid.Empty ? targetSession.Id : targetSession.SessionFamilyId;
+        user.RevokeSessionFamily(familyId, utcNow, "Logoff solicitado pelo usuário");
+
+        await _auditRepository.AddAsync(new SecurityAuditLog(
+            Guid.NewGuid(), SecurityEventType.SessionRevoked, user.Scope, user.TenantId, user.Id, user.Id,
+            user.NormalizedEmail, ipAddress, true, $"Logoff realizado no servidor (sessão {targetSession.Id}).", utcNow), cancellationToken);
+
+        await _userRepository.SaveChangesAsync(cancellationToken);
+        return (true, targetSession.Id, user.Id, user.TenantId);
     }
 }

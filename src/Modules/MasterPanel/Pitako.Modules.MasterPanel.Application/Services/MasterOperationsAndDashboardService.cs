@@ -15,7 +15,9 @@ public sealed record MasterDashboardIndicators(
     decimal MonthlyRecurringRevenueEstimate,
     decimal PaidRevenueTotal,
     int OverdueInvoicesCount,
-    int OpenSupportTicketsCount);
+    int OpenSupportTicketsCount,
+    decimal ContractedMrr = 0m,
+    int PostPaidPlansCount = 0);
 
 /// <summary>
 /// Serviço de suporte, configurações globais e indicadores executivos do Painel Master (Seção 8).
@@ -131,6 +133,8 @@ public sealed class MasterOperationsAndDashboardService
         var openTickets = await _ticketRepo.ListOpenAsync(cancellationToken);
 
         decimal mrrEstimate = 0m;
+        decimal contractedMrr = 0m;
+        var postPaidPlansCount = 0;
         decimal paidTotal = 0m;
         var overdueCount = 0;
 
@@ -138,14 +142,24 @@ public sealed class MasterOperationsAndDashboardService
         {
             if (sub.Status is SubscriptionStatus.Active or SubscriptionStatus.PastDue && plans.TryGetValue(sub.PlanId, out var plan))
             {
-                var monthlyFactor = plan.BillingCycle switch
+                var isPostPaid = plan.Code.Contains("enterprise", StringComparison.OrdinalIgnoreCase);
+                if (isPostPaid)
                 {
-                    BillingCycle.Quarterly => 3m,
-                    BillingCycle.Semiannual => 6m,
-                    BillingCycle.Annual => 12m,
-                    _ => 1m
-                };
-                mrrEstimate += decimal.Round(plan.Price.Amount / monthlyFactor, 2, MidpointRounding.ToEven);
+                    postPaidPlansCount++;
+                }
+                else
+                {
+                    var monthlyFactor = plan.BillingCycle switch
+                    {
+                        BillingCycle.Quarterly => 3m,
+                        BillingCycle.Semiannual => 6m,
+                        BillingCycle.Annual => 12m,
+                        _ => 1m
+                    };
+                    var monthlyValue = decimal.Round(plan.Price.Amount / monthlyFactor, 2, MidpointRounding.ToEven);
+                    contractedMrr += monthlyValue;
+                    mrrEstimate += monthlyValue;
+                }
             }
 
             foreach (var inv in sub.Invoices)
@@ -166,6 +180,8 @@ public sealed class MasterOperationsAndDashboardService
             mrrEstimate,
             paidTotal,
             overdueCount,
-            openTickets.Count));
+            openTickets.Count,
+            contractedMrr,
+            postPaidPlansCount));
     }
 }

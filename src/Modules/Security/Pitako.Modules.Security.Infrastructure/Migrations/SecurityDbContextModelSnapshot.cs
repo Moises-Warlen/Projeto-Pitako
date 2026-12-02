@@ -261,11 +261,23 @@ namespace Pitako.Modules.Security.Infrastructure.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("issued_at_utc");
 
+                    b.Property<DateTimeOffset?>("LastActivityUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("last_activity_utc");
+
+                    b.Property<DateTimeOffset>("RefreshTokenExpiresAtUtc")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("refresh_token_expires_at_utc");
+
                     b.Property<string>("RefreshTokenHash")
                         .IsRequired()
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)")
                         .HasColumnName("refresh_token_hash");
+
+                    b.Property<Guid?>("ReplacedBySessionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("replaced_by_session_id");
 
                     b.Property<string>("RevocationReason")
                         .HasMaxLength(200)
@@ -275,6 +287,10 @@ namespace Pitako.Modules.Security.Infrastructure.Migrations
                     b.Property<DateTimeOffset?>("RevokedAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("revoked_at_utc");
+
+                    b.Property<Guid>("SessionFamilyId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("session_family_id");
 
                     b.Property<Guid?>("TenantId")
                         .HasColumnType("uuid")
@@ -293,6 +309,10 @@ namespace Pitako.Modules.Security.Infrastructure.Migrations
 
                     b.HasIndex("RefreshTokenHash")
                         .IsUnique();
+
+                    b.HasIndex("SessionFamilyId");
+
+                    b.HasIndex("TenantId", "RevokedAtUtc");
 
                     b.HasIndex("UserId", "RevokedAtUtc", "ExpiresAtUtc");
 

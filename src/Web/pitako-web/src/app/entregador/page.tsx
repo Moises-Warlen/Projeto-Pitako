@@ -30,7 +30,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePwaInstall } from "@/components/PwaInstallSupport";
-import { apiFetch, clearSession, compressImageFileToDataUrl, loadSession } from "@/lib/api";
+import { apiFetch, compressImageFileToDataUrl, loadSession, logoutSession } from "@/lib/api";
 import { downloadCourierHistoryPdf } from "@/lib/courierHistoryPdf";
 
 interface CourierStopDto {
@@ -542,10 +542,10 @@ export default function EntregadorDashboardPage() {
     }
   }
 
-  function handleLogout() {
+  async function handleLogout() {
     const s = loadSession();
     const targetSlug = (data?.storeSlug || s?.storeSlug || "").trim();
-    clearSession();
+    await logoutSession();
     window.location.href = targetSlug ? `/portal/${encodeURIComponent(targetSlug)}?online=1` : "/login";
   }
 

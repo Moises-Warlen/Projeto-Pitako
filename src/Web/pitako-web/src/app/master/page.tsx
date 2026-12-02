@@ -3,10 +3,37 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import {
+  AlertTriangle,
+  BarChart3,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  CreditCard,
+  DollarSign,
+  ExternalLink,
+  Headphones,
+  LayoutGrid,
+  Mail,
+  Pencil,
+  PlusCircle,
+  Search,
+  ShieldAlert,
+  Star,
+  Store,
+  Trash2,
+  UserCog,
+  Users,
+  Utensils,
+  Wallet
+} from "lucide-react";
 import { PitakoBrandShell } from "@/components/PitakoBrandShell";
 import { ConfirmActionModal } from "@/components/ConfirmActionModal";
 import { MasterSaasUsersTab, MasterStoreUsersModal } from "@/components/master/MasterUsersAndStoreAccess";
-import { apiFetch, loadSession } from "@/lib/api";
+import { MasterBillingTab, MasterTicketsTab } from "@/components/master/MasterBillingAndTicketsTabs";
+import { MasterAuditAndLgpdTab, MasterBiAndReportsTab, MasterSaasFinanceTab } from "@/components/master/MasterFinanceAndBiTabs";
+import { apiFetch, clearSession, loadSession, resolveMediaUrl } from "@/lib/api";
 import { getStoreRoleDefaultModules, STORE_PERMISSION_MODULES, STORE_ROLES } from "@/lib/permissionsCatalog";
 
 const MASTER_TOAST_KEY = "pitako_master_toast";
@@ -56,6 +83,7 @@ interface CustomerRow {
 interface EstablishmentRow {
   id: string;
   customerAccountId?: string;
+  customerName?: string | null;
   tradeName: string;
   legalName: string;
   slug: string;
@@ -64,6 +92,16 @@ interface EstablishmentRow {
   cnpjDigits: string;
   status: string;
   hasCustomAiKey?: boolean;
+  logoUrl?: string | null;
+  primaryColorHex?: string;
+}
+
+interface PagedResponse<T> {
+  items: T[];
+  page: number;
+  pageSize: number;
+  totalCount: number;
+  totalPages: number;
 }
 
 interface SegmentOption {
@@ -131,10 +169,35 @@ export default function MasterPanelPage() {
   const [feedback, setFeedback] = useState<string | null>(null);
   const [quickToast, setQuickToast] = useState<FloatingToast | null>(null);
   const [portalCreatedSlug, setPortalCreatedSlug] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<"stores" | "segments" | "customers" | "plans" | "emails" | "users">("stores");
+  const [activeTab, setActiveTab] = useState<
+    "stores" | "segments" | "customers" | "plans" | "emails" | "users" | "billing" | "tickets" | "saas_finance" | "bi" | "audit"
+  >("stores");
   const [saasToken, setSaasToken] = useState("");
   const [saasAllowedModules, setSaasAllowedModules] = useState<string[] | null>(null);
   const [managingUsersStore, setManagingUsersStore] = useState<EstablishmentRow | null>(null);
+
+  // Paginação e filtros server-side: 1. Lojas e 3. Clientes / Donos
+  const [storesPage, setStoresPage] = useState(1);
+  const [storesPageSize, setStoresPageSize] = useState(10);
+  const [storesSearch, setStoresSearch] = useState("");
+  const [storesStatusFilter, setStoresStatusFilter] = useState("");
+  const [storesSegmentFilter, setStoresSegmentFilter] = useState("");
+  const [storesAiFilter, setStoresAiFilter] = useState("");
+  const [pagedStores, setPagedStores] = useState<EstablishmentRow[]>([]);
+  const [storesTotalCount, setStoresTotalCount] = useState(0);
+  const [storesTotalPages, setStoresTotalPages] = useState(1);
+  const [loadingStores, setLoadingStores] = useState(false);
+
+  const [customersPage, setCustomersPage] = useState(1);
+  const [customersPageSize, setCustomersPageSize] = useState(10);
+  const [customersSearch, setCustomersSearch] = useState("");
+  const [customersStatusFilter, setCustomersStatusFilter] = useState("");
+  const [customersPlanFilter, setCustomersPlanFilter] = useState("");
+  const [customersDelinquencyFilter, setCustomersDelinquencyFilter] = useState("");
+  const [pagedCustomers, setPagedCustomers] = useState<CustomerRow[]>([]);
+  const [customersTotalCount, setCustomersTotalCount] = useState(0);
+  const [customersTotalPages, setCustomersTotalPages] = useState(1);
+  const [loadingCustomers, setLoadingCustomers] = useState(false);
 
   // 5. E-mail & SMTP
   const [smtpHost, setSmtpHost] = useState("");
@@ -175,7 +238,9 @@ export default function MasterPanelPage() {
     }
   }
 
-  function changeActiveTab(next: "stores" | "segments" | "customers" | "plans" | "emails" | "users") {
+  function changeActiveTab(
+    next: "stores" | "segments" | "customers" | "plans" | "emails" | "users" | "billing" | "tickets" | "saas_finance" | "bi" | "audit"
+  ) {
     setActiveTab(next);
     if (typeof window !== "undefined") {
       try {
@@ -190,7 +255,19 @@ export default function MasterPanelPage() {
     if (typeof window === "undefined") return;
     try {
       const savedTab = window.sessionStorage.getItem(MASTER_TAB_KEY);
-      if (savedTab === "stores" || savedTab === "segments" || savedTab === "customers" || savedTab === "plans" || savedTab === "emails" || savedTab === "users") {
+      if (
+        savedTab === "stores" ||
+        savedTab === "segments" ||
+        savedTab === "customers" ||
+        savedTab === "plans" ||
+        savedTab === "emails" ||
+        savedTab === "users" ||
+        savedTab === "billing" ||
+        savedTab === "tickets" ||
+        savedTab === "saas_finance" ||
+        savedTab === "bi" ||
+        savedTab === "audit"
+      ) {
         setActiveTab(savedTab);
       }
       const rawToast = window.sessionStorage.getItem(MASTER_TOAST_KEY);
@@ -305,6 +382,80 @@ export default function MasterPanelPage() {
   const [mapsMasked, setMapsMasked] = useState<string | null>(null);
   const [mapsConfigured, setMapsConfigured] = useState(false);
 
+  async function fetchStoresPage(
+    pageOverride = storesPage,
+    pageSizeOverride = storesPageSize,
+    searchOverride = storesSearch,
+    statusOverride = storesStatusFilter,
+    segmentOverride = storesSegmentFilter,
+    aiOverride = storesAiFilter
+  ) {
+    const session = loadSession();
+    if (!session || session.scope !== "Saas") return;
+
+    setLoadingStores(true);
+    try {
+      const qs = new URLSearchParams();
+      qs.set("page", String(pageOverride));
+      qs.set("pageSize", String(pageSizeOverride));
+      if (searchOverride.trim()) qs.set("search", searchOverride.trim());
+      if (statusOverride) qs.set("status", statusOverride);
+      if (segmentOverride) qs.set("segmentCode", segmentOverride);
+      if (aiOverride) qs.set("aiMode", aiOverride);
+
+      const res = await apiFetch<PagedResponse<EstablishmentRow>>(
+        `/api/v1/master/establishments?${qs.toString()}`,
+        {},
+        session.accessToken
+      );
+      if (res.ok && res.data) {
+        setPagedStores(res.data.items);
+        setStoresTotalCount(res.data.totalCount);
+        setStoresTotalPages(res.data.totalPages);
+        if (res.data.page !== storesPage) setStoresPage(res.data.page);
+      }
+    } finally {
+      setLoadingStores(false);
+    }
+  }
+
+  async function fetchCustomersPage(
+    pageOverride = customersPage,
+    pageSizeOverride = customersPageSize,
+    searchOverride = customersSearch,
+    statusOverride = customersStatusFilter,
+    planOverride = customersPlanFilter,
+    delinqOverride = customersDelinquencyFilter
+  ) {
+    const session = loadSession();
+    if (!session || session.scope !== "Saas") return;
+
+    setLoadingCustomers(true);
+    try {
+      const qs = new URLSearchParams();
+      qs.set("page", String(pageOverride));
+      qs.set("pageSize", String(pageSizeOverride));
+      if (searchOverride.trim()) qs.set("search", searchOverride.trim());
+      if (statusOverride) qs.set("status", statusOverride);
+      if (planOverride) qs.set("planId", planOverride);
+      if (delinqOverride) qs.set("delinquencyStatus", delinqOverride);
+
+      const res = await apiFetch<PagedResponse<CustomerRow>>(
+        `/api/v1/master/customers?${qs.toString()}`,
+        {},
+        session.accessToken
+      );
+      if (res.ok && res.data) {
+        setPagedCustomers(res.data.items);
+        setCustomersTotalCount(res.data.totalCount);
+        setCustomersTotalPages(res.data.totalPages);
+        if (res.data.page !== customersPage) setCustomersPage(res.data.page);
+      }
+    } finally {
+      setLoadingCustomers(false);
+    }
+  }
+
   async function refreshAll() {
     const session = loadSession();
     if (!session || session.scope !== "Saas") {
@@ -326,8 +477,15 @@ export default function MasterPanelPage() {
       apiFetch<{ isConfigured: boolean; providerMode?: string; maskedApiKey?: string | null }>("/api/v1/master/maps-settings", {}, session.accessToken)
     ]);
 
+    void fetchStoresPage();
+    void fetchCustomersPage();
+
     if (meRes.ok && Array.isArray(meRes.data?.effectiveModules)) {
       setSaasAllowedModules(meRes.data.effectiveModules);
+    } else if (meRes.status === 401 || meRes.status === 403) {
+      clearSession();
+      router.replace("/login");
+      return;
     }
 
     if (aiRes.ok && aiRes.data) {
@@ -399,6 +557,22 @@ export default function MasterPanelPage() {
   useEffect(() => {
     refreshAll();
   }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void fetchStoresPage(storesPage, storesPageSize, storesSearch, storesStatusFilter, storesSegmentFilter, storesAiFilter);
+    }, 220);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storesPage, storesPageSize, storesSearch, storesStatusFilter, storesSegmentFilter, storesAiFilter]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void fetchCustomersPage(customersPage, customersPageSize, customersSearch, customersStatusFilter, customersPlanFilter, customersDelinquencyFilter);
+    }, 220);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [customersPage, customersPageSize, customersSearch, customersStatusFilter, customersPlanFilter, customersDelinquencyFilter]);
 
   function toggleModule(code: string) {
     setSelectedModules((prev) => (prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]));
@@ -1124,32 +1298,53 @@ export default function MasterPanelPage() {
     <PitakoBrandShell
       title="Painel Master PITAKO · Lojas, Modalidades, Clientes e Planos"
       subtitle="Gerencie criação, edição e exclusão completa de Lojas, Modalidades, Clientes/Donos e Planos/Módulos."
+      showMasterLogoff
     >
       {indicators && (
         <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-          <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-4">
-            <p className="text-[11px] font-semibold uppercase text-zinc-400">Lojas / Clientes</p>
-            <p className="mt-1 text-xl font-extrabold text-white">
-              {overview.establishments.length} lojas · {indicators.totalCustomers} clientes
-            </p>
+          <div className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900 p-4">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-600/15 text-red-400">
+              <Store className="h-5 w-5" />
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase text-zinc-400">Lojas / Clientes</p>
+              <p className="mt-0.5 text-xl font-extrabold text-white">
+                {overview.establishments.length} lojas · {indicators.totalCustomers} clientes
+              </p>
+            </div>
           </div>
-          <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-4">
-            <p className="text-[11px] font-semibold uppercase text-zinc-400">Assinaturas Ativas / Trial</p>
-            <p className="mt-1 text-xl font-extrabold text-emerald-400">
-              {indicators.activeSubscriptions} ativas · {indicators.trialingSubscriptions} trial
-            </p>
+          <div className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900 p-4">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">
+              <CheckCircle2 className="h-5 w-5" />
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase text-zinc-400">Assinaturas Ativas / Trial</p>
+              <p className="mt-0.5 text-xl font-extrabold text-emerald-400">
+                {indicators.activeSubscriptions} ativas · {indicators.trialingSubscriptions} trial
+              </p>
+            </div>
           </div>
-          <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-4">
-            <p className="text-[11px] font-semibold uppercase text-zinc-400">MRR Estimado</p>
-            <p className="mt-1 font-mono text-xl font-extrabold text-white">
-              R$ {indicators.monthlyRecurringRevenueEstimate.toFixed(2)}
-            </p>
+          <div className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900 p-4">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-600/15 text-red-400">
+              <DollarSign className="h-5 w-5" />
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase text-zinc-400">MRR Estimado</p>
+              <p className="mt-0.5 font-mono text-xl font-extrabold text-white">
+                R$ {indicators.monthlyRecurringRevenueEstimate.toFixed(2)}
+              </p>
+            </div>
           </div>
-          <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-4">
-            <p className="text-[11px] font-semibold uppercase text-zinc-400">Inadimplência / Suspensas</p>
-            <p className="mt-1 text-xl font-extrabold text-rose-400">
-              {indicators.pastDueSubscriptions} atraso · {indicators.suspendedSubscriptions} susp.
-            </p>
+          <div className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900 p-4">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-500/15 text-rose-400">
+              <AlertTriangle className="h-5 w-5" />
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold uppercase text-zinc-400">Inadimplência / Suspensas</p>
+              <p className="mt-0.5 text-xl font-extrabold text-rose-400">
+                {indicators.pastDueSubscriptions} atraso · {indicators.suspendedSubscriptions} susp.
+              </p>
+            </div>
           </div>
           <div className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-900 p-4">
             <button
@@ -1194,12 +1389,17 @@ export default function MasterPanelPage() {
 
       <div className="mb-6 flex flex-wrap gap-2">
         {[
-          { key: "stores", label: `1. Lojas (${overview.establishments.length})`, moduleCode: "tenants" },
-          { key: "segments", label: `2. Modalidades (${overview.segments.length})`, moduleCode: "tenants" },
-          { key: "customers", label: `3. Clientes / Donos (${overview.customers.length})`, moduleCode: "finance" },
-          { key: "plans", label: `4. Planos & Módulos (${plans.length})`, moduleCode: "finance" },
-          { key: "emails", label: `5. E-mail & IA Global (${emailOutbox.length})`, moduleCode: "whatsapp" },
-          { key: "users", label: "6. Usuários & Permissões SaaS", moduleCode: "security" }
+          { key: "stores", label: `1. Lojas (${overview.establishments.length})`, moduleCode: "tenants", icon: <Store className="h-4 w-4" /> },
+          { key: "segments", label: `2. Modalidades (${overview.segments.length})`, moduleCode: "tenants", icon: <LayoutGrid className="h-4 w-4" /> },
+          { key: "customers", label: `3. Clientes / Donos (${overview.customers.length})`, moduleCode: "finance", icon: <Users className="h-4 w-4" /> },
+          { key: "plans", label: `4. Planos & Módulos (${plans.length})`, moduleCode: "finance", icon: <Star className="h-4 w-4" /> },
+          { key: "emails", label: `5. E-mail & IA Global (${emailOutbox.length})`, moduleCode: "whatsapp", icon: <Mail className="h-4 w-4" /> },
+          { key: "users", label: "6. Usuários & Permissões SaaS", moduleCode: "security", icon: <UserCog className="h-4 w-4" /> },
+          { key: "billing", label: "7. Faturas & Cobranças", moduleCode: "finance", icon: <CreditCard className="h-4 w-4" /> },
+          { key: "tickets", label: `8. Chamados (${indicators?.openSupportTicketsCount ?? 0})`, moduleCode: "tenants", icon: <Headphones className="h-4 w-4" /> },
+          { key: "saas_finance", label: "9. Financeiro SaaS", moduleCode: "finance", icon: <Wallet className="h-4 w-4" /> },
+          { key: "bi", label: "10. BI & Relatórios", moduleCode: "reports", icon: <BarChart3 className="h-4 w-4" /> },
+          { key: "audit", label: "11. Auditoria & LGPD", moduleCode: "security", icon: <ShieldAlert className="h-4 w-4" /> }
         ]
           .filter((t) => !saasAllowedModules || saasAllowedModules.includes("master_panel") || saasAllowedModules.includes(t.moduleCode))
           .map((t) => (
@@ -1207,11 +1407,12 @@ export default function MasterPanelPage() {
             key={t.key}
             type="button"
             onClick={() => changeActiveTab(t.key as typeof activeTab)}
-            className={`rounded-lg px-4 py-2 text-sm font-semibold ${
+            className={`inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition ${
               activeTab === t.key ? "bg-red-600 text-white" : "bg-zinc-900 text-zinc-300 hover:bg-zinc-800"
             }`}
           >
-            {t.label}
+            {t.icon}
+            <span>{t.label}</span>
           </button>
         ))}
       </div>
@@ -1219,86 +1420,246 @@ export default function MasterPanelPage() {
       {activeTab === "stores" && (
         <div className="grid gap-8 lg:grid-cols-3">
           <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5 lg:col-span-2">
-            <h2 className="mb-4 text-lg font-semibold text-white">Lojas Cadastradas</h2>
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <h2 className="inline-flex items-center gap-2 text-lg font-semibold text-white">
+                <Store className="h-5 w-5 text-red-400" />
+                <span>Lojas Cadastradas</span>
+              </h2>
+              <span className="text-xs text-zinc-400">
+                {loadingStores ? "Atualizando..." : `${storesTotalCount} loja(s) encontrada(s)`}
+              </span>
+            </div>
+
+            <div className="mb-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="relative lg:col-span-2">
+                <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-zinc-500" />
+                <input
+                  value={storesSearch}
+                  onChange={(e) => {
+                    setStoresPage(1);
+                    setStoresSearch(e.target.value);
+                  }}
+                  placeholder="Buscar por nome, slug ou CNPJ..."
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 py-2 pl-9 pr-3 text-xs text-white placeholder:text-zinc-500 focus:border-red-500 focus:outline-none"
+                />
+              </div>
+              <select
+                value={storesSegmentFilter}
+                onChange={(e) => {
+                  setStoresPage(1);
+                  setStoresSegmentFilter(e.target.value);
+                }}
+                className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs text-white"
+              >
+                <option value="">Todas modalidades</option>
+                {overview.segments.map((seg) => (
+                  <option key={seg.code} value={seg.code}>
+                    {seg.displayName}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={storesStatusFilter}
+                onChange={(e) => {
+                  setStoresPage(1);
+                  setStoresStatusFilter(e.target.value);
+                }}
+                className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs text-white"
+              >
+                <option value="">Todos status</option>
+                <option value="Active">Ativa</option>
+                <option value="Trial">Trial</option>
+                <option value="Suspended">Suspensa</option>
+                <option value="Cancelled">Cancelada</option>
+              </select>
+              <select
+                value={storesAiFilter}
+                onChange={(e) => {
+                  setStoresPage(1);
+                  setStoresAiFilter(e.target.value);
+                }}
+                className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs text-white"
+              >
+                <option value="">Toda IA</option>
+                <option value="global">IA Global</option>
+                <option value="custom">IA Própria</option>
+              </select>
+            </div>
+
             <div className="space-y-3">
-              {overview.establishments.map((est) => (
-                <div key={est.id} className="rounded-xl border border-zinc-800 bg-zinc-950 p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-base font-bold text-white">{est.tradeName}</p>
-                      <p className="text-xs text-zinc-400">
-                        Modalidade: <strong className="uppercase text-red-400">{est.segmentCode}</strong> · Slug:{" "}
-                        <code>{est.slug}</code> · CNPJ: {est.cnpj} · Status: <strong>{est.status}</strong>
-                      </p>
-                      <p className="mt-1 text-xs text-zinc-400">
-                        Portal do Cliente (Login da Loja):{" "}
-                        <Link href={`/portal/${est.slug}`} className="font-mono text-sky-400 hover:underline">
-                          /portal/{est.slug}
-                        </Link>
-                        {" · "}
-                        <span
-                          className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                            est.hasCustomAiKey
-                              ? "bg-violet-500/20 text-violet-300"
-                              : "bg-emerald-500/15 text-emerald-300"
-                          }`}
-                        >
-                          {est.hasCustomAiKey ? "IA Própria (Loja)" : "IA Global (Plataforma)"}
-                        </span>
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      <Link
-                        href={`/portal/${est.slug}`}
-                        className="rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-700"
-                      >
-                        Abrir Portal
-                      </Link>
-                      <button
-                        type="button"
-                        onClick={() => copyPortalLink(est.slug)}
-                        className="rounded-lg border border-sky-500/50 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-950"
-                      >
-                        Copiar Link Portal
-                      </button>
-                      <Link
-                        href={`/loja/${est.slug}`}
-                        className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-                      >
-                        Abrir Cardápio
-                      </Link>
-                      <button
-                        type="button"
-                        onClick={() => setManagingUsersStore(est)}
-                        className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
-                      >
-                        Usuários & Permissões
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => startEditStore(est)}
-                        className="rounded-lg border border-zinc-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-zinc-800"
-                      >
-                        Editar
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteStore(est)}
-                        className="rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-800"
-                      >
-                        Excluir
-                      </button>
-                    </div>
-                  </div>
+              {pagedStores.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950 p-6 text-center text-xs text-zinc-400">
+                  {loadingStores ? "Carregando lojas..." : "Nenhuma loja encontrada com os filtros atuais."}
                 </div>
-              ))}
+              ) : (
+                pagedStores.map((est) => {
+                  const logoSrc = resolveMediaUrl(est.logoUrl);
+                  const initials = est.tradeName
+                    .split(/\s+/)
+                    .filter(Boolean)
+                    .slice(0, 2)
+                    .map((w) => w[0]?.toUpperCase() || "")
+                    .join("") || "PT";
+                  const statusTone =
+                    est.status === "Active"
+                      ? "text-emerald-400"
+                      : est.status === "Trial"
+                        ? "text-amber-400"
+                        : "text-rose-400";
+                  const statusLabel =
+                    est.status === "Active"
+                      ? "Ativa"
+                      : est.status === "Trial"
+                        ? "Trial"
+                        : est.status === "Suspended"
+                          ? "Suspensa"
+                          : est.status;
+
+                  return (
+                    <div key={est.id} className="rounded-xl border border-zinc-800 bg-zinc-950 p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex items-start gap-3">
+                          {logoSrc ? (
+                            <img
+                              src={logoSrc}
+                              alt={`Logo ${est.tradeName}`}
+                              className="h-12 w-12 shrink-0 rounded-xl border border-zinc-700 bg-zinc-900 object-cover"
+                            />
+                          ) : (
+                            <div
+                              style={{ backgroundColor: est.primaryColorHex || "#E11D48" }}
+                              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-zinc-700 text-xs font-black tracking-tight text-white"
+                            >
+                              {initials}
+                            </div>
+                          )}
+                          <div>
+                            <p className="text-base font-bold text-white">{est.tradeName}</p>
+                            <p className="text-xs text-zinc-400">
+                              Modalidade: <strong className="uppercase text-red-400">{est.segmentCode}</strong> · Slug:{" "}
+                              <code>{est.slug}</code> · CNPJ: {est.cnpj} · Status:{" "}
+                              <strong className={statusTone}>{statusLabel}</strong>
+                              {est.customerName ? <> · Dono: <span className="text-zinc-200">{est.customerName}</span></> : null}
+                            </p>
+                            <p className="mt-1 text-xs text-zinc-400">
+                              Portal do Cliente (Login da Loja):{" "}
+                              <Link href={`/portal/${est.slug}`} className="font-mono text-sky-400 hover:underline">
+                                /portal/{est.slug}
+                              </Link>
+                              {" · "}
+                              <span
+                                className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                  est.hasCustomAiKey
+                                    ? "bg-violet-500/20 text-violet-300"
+                                    : "bg-emerald-500/15 text-emerald-300"
+                                }`}
+                              >
+                                {est.hasCustomAiKey ? "IA Própria (Loja)" : "IA Global (Plataforma)"}
+                              </span>
+                            </p>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <Link
+                            href={`/portal/${est.slug}`}
+                            className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-sky-700"
+                          >
+                            <span>Abrir Portal</span>
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </Link>
+                          <button
+                            type="button"
+                            onClick={() => copyPortalLink(est.slug)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-sky-500/50 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-950"
+                          >
+                            <span>Copiar Link Portal</span>
+                            <Copy className="h-3.5 w-3.5" />
+                          </button>
+                          <Link
+                            href={`/loja/${est.slug}`}
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                          >
+                            <span>Abrir Cardápio</span>
+                            <Utensils className="h-3.5 w-3.5" />
+                          </Link>
+                          <button
+                            type="button"
+                            onClick={() => setManagingUsersStore(est)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+                          >
+                            <span>Usuários & Permissões</span>
+                            <Users className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => startEditStore(est)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-zinc-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-zinc-800"
+                          >
+                            <span>Editar</span>
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteStore(est)}
+                            className="inline-flex items-center gap-1 rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-800"
+                          >
+                            <span>Excluir</span>
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800 pt-3 text-xs text-zinc-400">
+              <div className="flex items-center gap-2">
+                <span>
+                  Página <strong className="text-white">{storesPage}</strong> de <strong className="text-white">{storesTotalPages}</strong>
+                </span>
+                <select
+                  value={storesPageSize}
+                  onChange={(e) => {
+                    setStoresPage(1);
+                    setStoresPageSize(Number(e.target.value));
+                  }}
+                  className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-white"
+                >
+                  <option value={10}>10 / página</option>
+                  <option value={20}>20 / página</option>
+                  <option value={50}>50 / página</option>
+                </select>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={storesPage <= 1 || loadingStores}
+                  onClick={() => setStoresPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-semibold text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  <span>Anterior</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={storesPage >= storesTotalPages || loadingStores}
+                  onClick={() => setStoresPage((p) => Math.min(storesTotalPages, p + 1))}
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-semibold text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                >
+                  <span>Próxima</span>
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           </section>
 
           <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
             <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-lg font-semibold text-white">
-                {editingStoreId ? "Editar Loja" : "Criar Nova Loja"}
+              <h2 className="inline-flex items-center gap-2 text-lg font-semibold text-white">
+                <PlusCircle className="h-5 w-5 text-red-500" />
+                <span>{editingStoreId ? "Editar Loja" : "Criar Nova Loja"}</span>
               </h2>
               {editingStoreId && (
                 <button type="button" onClick={resetStoreForm} className="text-xs text-zinc-400 underline">
@@ -1547,9 +1908,81 @@ export default function MasterPanelPage() {
       {activeTab === "customers" && (
         <div className="grid gap-8 lg:grid-cols-3">
           <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5 lg:col-span-2">
-            <h2 className="mb-4 text-lg font-semibold text-white">Clientes / Donos Contratantes</h2>
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <h2 className="inline-flex items-center gap-2 text-lg font-semibold text-white">
+                <Users className="h-5 w-5 text-red-400" />
+                <span>Clientes / Donos Contratantes</span>
+              </h2>
+              <span className="text-xs text-zinc-400">
+                {loadingCustomers ? "Atualizando..." : `${customersTotalCount} cliente(s) encontrado(s)`}
+              </span>
+            </div>
+
+            <div className="mb-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="relative lg:col-span-2">
+                <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-zinc-500" />
+                <input
+                  value={customersSearch}
+                  onChange={(e) => {
+                    setCustomersPage(1);
+                    setCustomersSearch(e.target.value);
+                  }}
+                  placeholder="Buscar por nome, CPF/CNPJ ou e-mail..."
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 py-2 pl-9 pr-3 text-xs text-white placeholder:text-zinc-500 focus:border-red-500 focus:outline-none"
+                />
+              </div>
+              <select
+                value={customersPlanFilter}
+                onChange={(e) => {
+                  setCustomersPage(1);
+                  setCustomersPlanFilter(e.target.value);
+                }}
+                className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs text-white"
+              >
+                <option value="">Todos os planos</option>
+                {plans.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={customersStatusFilter}
+                onChange={(e) => {
+                  setCustomersPage(1);
+                  setCustomersStatusFilter(e.target.value);
+                }}
+                className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs text-white"
+              >
+                <option value="">Todos status</option>
+                <option value="Active">Ativo</option>
+                <option value="Suspended">Suspenso</option>
+                <option value="Cancelled">Cancelado</option>
+              </select>
+              <select
+                value={customersDelinquencyFilter}
+                onChange={(e) => {
+                  setCustomersPage(1);
+                  setCustomersDelinquencyFilter(e.target.value);
+                }}
+                className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs text-white"
+              >
+                <option value="">Qualquer situação</option>
+                <option value="ok">Em dia</option>
+                <option value="trial">Free Teste</option>
+                <option value="expiring">Vence em até 7d</option>
+                <option value="delinquent">Inadimplente / Vencido</option>
+                <option value="suspended">Bloqueado / Suspenso</option>
+              </select>
+            </div>
+
             <div className="space-y-3">
-              {overview.customers.map((c) => {
+              {pagedCustomers.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950 p-6 text-center text-xs text-zinc-400">
+                  {loadingCustomers ? "Carregando clientes..." : "Nenhum cliente encontrado com os filtros atuais."}
+                </div>
+              ) : (
+                pagedCustomers.map((c) => {
                 const dueStr = c.dueDateUtc ? new Date(c.dueDateUtc).toLocaleDateString("pt-BR") : "—";
                 const days = c.daysUntilDue ?? 0;
                 const badgeCls = c.isDelinquent
@@ -1636,7 +2069,48 @@ export default function MasterPanelPage() {
                   )}
                 </div>
                 );
-              })}
+              })
+              )}
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800 pt-3 text-xs text-zinc-400">
+              <div className="flex items-center gap-2">
+                <span>
+                  Página <strong className="text-white">{customersPage}</strong> de <strong className="text-white">{customersTotalPages}</strong>
+                </span>
+                <select
+                  value={customersPageSize}
+                  onChange={(e) => {
+                    setCustomersPage(1);
+                    setCustomersPageSize(Number(e.target.value));
+                  }}
+                  className="rounded border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-white"
+                >
+                  <option value={10}>10 / página</option>
+                  <option value={20}>20 / página</option>
+                  <option value={50}>50 / página</option>
+                </select>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={customersPage <= 1 || loadingCustomers}
+                  onClick={() => setCustomersPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-semibold text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  <span>Anterior</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={customersPage >= customersTotalPages || loadingCustomers}
+                  onClick={() => setCustomersPage((p) => Math.min(customersTotalPages, p + 1))}
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 px-2.5 py-1 text-xs font-semibold text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                >
+                  <span>Próxima</span>
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           </section>
 
@@ -2355,6 +2829,39 @@ export default function MasterPanelPage() {
 
       {activeTab === "users" && (
         <MasterSaasUsersTab accessToken={saasToken} onNotify={notifyAction} />
+      )}
+
+      {activeTab === "billing" && (
+        <MasterBillingTab
+          customers={overview.customers}
+          onNotify={notifyAction}
+          onDataChanged={refreshAll}
+        />
+      )}
+
+      {activeTab === "tickets" && (
+        <MasterTicketsTab
+          customers={overview.customers}
+          establishments={overview.establishments}
+          onNotify={notifyAction}
+          onDataChanged={refreshAll}
+        />
+      )}
+
+      {activeTab === "saas_finance" && (
+        <MasterSaasFinanceTab onNotify={notifyAction} />
+      )}
+
+      {activeTab === "bi" && (
+        <MasterBiAndReportsTab onNotify={notifyAction} />
+      )}
+
+      {activeTab === "audit" && (
+        <MasterAuditAndLgpdTab
+          customers={overview.customers}
+          onNotify={notifyAction}
+          onDataChanged={refreshAll}
+        />
       )}
 
       {managingUsersStore && (

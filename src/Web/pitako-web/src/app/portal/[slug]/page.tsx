@@ -22,6 +22,7 @@ interface PublicStoreInfo {
 
 interface LoginApiResponse {
   accessToken: string;
+  refreshToken?: string;
   scope: number;
   tenantId?: string | null;
 }
@@ -109,6 +110,7 @@ export default function StorePortalLoginPage({ params }: { params: { slug: strin
 
       saveSession({
         accessToken: res.data.accessToken,
+        refreshToken: res.data.refreshToken,
         scope: "Establishment",
         tenantId: res.data.tenantId ?? undefined,
         storeSlug: slug,
@@ -119,6 +121,7 @@ export default function StorePortalLoginPage({ params }: { params: { slug: strin
       if (meRes.data?.storeSlug && meRes.data.storeSlug !== slug) {
         saveSession({
           accessToken: res.data.accessToken,
+          refreshToken: res.data.refreshToken,
           scope: "Establishment",
           tenantId: res.data.tenantId ?? undefined,
           storeSlug: meRes.data.storeSlug,

@@ -229,7 +229,9 @@ public sealed class User : AggregateRoot<Guid>, IAuditableEntity
         DateTimeOffset expiresAtUtc,
         string? ipAddress,
         string? userAgent,
-        string? deviceId)
+        string? deviceId,
+        Guid? sessionFamilyId = null,
+        DateTimeOffset? refreshTokenExpiresAtUtc = null)
     {
         if (string.IsNullOrWhiteSpace(refreshTokenHash))
             throw new ArgumentException("Hash do refresh token é obrigatório.", nameof(refreshTokenHash));
@@ -243,10 +245,59 @@ public sealed class User : AggregateRoot<Guid>, IAuditableEntity
             expiresAtUtc,
             ipAddress,
             userAgent,
-            deviceId);
+            deviceId,
+            sessionFamilyId,
+            refreshTokenExpiresAtUtc);
 
         _sessions.Add(session);
         return session;
+    }
+
+    /// <summary>
+    /// Rotaciona o refresh token emitindo uma nova sessão dentro da mesma família e revogando a anterior.
+    /// </summary>
+    public UserSession RotateSession(
+        UserSession currentSession,
+        string newRefreshTokenHash,
+        DateTimeOffset utcNow,
+        DateTimeOffset newExpiresAtUtc,
+        DateTimeOffset? newRefreshTokenExpiresAtUtc,
+        string? ipAddress,
+        string? userAgent,
+        string? deviceId)
+    {
+        ArgumentNullException.ThrowIfNull(currentSession);
+
+        var nextSession = IssueSession(
+            newRefreshTokenHash,
+            utcNow,
+            newExpiresAtUtc,
+            ipAddress,
+            userAgent,
+            deviceId,
+            currentSession.SessionFamilyId == Guid.Empty ? currentSession.Id : currentSession.SessionFamilyId,
+            newRefreshTokenExpiresAtUtc);
+
+        currentSession.MarkRotated(nextSession.Id, utcNow);
+        UpdatedAtUtc = utcNow;
+        return nextSession;
+    }
+
+    public int RevokeSessionFamily(Guid sessionFamilyId, DateTimeOffset utcNow, string reason)
+    {
+        var count = 0;
+        var targetFamily = sessionFamilyId == Guid.Empty ? Guid.Empty : sessionFamilyId;
+        foreach (var session in _sessions.Where(s =>
+                     s.RevokedAtUtc is null &&
+                     (targetFamily != Guid.Empty && (s.SessionFamilyId == targetFamily || s.Id == targetFamily))))
+        {
+            session.Revoke(utcNow, reason);
+            count++;
+        }
+
+        SecurityStamp = Guid.NewGuid().ToString("N");
+        UpdatedAtUtc = utcNow;
+        return count;
     }
 
     public Result RevokeSession(Guid sessionId, DateTimeOffset utcNow, string reason)

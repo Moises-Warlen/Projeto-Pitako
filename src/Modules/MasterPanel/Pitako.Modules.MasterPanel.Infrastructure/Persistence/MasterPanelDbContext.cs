@@ -30,6 +30,11 @@ public sealed class MasterPanelDbContext : DbContext
     public DbSet<SubscriptionInvoice> SubscriptionInvoices => Set<SubscriptionInvoice>();
     public DbSet<SupportTicket> SupportTickets => Set<SupportTicket>();
     public DbSet<GlobalPlatformSetting> GlobalSettings => Set<GlobalPlatformSetting>();
+    public DbSet<BillingNotificationRecord> BillingNotifications => Set<BillingNotificationRecord>();
+    public DbSet<BillingWebhookEvent> BillingWebhookEvents => Set<BillingWebhookEvent>();
+    public DbSet<SaasFinancialEntry> SaasFinancialEntries => Set<SaasFinancialEntry>();
+    public DbSet<SaasCashFlowLedgerEntry> SaasCashFlowLedgerEntries => Set<SaasCashFlowLedgerEntry>();
+    public DbSet<SaasFinancialAuditLog> SaasFinancialAuditLogs => Set<SaasFinancialAuditLog>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -43,6 +48,11 @@ public sealed class MasterPanelDbContext : DbContext
         modelBuilder.ApplyConfiguration(new SubscriptionInvoiceConfiguration());
         modelBuilder.ApplyConfiguration(new SupportTicketConfiguration());
         modelBuilder.ApplyConfiguration(new GlobalPlatformSettingConfiguration());
+        modelBuilder.ApplyConfiguration(new BillingNotificationRecordConfiguration());
+        modelBuilder.ApplyConfiguration(new BillingWebhookEventConfiguration());
+        modelBuilder.ApplyConfiguration(new SaasFinancialEntryConfiguration());
+        modelBuilder.ApplyConfiguration(new SaasCashFlowLedgerEntryConfiguration());
+        modelBuilder.ApplyConfiguration(new SaasFinancialAuditLogConfiguration());
 
         base.OnModelCreating(modelBuilder);
     }
@@ -167,6 +177,8 @@ internal sealed class MasterCustomerAccountConfiguration : IEntityTypeConfigurat
         builder.Property(x => x.CreatedAtUtc).HasColumnName("created_at_utc").IsRequired();
         builder.Property(x => x.UpdatedAtUtc).HasColumnName("updated_at_utc");
         builder.HasIndex(x => x.DocumentNumber);
+        builder.HasIndex(x => new { x.Status, x.Name });
+        builder.HasIndex(x => x.BillingEmail);
     }
 }
 
@@ -187,6 +199,10 @@ internal sealed class SubscriptionConfiguration : IEntityTypeConfiguration<Subsc
         builder.Property(x => x.SuspendedAtUtc).HasColumnName("suspended_at_utc");
         builder.Property(x => x.SuspensionReason).HasColumnName("suspension_reason").HasMaxLength(300);
         builder.Property(x => x.CancelledAtUtc).HasColumnName("cancelled_at_utc");
+        builder.Property(x => x.AutoRenew).HasColumnName("auto_renew").IsRequired();
+        builder.Property(x => x.GracePeriodDays).HasColumnName("grace_period_days").IsRequired();
+        builder.Property(x => x.NextBillingAttemptUtc).HasColumnName("next_billing_attempt_utc");
+        builder.Property(x => x.LastNotifiedDueKey).HasColumnName("last_notified_due_key").HasMaxLength(32);
         builder.Property(x => x.CreatedAtUtc).HasColumnName("created_at_utc").IsRequired();
         builder.Property(x => x.UpdatedAtUtc).HasColumnName("updated_at_utc");
 
@@ -210,12 +226,17 @@ internal sealed class SubscriptionInvoiceConfiguration : IEntityTypeConfiguratio
         builder.Property(x => x.PaidAtUtc).HasColumnName("paid_at_utc");
         builder.Property(x => x.PaymentGatewayReference).HasColumnName("payment_gateway_reference").HasMaxLength(128);
         builder.Property(x => x.PaymentMethod).HasColumnName("payment_method").HasMaxLength(64);
+        builder.Property(x => x.PaymentGatewayProvider).HasColumnName("payment_gateway_provider").HasMaxLength(32);
+        builder.Property(x => x.ExternalPaymentUrl).HasColumnName("external_payment_url").HasMaxLength(600);
+        builder.Property(x => x.PixCopyPaste).HasColumnName("pix_copy_paste");
+        builder.Property(x => x.BoletoDigitableLine).HasColumnName("boleto_digitable_line").HasMaxLength(160);
 
         builder.OwnsOne(x => x.Amount, money =>
         {
             money.Property(m => m.Amount).HasColumnName("amount").HasPrecision(18, 2).IsRequired();
             money.Property(m => m.Currency).HasColumnName("currency").HasMaxLength(3).IsRequired();
         });
+        builder.HasIndex(x => new { x.Status, x.DueDateUtc });
     }
 }
 
@@ -248,11 +269,156 @@ internal sealed class GlobalPlatformSettingConfiguration : IEntityTypeConfigurat
         builder.HasKey(x => x.Id);
         builder.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
         builder.Property(x => x.Key).HasColumnName("key").HasMaxLength(120).IsRequired();
-        builder.Property(x => x.Value).HasColumnName("value").HasMaxLength(2000).IsRequired();
+        builder.Property(x => x.Value).HasColumnName("value").IsRequired();
         builder.Property(x => x.Description).HasColumnName("description").HasMaxLength(400);
         builder.Property(x => x.IsSecret).HasColumnName("is_secret").IsRequired();
         builder.Property(x => x.CreatedAtUtc).HasColumnName("created_at_utc").IsRequired();
         builder.Property(x => x.UpdatedAtUtc).HasColumnName("updated_at_utc");
         builder.HasIndex(x => x.Key).IsUnique();
+    }
+}
+
+internal sealed class BillingNotificationRecordConfiguration : IEntityTypeConfiguration<BillingNotificationRecord>
+{
+    public void Configure(EntityTypeBuilder<BillingNotificationRecord> builder)
+    {
+        builder.ToTable("billing_notifications");
+        builder.HasKey(x => x.Id);
+        builder.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
+        builder.Property(x => x.SubscriptionId).HasColumnName("subscription_id");
+        builder.Property(x => x.InvoiceId).HasColumnName("invoice_id");
+        builder.Property(x => x.CustomerAccountId).HasColumnName("customer_account_id");
+        builder.Property(x => x.NoticeKind).HasColumnName("notice_kind").HasMaxLength(64).IsRequired();
+        builder.Property(x => x.NoticeDateKey).HasColumnName("notice_date_key").HasMaxLength(24);
+        builder.Property(x => x.LegacySettingKey).HasColumnName("legacy_setting_key").HasMaxLength(160);
+        builder.Property(x => x.Channel).HasColumnName("channel").HasMaxLength(32).IsRequired();
+        builder.Property(x => x.Recipient).HasColumnName("recipient").HasMaxLength(256).IsRequired();
+        builder.Property(x => x.Subject).HasColumnName("subject").HasMaxLength(300).IsRequired();
+        builder.Property(x => x.BodyText).HasColumnName("body_text").IsRequired();
+        builder.Property(x => x.DeliveryStatus).HasColumnName("delivery_status").HasMaxLength(64).IsRequired();
+        builder.Property(x => x.ErrorDetail).HasColumnName("error_detail").HasMaxLength(1000);
+        builder.Property(x => x.Attempts).HasColumnName("attempts").IsRequired();
+        builder.Property(x => x.IsLegacyMigrated).HasColumnName("is_legacy_migrated").IsRequired();
+        builder.Property(x => x.IsRead).HasColumnName("is_read").IsRequired();
+        builder.Property(x => x.SentAtUtc).HasColumnName("sent_at_utc").IsRequired();
+        builder.Property(x => x.CreatedAtUtc).HasColumnName("created_at_utc").IsRequired();
+        builder.Property(x => x.UpdatedAtUtc).HasColumnName("updated_at_utc");
+
+        builder.HasIndex(x => x.SentAtUtc);
+        builder.HasIndex(x => new { x.Channel, x.SentAtUtc });
+        builder.HasIndex(x => x.LegacySettingKey)
+            .IsUnique()
+            .HasFilter("\"legacy_setting_key\" IS NOT NULL");
+        builder.HasIndex(x => new { x.SubscriptionId, x.NoticeKind, x.NoticeDateKey, x.Channel })
+            .IsUnique()
+            .HasFilter("\"subscription_id\" IS NOT NULL AND \"notice_date_key\" IS NOT NULL");
+    }
+}
+
+internal sealed class BillingWebhookEventConfiguration : IEntityTypeConfiguration<BillingWebhookEvent>
+{
+    public void Configure(EntityTypeBuilder<BillingWebhookEvent> builder)
+    {
+        builder.ToTable("billing_webhook_events");
+        builder.HasKey(x => x.Id);
+        builder.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
+        builder.Property(x => x.Provider).HasColumnName("provider").HasMaxLength(32).IsRequired();
+        builder.Property(x => x.ExternalEventId).HasColumnName("external_event_id").HasMaxLength(160).IsRequired();
+        builder.Property(x => x.PayloadHash).HasColumnName("payload_hash").HasMaxLength(64).IsRequired();
+        builder.Property(x => x.SignatureValid).HasColumnName("signature_valid").IsRequired();
+        builder.Property(x => x.EventType).HasColumnName("event_type").HasMaxLength(80).IsRequired();
+        builder.Property(x => x.Status).HasColumnName("status").IsRequired();
+        builder.Property(x => x.SubscriptionId).HasColumnName("subscription_id");
+        builder.Property(x => x.InvoiceId).HasColumnName("invoice_id");
+        builder.Property(x => x.ErrorMessage).HasColumnName("error_message").HasMaxLength(500);
+        builder.Property(x => x.ReceivedAtUtc).HasColumnName("received_at_utc").IsRequired();
+        builder.Property(x => x.ProcessedAtUtc).HasColumnName("processed_at_utc");
+
+        builder.HasIndex(x => new { x.Provider, x.ExternalEventId }).IsUnique();
+        builder.HasIndex(x => x.ReceivedAtUtc);
+    }
+}
+
+internal sealed class SaasFinancialEntryConfiguration : IEntityTypeConfiguration<SaasFinancialEntry>
+{
+    public void Configure(EntityTypeBuilder<SaasFinancialEntry> builder)
+    {
+        builder.ToTable("saas_financial_entries");
+        builder.HasKey(x => x.Id);
+        builder.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
+        builder.Property(x => x.Kind).HasColumnName("kind").IsRequired();
+        builder.Property(x => x.Category).HasColumnName("category").IsRequired();
+        builder.Property(x => x.Description).HasColumnName("description").HasMaxLength(260).IsRequired();
+        builder.Property(x => x.CounterpartyName).HasColumnName("counterparty_name").HasMaxLength(200).IsRequired();
+        builder.Property(x => x.DocumentReference).HasColumnName("document_reference").HasMaxLength(120);
+        builder.Property(x => x.DueDateUtc).HasColumnName("due_date_utc").IsRequired();
+        builder.Property(x => x.Status).HasColumnName("status").IsRequired();
+        builder.Property(x => x.SettledAtUtc).HasColumnName("settled_at_utc");
+        builder.Property(x => x.PaymentMethod).HasColumnName("payment_method").HasMaxLength(64);
+        builder.Property(x => x.SourceInvoiceId).HasColumnName("source_invoice_id");
+        builder.Property(x => x.CustomerAccountId).HasColumnName("customer_account_id");
+        builder.Property(x => x.Notes).HasColumnName("notes").HasMaxLength(1000);
+        builder.Property(x => x.CreatedAtUtc).HasColumnName("created_at_utc").IsRequired();
+        builder.Property(x => x.UpdatedAtUtc).HasColumnName("updated_at_utc");
+
+        builder.OwnsOne(x => x.Amount, money =>
+        {
+            money.Property(m => m.Amount).HasColumnName("amount").HasPrecision(18, 2).IsRequired();
+            money.Property(m => m.Currency).HasColumnName("currency").HasMaxLength(3).IsRequired();
+        });
+
+        builder.HasIndex(x => x.SourceInvoiceId)
+            .IsUnique()
+            .HasFilter("\"source_invoice_id\" IS NOT NULL");
+        builder.HasIndex(x => new { x.Kind, x.Status, x.DueDateUtc });
+        builder.HasIndex(x => x.CustomerAccountId);
+    }
+}
+
+internal sealed class SaasCashFlowLedgerEntryConfiguration : IEntityTypeConfiguration<SaasCashFlowLedgerEntry>
+{
+    public void Configure(EntityTypeBuilder<SaasCashFlowLedgerEntry> builder)
+    {
+        builder.ToTable("saas_cash_flow_ledger");
+        builder.HasKey(x => x.Id);
+        builder.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
+        builder.Property(x => x.FinancialEntryId).HasColumnName("financial_entry_id");
+        builder.Property(x => x.InvoiceId).HasColumnName("invoice_id");
+        builder.Property(x => x.Direction).HasColumnName("direction").IsRequired();
+        builder.Property(x => x.Category).HasColumnName("category").IsRequired();
+        builder.Property(x => x.Description).HasColumnName("description").HasMaxLength(260).IsRequired();
+        builder.Property(x => x.OccurredAtUtc).HasColumnName("occurred_at_utc").IsRequired();
+        builder.Property(x => x.PaymentMethod).HasColumnName("payment_method").HasMaxLength(64).IsRequired();
+
+        builder.OwnsOne(x => x.Amount, money =>
+        {
+            money.Property(m => m.Amount).HasColumnName("amount").HasPrecision(18, 2).IsRequired();
+            money.Property(m => m.Currency).HasColumnName("currency").HasMaxLength(3).IsRequired();
+        });
+
+        builder.HasIndex(x => new { x.OccurredAtUtc, x.Direction });
+        builder.HasIndex(x => x.FinancialEntryId);
+    }
+}
+
+internal sealed class SaasFinancialAuditLogConfiguration : IEntityTypeConfiguration<SaasFinancialAuditLog>
+{
+    public void Configure(EntityTypeBuilder<SaasFinancialAuditLog> builder)
+    {
+        builder.ToTable("saas_financial_audit_logs");
+        builder.HasKey(x => x.Id);
+        builder.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
+        builder.Property(x => x.EntityType).HasColumnName("entity_type").HasMaxLength(80).IsRequired();
+        builder.Property(x => x.EntityId).HasColumnName("entity_id");
+        builder.Property(x => x.Action).HasColumnName("action").HasMaxLength(64).IsRequired();
+        builder.Property(x => x.ActorUserId).HasColumnName("actor_user_id").IsRequired();
+        builder.Property(x => x.BeforeJson).HasColumnName("before_json");
+        builder.Property(x => x.AfterJson).HasColumnName("after_json").IsRequired();
+        builder.Property(x => x.Reason).HasColumnName("reason").HasMaxLength(400).IsRequired();
+        builder.Property(x => x.IpAddress).HasColumnName("ip_address").HasMaxLength(64);
+        builder.Property(x => x.OccurredAtUtc).HasColumnName("occurred_at_utc").IsRequired();
+
+        builder.HasIndex(x => x.OccurredAtUtc);
+        builder.HasIndex(x => new { x.EntityType, x.EntityId });
     }
 }

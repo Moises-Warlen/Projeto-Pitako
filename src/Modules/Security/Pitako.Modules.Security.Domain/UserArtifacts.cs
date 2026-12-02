@@ -46,13 +46,20 @@ public sealed class UserSession : Entity<Guid>
         DateTimeOffset expiresAtUtc,
         string? ipAddress,
         string? userAgent,
-        string? deviceId) : base(id)
+        string? deviceId,
+        Guid? sessionFamilyId = null,
+        DateTimeOffset? refreshTokenExpiresAtUtc = null) : base(id)
     {
         UserId = userId;
         TenantId = tenantId;
+        SessionFamilyId = sessionFamilyId.HasValue && sessionFamilyId.Value != Guid.Empty
+            ? sessionFamilyId.Value
+            : id;
         RefreshTokenHash = refreshTokenHash;
         IssuedAtUtc = issuedAtUtc;
         ExpiresAtUtc = expiresAtUtc;
+        RefreshTokenExpiresAtUtc = refreshTokenExpiresAtUtc ?? expiresAtUtc;
+        LastActivityUtc = issuedAtUtc;
         IpAddress = ipAddress;
         UserAgent = userAgent;
         DeviceId = deviceId;
@@ -60,17 +67,32 @@ public sealed class UserSession : Entity<Guid>
 
     public Guid UserId { get; private set; }
     public Guid? TenantId { get; private set; }
+    public Guid SessionFamilyId { get; private set; }
+    public Guid? ReplacedBySessionId { get; private set; }
     public string RefreshTokenHash { get; private set; }
     public DateTimeOffset IssuedAtUtc { get; private set; }
     public DateTimeOffset ExpiresAtUtc { get; private set; }
+    public DateTimeOffset RefreshTokenExpiresAtUtc { get; private set; }
+    public DateTimeOffset? LastActivityUtc { get; private set; }
     public DateTimeOffset? RevokedAtUtc { get; private set; }
     public string? RevocationReason { get; private set; }
     public string? IpAddress { get; private set; }
     public string? UserAgent { get; private set; }
     public string? DeviceId { get; private set; }
 
+    public bool IsRotated => ReplacedBySessionId.HasValue;
+
     public bool IsActive(DateTimeOffset utcNow) =>
         RevokedAtUtc is null && ExpiresAtUtc > utcNow;
+
+    internal void MarkRotated(Guid replacedBySessionId, DateTimeOffset utcNow)
+    {
+        ReplacedBySessionId = replacedBySessionId;
+        LastActivityUtc = utcNow;
+        Revoke(utcNow, "Rotacionado");
+    }
+
+    internal void TouchActivity(DateTimeOffset utcNow) => LastActivityUtc = utcNow;
 
     internal void Revoke(DateTimeOffset utcNow, string reason)
     {

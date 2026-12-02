@@ -135,9 +135,13 @@ internal sealed class UserSessionConfiguration : IEntityTypeConfiguration<UserSe
         builder.Property(x => x.Id).HasColumnName("id").ValueGeneratedNever();
         builder.Property(x => x.UserId).HasColumnName("user_id").IsRequired();
         builder.Property(x => x.TenantId).HasColumnName("tenant_id");
+        builder.Property(x => x.SessionFamilyId).HasColumnName("session_family_id").IsRequired();
+        builder.Property(x => x.ReplacedBySessionId).HasColumnName("replaced_by_session_id");
         builder.Property(x => x.RefreshTokenHash).HasColumnName("refresh_token_hash").HasMaxLength(128).IsRequired();
         builder.Property(x => x.IssuedAtUtc).HasColumnName("issued_at_utc").IsRequired();
         builder.Property(x => x.ExpiresAtUtc).HasColumnName("expires_at_utc").IsRequired();
+        builder.Property(x => x.RefreshTokenExpiresAtUtc).HasColumnName("refresh_token_expires_at_utc").IsRequired();
+        builder.Property(x => x.LastActivityUtc).HasColumnName("last_activity_utc");
         builder.Property(x => x.RevokedAtUtc).HasColumnName("revoked_at_utc");
         builder.Property(x => x.RevocationReason).HasColumnName("revocation_reason").HasMaxLength(200);
         builder.Property(x => x.IpAddress).HasColumnName("ip_address").HasMaxLength(64);
@@ -146,6 +150,8 @@ internal sealed class UserSessionConfiguration : IEntityTypeConfiguration<UserSe
 
         builder.HasIndex(x => x.RefreshTokenHash).IsUnique();
         builder.HasIndex(x => new { x.UserId, x.RevokedAtUtc, x.ExpiresAtUtc });
+        builder.HasIndex(x => new { x.TenantId, x.RevokedAtUtc });
+        builder.HasIndex(x => x.SessionFamilyId);
     }
 }
 

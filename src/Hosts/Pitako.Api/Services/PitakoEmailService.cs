@@ -35,6 +35,7 @@ public sealed record EmailOutboxEntry(
 
 public sealed class PitakoEmailService(
     IGlobalSettingRepository settingRepo,
+    IBillingNotificationRepository notificationRepo,
     IConfiguration configuration,
     IWhatsAppSecretProtector secretProtector,
     IHostEnvironment hostEnvironment,
@@ -173,18 +174,129 @@ public sealed class PitakoEmailService(
 
     public async Task<IReadOnlyList<EmailOutboxEntry>> ListOutboxAsync(CancellationToken ct = default)
     {
-        var saved = await settingRepo.FindByKeyAsync(OutboxSettingKey, ct);
-        if (saved is null || string.IsNullOrWhiteSpace(saved.Value))
-            return [];
+        var entries = new List<EmailOutboxEntry>();
+        var seenIds = new HashSet<Guid>();
 
         try
         {
-            return JsonSerializer.Deserialize<List<EmailOutboxEntry>>(saved.Value, JsonOpts) ?? [];
+            var stored = await notificationRepo.ListOutboxEmailsAsync(100, ct);
+            foreach (var rec in stored)
+            {
+                if (seenIds.Add(rec.Id))
+                {
+                    entries.Add(new EmailOutboxEntry(
+                        rec.Id,
+                        rec.SentAtUtc,
+                        rec.Recipient,
+                        rec.Subject,
+                        rec.BodyText,
+                        rec.NoticeKind,
+                        rec.DeliveryStatus,
+                        rec.ErrorDetail));
+                }
+            }
         }
         catch
         {
-            return [];
+            // Fallback seguro caso a tabela estruturada esteja em transição.
         }
+
+        // Preserva leitura de fallback de registros legados em global_settings["email:outbox"]
+        var saved = await settingRepo.FindByKeyAsync(OutboxSettingKey, ct);
+        if (saved is not null && !string.IsNullOrWhiteSpace(saved.Value))
+        {
+            try
+            {
+                var legacy = JsonSerializer.Deserialize<List<EmailOutboxEntry>>(saved.Value, JsonOpts) ?? [];
+                foreach (var item in legacy)
+                {
+                    if (seenIds.Add(item.Id))
+                        entries.Add(item);
+                }
+            }
+            catch
+            {
+                // Ignora JSON legado inválido sem derrubar listagem.
+            }
+        }
+
+        return entries.OrderByDescending(e => e.SentAtUtc).Take(100).ToList();
+    }
+
+    /// <summary>
+    /// Migra de forma idempotente o histórico antigo de e-mails (`email:outbox`) e marcadores diários (`billing_*`)
+    /// armazenados em `global_settings` para `master.billing_notifications`, preservando os registros originais.
+    /// </summary>
+    public async Task<int> MigrateLegacyNotificationsAsync(CancellationToken ct = default)
+    {
+        var migratedCount = 0;
+        var utcNow = clock.UtcNow;
+
+        var legacyOutbox = await settingRepo.FindByKeyAsync(OutboxSettingKey, ct);
+        if (legacyOutbox is not null && !string.IsNullOrWhiteSpace(legacyOutbox.Value))
+        {
+            try
+            {
+                var items = JsonSerializer.Deserialize<List<EmailOutboxEntry>>(legacyOutbox.Value, JsonOpts) ?? [];
+                foreach (var item in items)
+                {
+                    if (await notificationRepo.FindByIdAsync(item.Id, ct) is not null)
+                        continue;
+
+                    var rec = BillingNotificationRecord.CreateTransactionalEmail(
+                        item.Id,
+                        item.ToEmail,
+                        item.Subject,
+                        item.BodyText,
+                        item.Kind,
+                        item.DeliveryStatus,
+                        item.ErrorDetail,
+                        item.SentAtUtc == default ? utcNow : item.SentAtUtc,
+                        isLegacyMigrated: true);
+                    await notificationRepo.AddAsync(rec, ct);
+                    migratedCount++;
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Falha ao migrar JSON legado de email:outbox para billing_notifications.");
+            }
+        }
+
+        foreach (var prefix in new[] { "billing_daily_warn_", "billing_trial_exp_", "billing_blocked_" })
+        {
+            var legacyMarkers = await settingRepo.ListByPrefixAsync(prefix, ct);
+            foreach (var marker in legacyMarkers)
+            {
+                if (await notificationRepo.FindByLegacyKeyAsync(marker.Key, ct) is not null)
+                    continue;
+
+                var parts = marker.Key.Split('_', StringSplitOptions.RemoveEmptyEntries);
+                Guid? subId = parts.Length >= 2 && Guid.TryParse(parts[^2], out var parsedSub) ? parsedSub : null;
+                var dateKey = parts.Length >= 1 ? parts[^1] : null;
+                var kind = prefix switch
+                {
+                    "billing_trial_exp_" => "BillingTrialExpired",
+                    "billing_blocked_" => "BillingAutoBlocked",
+                    _ => "BillingExpiringWarning"
+                };
+
+                var rec = BillingNotificationRecord.CreateLegacyMarker(
+                    subId,
+                    kind,
+                    dateKey,
+                    marker.Key,
+                    marker.Description,
+                    marker.CreatedAtUtc == default ? utcNow : marker.CreatedAtUtc);
+                await notificationRepo.AddAsync(rec, ct);
+                migratedCount++;
+            }
+        }
+
+        if (migratedCount > 0)
+            await notificationRepo.SaveChangesAsync(ct);
+
+        return migratedCount;
     }
 
     public async Task<EmailOutboxEntry> SendAsync(
@@ -362,48 +474,29 @@ public sealed class PitakoEmailService(
             logger.LogInformation("E-mail [{Kind}] para {Email}: {Subject}", kind, cleanTo, subject);
         }
 
-        // GlobalPlatformSetting.Value has MaxLength(2000) in PostgreSQL: compact outbox so persistence NEVER overflows
         var sanitizedBody = Regex.Replace(bodyText ?? string.Empty, @"([?&]token=)[^&\s]+", "$1[REDACTED]", RegexOptions.IgnoreCase);
-        var compactBody = sanitizedBody.Trim();
-        if (compactBody.Length > 260) compactBody = compactBody[..257] + "...";
-        var compactErr = string.IsNullOrWhiteSpace(errorDetail)
+        var cleanErr = string.IsNullOrWhiteSpace(errorDetail)
             ? null
-            : (errorDetail.Length > 180 ? errorDetail[..177] + "..." : errorDetail);
+            : (errorDetail.Length > 950 ? errorDetail[..947] + "..." : errorDetail);
 
-        var entry = new EmailOutboxEntry(Guid.NewGuid(), now, cleanTo, subject, compactBody, kind, status, compactErr);
+        var entry = new EmailOutboxEntry(Guid.NewGuid(), now, cleanTo, subject, sanitizedBody.Trim(), kind, status, cleanErr);
         try
         {
-            var current = (await ListOutboxAsync(ct)).ToList();
-            current.Insert(0, entry);
-            if (current.Count > 25)
-                current = current.Take(25).ToList();
-
-            var serialized = JsonSerializer.Serialize(current, JsonOpts);
-            while (serialized.Length > 1900 && current.Count > 1)
-            {
-                current.RemoveAt(current.Count - 1);
-                serialized = JsonSerializer.Serialize(current, JsonOpts);
-            }
-            if (serialized.Length > 1900)
-            {
-                var ultraShort = entry with
-                {
-                    BodyText = compactBody.Length > 120 ? compactBody[..117] + "..." : compactBody,
-                    ErrorDetail = compactErr is { Length: > 100 } ? compactErr[..97] + "..." : compactErr
-                };
-                serialized = JsonSerializer.Serialize(new List<EmailOutboxEntry> { ultraShort }, JsonOpts);
-            }
-
-            await UpsertSettingAsync(
-                OutboxSettingKey,
-                serialized,
-                "Histórico de e-mails enviados",
-                now,
-                ct);
+            var record = BillingNotificationRecord.CreateTransactionalEmail(
+                entry.Id,
+                entry.ToEmail,
+                entry.Subject,
+                entry.BodyText,
+                entry.Kind,
+                entry.DeliveryStatus,
+                entry.ErrorDetail,
+                entry.SentAtUtc);
+            await notificationRepo.AddAsync(record, ct);
+            await notificationRepo.SaveChangesAsync(ct);
         }
         catch (Exception persistEx)
         {
-            logger.LogWarning(persistEx, "Falha não-crítica ao gravar histórico de caixa de saída.");
+            logger.LogWarning(persistEx, "Falha não-crítica ao gravar histórico estruturado em billing_notifications.");
         }
         return entry;
     }

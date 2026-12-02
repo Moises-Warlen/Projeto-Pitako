@@ -373,6 +373,8 @@ namespace Pitako.Modules.Tenants.Infrastructure.Migrations
                     b.HasIndex("Slug")
                         .IsUnique();
 
+                    b.HasIndex("Status", "SegmentCode", "TradeName");
+
                     b.ToTable("tenants", "tenants");
                 });
 

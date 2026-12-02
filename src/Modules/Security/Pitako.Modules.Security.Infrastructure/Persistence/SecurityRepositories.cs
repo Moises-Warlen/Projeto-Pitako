@@ -37,6 +37,11 @@ public sealed class EfUserRepository : IUserRepository
             u => u.Sessions.Any(s => s.Id == sessionId),
             cancellationToken);
 
+    public Task<User?> FindByRefreshTokenHashAsync(string refreshTokenHash, CancellationToken cancellationToken = default) =>
+        AggregateQuery().FirstOrDefaultAsync(
+            u => u.Sessions.Any(s => s.RefreshTokenHash == refreshTokenHash),
+            cancellationToken);
+
     public async Task<IReadOnlyList<User>> ListByTenantAsync(Guid tenantId, CancellationToken cancellationToken = default) =>
         await AggregateQuery()
             .Where(u => u.Scope == UserScope.Establishment && u.TenantId == tenantId)
@@ -87,6 +92,61 @@ public sealed class EfSecurityAuditRepository : ISecurityAuditRepository
             .Where(x => x.Scope == UserScope.Saas);
 
         return await ExecuteOrderedAuditQueryAsync(query, cancellationToken);
+    }
+
+    public async Task<(IReadOnlyList<SecurityAuditLog> Items, int TotalCount)> SearchAsync(
+        UserScope? scope = null,
+        Guid? tenantId = null,
+        SecurityEventType? eventType = null,
+        string? search = null,
+        int page = 1,
+        int pageSize = 20,
+        CancellationToken cancellationToken = default)
+    {
+        var query = _dbContext.SecurityAuditLogs.AsNoTracking().AsQueryable();
+
+        if (scope.HasValue)
+            query = query.Where(x => x.Scope == scope.Value);
+
+        if (tenantId.HasValue && tenantId.Value != Guid.Empty)
+            query = query.Where(x => x.TenantId == tenantId.Value);
+
+        if (eventType.HasValue)
+            query = query.Where(x => x.EventType == eventType.Value);
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim().ToLowerInvariant();
+            query = query.Where(x =>
+                (x.Email != null && x.Email.ToLower().Contains(term)) ||
+                x.ActionDescription.ToLower().Contains(term) ||
+                (x.IpAddress != null && x.IpAddress.ToLower().Contains(term)));
+        }
+
+        var safePageSize = Math.Clamp(pageSize, 1, 100);
+        var safePage = Math.Max(1, page);
+        var total = await query.CountAsync(cancellationToken);
+
+        IReadOnlyList<SecurityAuditLog> items;
+        if (_dbContext.Database.IsNpgsql())
+        {
+            items = await query
+                .OrderByDescending(x => x.OccurredAtUtc)
+                .Skip((safePage - 1) * safePageSize)
+                .Take(safePageSize)
+                .ToListAsync(cancellationToken);
+        }
+        else
+        {
+            var allMatched = await query.ToListAsync(cancellationToken);
+            items = allMatched
+                .OrderByDescending(x => x.OccurredAtUtc)
+                .Skip((safePage - 1) * safePageSize)
+                .Take(safePageSize)
+                .ToList();
+        }
+
+        return (items, total);
     }
 
     private async Task<IReadOnlyList<SecurityAuditLog>> ExecuteOrderedAuditQueryAsync(

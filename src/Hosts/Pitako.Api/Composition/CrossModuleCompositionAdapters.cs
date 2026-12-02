@@ -15,8 +15,10 @@ using Pitako.Modules.Orders.Application.Abstractions;
 using Pitako.Modules.Orders.Domain;
 using Pitako.Modules.Printing.Application.Abstractions;
 using Pitako.Modules.Printing.Domain;
+using Pitako.Modules.MasterPanel.Application.Abstractions;
 using Pitako.Modules.Reports.Application.Abstractions;
 using Pitako.Modules.Reports.Domain;
+using Pitako.Modules.Security.Application.Abstractions;
 using Pitako.Modules.Security.Domain;
 using Pitako.Modules.Tenants.Application.Abstractions;
 using Pitako.Modules.WhatsAppSupport.Application.Abstractions;
@@ -541,4 +543,33 @@ public sealed class DisabledInventoryOrderDeductionAdapter : IInventoryOrderDedu
         string reason,
         CancellationToken cancellationToken = default)
         => Task.FromResult(Result<int>.Success(0));
+}
+
+/// <summary>
+/// Aplica o limite de sessões simultâneas definido no plano comercial do estabelecimento contratante.
+/// </summary>
+public sealed class CommercialPlanSessionQuotaPolicy(
+    ITenantRepository tenantRepo,
+    ISubscriptionRepository subscriptionRepo,
+    ICommercialPlanRepository planRepo) : ISessionQuotaPolicy
+{
+    public async Task<int?> GetMaxConcurrentSessionsAsync(User user, CancellationToken cancellationToken = default)
+    {
+        if (user.Scope != UserScope.Establishment || !user.TenantId.HasValue)
+            return null;
+
+        var tenant = await tenantRepo.FindByIdAsync(user.TenantId.Value, cancellationToken);
+        if (tenant?.CustomerAccountId is null)
+            return null;
+
+        var sub = await subscriptionRepo.FindLatestByCustomerIdAsync(tenant.CustomerAccountId.Value, cancellationToken);
+        if (sub is null)
+            return null;
+
+        var plan = await planRepo.FindByIdAsync(sub.PlanId, cancellationToken);
+        if (plan is null || plan.ConcurrentSessionsLimit.IsUnlimited)
+            return null;
+
+        return plan.ConcurrentSessionsLimit.MaxAllowed;
+    }
 }

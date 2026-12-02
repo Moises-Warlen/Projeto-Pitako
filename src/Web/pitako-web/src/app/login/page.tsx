@@ -17,6 +17,7 @@ import { apiFetch, saveSession } from "@/lib/api";
 
 interface LoginApiResponse {
   accessToken: string;
+  refreshToken?: string;
   scope: number;
   tenantId?: string | null;
 }
@@ -60,6 +61,7 @@ export default function MasterLoginPage() {
 
       saveSession({
         accessToken: res.data.accessToken,
+        refreshToken: res.data.refreshToken,
         scope: "Saas",
         tenantId: res.data.tenantId ?? undefined,
         email: email.trim()
