@@ -1520,7 +1520,7 @@ export default function MasterPanelPage() {
         </div>
       </div>
 
-      {indicators && (
+      {indicators ? (
         <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <div className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900 p-4">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-600/15 text-red-400">
@@ -1581,6 +1581,12 @@ export default function MasterPanelPage() {
               {sweepingBilling ? "Verificando..." : "Bloquear Inadimplentes"}
             </button>
           </div>
+        </div>
+      ) : (
+        <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          {[0, 1, 2, 3, 4].map((idx) => (
+            <div key={idx} className="h-[82px] animate-pulse rounded-xl border border-zinc-800 bg-zinc-900/70" />
+          ))}
         </div>
       )}
       {feedback && (

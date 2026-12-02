@@ -246,7 +246,7 @@ export function MasterSaasFinanceTab({
 
   return (
     <div className="space-y-6">
-      {overview && (
+      {overview ? (
         <>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-4">
@@ -283,6 +283,15 @@ export function MasterSaasFinanceTab({
             </div>
           </section>
         </>
+      ) : (
+        <div className="space-y-6">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {[0, 1, 2, 3].map((idx) => (
+              <div key={idx} className="h-[78px] animate-pulse rounded-xl border border-zinc-800 bg-zinc-900/60" />
+            ))}
+          </div>
+          <div className="h-[118px] animate-pulse rounded-xl border border-zinc-800 bg-zinc-900/60" />
+        </div>
       )}
 
       <div className="grid gap-6 lg:grid-cols-3">
@@ -560,7 +569,24 @@ export function MasterBiAndReportsTab({
   }
 
   if (!analytics) {
-    return <p className="rounded-xl border border-zinc-800 bg-zinc-900 p-6 text-center text-xs text-zinc-400">Carregando indicadores de Inteligência de Negócio (BI)...</p>;
+    return (
+      <div className="min-h-[760px] space-y-6">
+        <div className="h-14 rounded-xl border border-zinc-800 bg-zinc-900/70 p-4 text-xs text-zinc-400">
+          Carregando indicadores de Inteligência de Negócio (BI)...
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+          {[0, 1, 2, 3, 4, 5].map((idx) => (
+            <div key={idx} className="h-20 animate-pulse rounded-xl border border-zinc-800 bg-zinc-900/60" />
+          ))}
+        </div>
+        <div className="h-72 animate-pulse rounded-xl border border-zinc-800 bg-zinc-900/60" />
+        <div className="grid gap-6 lg:grid-cols-3">
+          {[0, 1, 2].map((idx) => (
+            <div key={idx} className="h-56 animate-pulse rounded-xl border border-zinc-800 bg-zinc-900/60" />
+          ))}
+        </div>
+      </div>
+    );
   }
 
   const { summary, segmentDistribution } = analytics;

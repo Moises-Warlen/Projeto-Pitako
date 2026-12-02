@@ -65,15 +65,17 @@ export function PitakoBrandShell({
   }
 
   return (
-    <div className="min-h-screen w-full max-w-full overflow-x-hidden bg-zinc-950 text-zinc-100">
-      <header className="border-b border-zinc-800 bg-zinc-950/95">
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-3 py-3 sm:px-6 sm:py-4 2xl:max-w-[1640px] min-[1920px]:max-w-[94vw]">
+    <div className="min-h-screen w-full max-w-full overflow-x-clip bg-zinc-950 text-zinc-100">
+      <header className="sticky top-0 z-40 w-full border-b border-zinc-800 bg-zinc-950/95 backdrop-blur-sm">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-3 py-3 sm:px-6 sm:py-4 2xl:max-w-[1640px] min-[1920px]:max-w-[94%]">
           <div className="flex items-center gap-3">
-            <Link href={showMasterLogoff ? "/master" : "/"} className="flex items-center">
+            <Link href={showMasterLogoff ? "/master" : "/"} className="flex shrink-0 items-center">
               <img
                 src="/pitako-logo.jpg"
                 alt="Logo Oficial PITAKO"
-                className="h-9 w-auto rounded-lg object-contain shadow-sm sm:h-10"
+                width={60}
+                height={40}
+                className="h-9 w-[54px] shrink-0 rounded-lg object-contain shadow-sm sm:h-10 sm:w-[60px]"
               />
             </Link>
           </div>
@@ -217,7 +219,7 @@ export function PitakoBrandShell({
           </nav>
         )}
       </header>
-      <main className="mx-auto w-full max-w-7xl px-3 py-5 sm:px-6 sm:py-8 2xl:max-w-[1640px] min-[1920px]:max-w-[94vw]">
+      <main className="mx-auto w-full max-w-7xl px-3 py-5 sm:px-6 sm:py-8 2xl:max-w-[1640px] min-[1920px]:max-w-[94%]">
         <div className="mb-6 border-b border-zinc-800 pb-4 sm:mb-8 sm:pb-5">
           <h1 className="text-xl font-bold text-white sm:text-2xl">{title}</h1>
           {subtitle && <p className="mt-1 text-xs text-zinc-400 sm:text-sm">{subtitle}</p>}

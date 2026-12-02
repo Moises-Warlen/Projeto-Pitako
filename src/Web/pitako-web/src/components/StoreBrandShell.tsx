@@ -77,7 +77,7 @@ export function StoreBrandShell({
   children: React.ReactNode;
 }) {
   const containerWidthClass = wideLayout
-    ? "max-w-7xl 2xl:max-w-[1680px] min-[1920px]:max-w-[96vw]"
+    ? "max-w-7xl 2xl:max-w-[1680px] min-[1920px]:max-w-[96%]"
     : "max-w-7xl";
   const router = useRouter();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -550,14 +550,14 @@ export function StoreBrandShell({
       ];
 
   return (
-    <div style={styleVars} className="min-h-screen w-full max-w-full overflow-x-hidden bg-[#F6F7FB] text-slate-900">
+    <div style={styleVars} className="min-h-screen w-full max-w-full overflow-x-clip bg-[#F6F7FB] text-slate-900">
       {!hideTopHeader && (
       <header
         style={{
           background:
             "linear-gradient(90deg, var(--store-primary) 0%, color-mix(in srgb, var(--store-primary) 78%, #1e1b4b) 100%)"
         }}
-        className="w-full text-white shadow-md print:hidden"
+        className="sticky top-0 z-40 w-full text-white shadow-md print:hidden"
       >
         <div className={`mx-auto flex ${containerWidthClass} flex-wrap items-center justify-between gap-3 px-3 py-2.5 sm:gap-4 sm:px-6 sm:py-3`}>
           <div className="order-1 flex min-w-0 items-center gap-3">
