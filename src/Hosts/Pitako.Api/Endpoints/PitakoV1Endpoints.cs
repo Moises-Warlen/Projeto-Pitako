@@ -1345,12 +1345,18 @@ public static class PitakoV1Endpoints
         master.MapGet("/overview-indicators", async (
             ApiSecurityGuard guard,
             MasterOperationsAndDashboardService ops,
+            ITenantRepository tenantRepo,
             HttpContext http,
-            CancellationToken ct) =>
+            CancellationToken ct,
+            string? periodPreset = null,
+            DateTimeOffset? startUtc = null,
+            DateTimeOffset? endUtc = null) =>
         {
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.View, ct);
             if (err is not null) return err;
-            return ToHttp(await ops.GetOverviewIndicatorsAsync(user!, ct));
+            var tenants = await tenantRepo.ListAllAsync(ct);
+            var storeCreatedDates = tenants.Select(t => t.CreatedAtUtc).ToList();
+            return ToHttp(await ops.GetOverviewIndicatorsByPeriodAsync(user!, periodPreset, startUtc, endUtc, storeCreatedDates, ct));
         });
 
         master.MapGet("/ai-settings", async (
@@ -1483,11 +1489,12 @@ public static class PitakoV1Endpoints
         });
 
         master.MapPost("/billing/sweep-delinquency", async (
-            int? gracePeriodDays,
             ApiSecurityGuard guard,
             Pitako.Api.Bootstrap.SaasBillingLifecycleCoordinator coordinator,
             HttpContext http,
-            CancellationToken ct) =>
+            CancellationToken ct,
+            int? gracePeriodDays = null,
+            bool onlyDelinquent = true) =>
         {
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.Administer, ct);
             if (err is not null) return err;
@@ -1496,14 +1503,18 @@ public static class PitakoV1Endpoints
             if (actorGuard.IsFailure)
                 return ApiSecurityGuard.ProblemFromError(actorGuard.Error);
 
-            var summary = await coordinator.RunSweepAsync(Math.Max(0, gracePeriodDays ?? 2), ct);
+            var summary = await coordinator.RunSweepAsync(
+                Math.Max(0, gracePeriodDays ?? 2),
+                blockExpiredTrials: !onlyDelinquent,
+                ct);
             return Results.Ok(new
             {
                 summary.NewlyOverdueInvoices,
                 summary.WarningsSentToday,
                 suspendedSubscriptions = summary.AutoBlockedSubscriptions,
                 suspendedStores = summary.AutoBlockedStores,
-                summary.TrialExpiredBlocked
+                summary.TrialExpiredBlocked,
+                onlyDelinquent
             });
         });
 
@@ -1511,13 +1522,32 @@ public static class PitakoV1Endpoints
             ApiSecurityGuard guard,
             IGlobalSettingRepository settingRepo,
             HttpContext http,
-            CancellationToken ct) =>
+            CancellationToken ct,
+            int? page = null,
+            int? pageSize = null,
+            string? search = null) =>
         {
             var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.View, ct);
             if (err is not null)
                 return err;
 
-            return Results.Ok(await MasterSegmentCatalogStore.GetEffectiveSegmentsAsync(settingRepo, ct));
+            var all = await MasterSegmentCatalogStore.GetEffectiveSegmentsAsync(settingRepo, ct);
+            if (!page.HasValue)
+                return Results.Ok(all);
+
+            var filtered = string.IsNullOrWhiteSpace(search)
+                ? all
+                : all.Where(s =>
+                    s.DisplayName.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                    s.Code.Contains(search.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+
+            var safePage = Math.Max(1, page.Value);
+            var safeSize = Math.Clamp(pageSize ?? 10, 1, 100);
+            var totalCount = filtered.Count;
+            var totalPages = Math.Max(1, (int)Math.Ceiling(totalCount / (double)safeSize));
+            var items = filtered.Skip((safePage - 1) * safeSize).Take(safeSize).ToList();
+
+            return Results.Ok(new { items, page = safePage, pageSize = safeSize, totalCount, totalPages });
         });
 
         master.MapGet("/security-audit-logs", async (

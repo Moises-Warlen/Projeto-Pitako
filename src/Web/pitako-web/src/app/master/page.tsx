@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   BarChart3,
+  Calendar,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
@@ -28,7 +29,7 @@ import {
   Utensils,
   Wallet
 } from "lucide-react";
-import { PitakoBrandShell } from "@/components/PitakoBrandShell";
+import { PitakoBrandShell, type MasterBellNotification } from "@/components/PitakoBrandShell";
 import { ConfirmActionModal } from "@/components/ConfirmActionModal";
 import { MasterSaasUsersTab, MasterStoreUsersModal } from "@/components/master/MasterUsersAndStoreAccess";
 import { MasterBillingTab, MasterTicketsTab } from "@/components/master/MasterBillingAndTicketsTabs";
@@ -132,7 +133,24 @@ interface MasterIndicatorsDto {
   paidRevenueTotal: number;
   overdueInvoicesCount: number;
   openSupportTicketsCount: number;
+  totalEstablishments?: number;
+  periodPreset?: string | null;
+  periodStartUtc?: string | null;
+  periodEndUtc?: string | null;
 }
+
+const KPI_PERIOD_OPTIONS = [
+  { key: "all", label: "Todo o período" },
+  { key: "today", label: "Hoje" },
+  { key: "last_7_days", label: "Últimos 7 dias" },
+  { key: "this_month", label: "Este mês" },
+  { key: "last_month", label: "Mês anterior" },
+  { key: "last_3_months", label: "Últimos 3 meses" },
+  { key: "last_6_months", label: "Últimos 6 meses" },
+  { key: "this_year", label: "Este ano" },
+  { key: "last_year", label: "Ano anterior" },
+  { key: "custom", label: "Período personalizado" }
+] as const;
 
 const ALL_MODULES = [
   { code: "tenants", label: "Identidade & Lojas" },
@@ -198,6 +216,33 @@ export default function MasterPanelPage() {
   const [customersTotalCount, setCustomersTotalCount] = useState(0);
   const [customersTotalPages, setCustomersTotalPages] = useState(1);
   const [loadingCustomers, setLoadingCustomers] = useState(false);
+
+  // Paginação e busca da Aba 2. Modalidades
+  const [segmentsPage, setSegmentsPage] = useState(1);
+  const [segmentsPageSize, setSegmentsPageSize] = useState(10);
+  const [segmentsSearch, setSegmentsSearch] = useState("");
+  const [pagedSegments, setPagedSegments] = useState<SegmentOption[]>([]);
+  const [segmentsTotalCount, setSegmentsTotalCount] = useState(0);
+  const [segmentsTotalPages, setSegmentsTotalPages] = useState(1);
+  const [loadingSegments, setLoadingSegments] = useState(false);
+
+  // Central de notificações no cabeçalho Master + filtros de destino
+  const [bellNotifications, setBellNotifications] = useState<{ unreadCount: number; items: MasterBellNotification[] }>({
+    unreadCount: 0,
+    items: []
+  });
+  const [billingTargetFilter, setBillingTargetFilter] = useState<string | null>(null);
+  const [ticketsTargetFilter, setTicketsTargetFilter] = useState<string | null>(null);
+
+  // Filtro de período dos indicadores superiores (KPI cards)
+  const [kpiPeriodPreset, setKpiPeriodPreset] = useState<string>("all");
+  const [kpiCustomStart, setKpiCustomStart] = useState<string>(() => {
+    const d = new Date();
+    d.setDate(1);
+    return d.toISOString().slice(0, 10);
+  });
+  const [kpiCustomEnd, setKpiCustomEnd] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [loadingIndicators, setLoadingIndicators] = useState(false);
 
   // 5. E-mail & SMTP
   const [smtpHost, setSmtpHost] = useState("");
@@ -456,6 +501,111 @@ export default function MasterPanelPage() {
     }
   }
 
+  async function fetchSegmentsPage(
+    pageOverride = segmentsPage,
+    pageSizeOverride = segmentsPageSize,
+    searchOverride = segmentsSearch
+  ) {
+    const session = loadSession();
+    if (!session || session.scope !== "Saas") return;
+
+    setLoadingSegments(true);
+    try {
+      const qs = new URLSearchParams();
+      qs.set("page", String(pageOverride));
+      qs.set("pageSize", String(pageSizeOverride));
+      if (searchOverride.trim()) qs.set("search", searchOverride.trim());
+      const res = await apiFetch<PagedResponse<SegmentOption>>(
+        `/api/v1/master/segments?${qs.toString()}`,
+        {},
+        session.accessToken
+      );
+      if (res.ok && res.data) {
+        setPagedSegments(res.data.items);
+        setSegmentsTotalCount(res.data.totalCount);
+        setSegmentsTotalPages(res.data.totalPages);
+        if (res.data.page !== segmentsPage) setSegmentsPage(res.data.page);
+      }
+    } finally {
+      setLoadingSegments(false);
+    }
+  }
+
+  async function fetchBellNotifications() {
+    const session = loadSession();
+    if (!session || session.scope !== "Saas") return;
+    const res = await apiFetch<{ unreadCount: number; items: MasterBellNotification[] }>(
+      "/api/v1/master/notification-center",
+      {},
+      session.accessToken
+    );
+    if (res.ok && res.data) {
+      setBellNotifications({ unreadCount: res.data.unreadCount, items: res.data.items });
+    }
+  }
+
+  async function handleSelectBellNotification(item: MasterBellNotification) {
+    const session = loadSession();
+    if (session && item.notificationRecordId && !item.isRead) {
+      await apiFetch(`/api/v1/master/notifications/${item.notificationRecordId}/read`, { method: "POST" }, session.accessToken);
+      setBellNotifications((prev) => ({
+        unreadCount: Math.max(0, prev.unreadCount - 1),
+        items: prev.items.map((x) => (x.id === item.id ? { ...x, isRead: true } : x))
+      }));
+    }
+
+    if (item.targetTab === "billing") {
+      setBillingTargetFilter(item.targetFilter ?? null);
+      changeActiveTab("billing");
+    } else if (item.targetTab === "tickets") {
+      setTicketsTargetFilter(item.targetFilter ?? null);
+      changeActiveTab("tickets");
+    } else if (item.targetTab === "customers") {
+      if (item.targetFilter) {
+        setCustomersPage(1);
+        setCustomersDelinquencyFilter(item.targetFilter);
+      }
+      changeActiveTab("customers");
+    } else if (item.targetTab === "audit") {
+      changeActiveTab("audit");
+    } else {
+      changeActiveTab("stores");
+    }
+  }
+
+  async function handleMarkAllNotificationsRead() {
+    const session = loadSession();
+    if (!session) return;
+    await apiFetch("/api/v1/master/notifications/read-all", { method: "POST" }, session.accessToken);
+    await fetchBellNotifications();
+  }
+
+  function buildIndicatorsQuery(preset: string, customStart: string, customEnd: string) {
+    const params = new URLSearchParams();
+    params.set("periodPreset", preset);
+    if (preset === "custom" && customStart && customEnd) {
+      params.set("startUtc", `${customStart}T00:00:00-03:00`);
+      params.set("endUtc", `${customEnd}T00:00:00-03:00`);
+    }
+    return `/api/v1/master/overview-indicators?${params.toString()}`;
+  }
+
+  async function fetchIndicatorsForPeriod(preset = kpiPeriodPreset, customStart = kpiCustomStart, customEnd = kpiCustomEnd) {
+    const session = loadSession();
+    if (!session || session.scope !== "Saas") return;
+    if (preset === "custom" && (!customStart || !customEnd)) return;
+    setLoadingIndicators(true);
+    const res = await apiFetch<MasterIndicatorsDto>(
+      buildIndicatorsQuery(preset, customStart, customEnd),
+      {},
+      session.accessToken
+    );
+    setLoadingIndicators(false);
+    if (res.ok && res.data) {
+      setIndicators(res.data);
+    }
+  }
+
   async function refreshAll() {
     const session = loadSession();
     if (!session || session.scope !== "Saas") {
@@ -469,7 +619,7 @@ export default function MasterPanelPage() {
       apiFetch<{ effectiveModules?: string[] }>("/api/v1/auth/me", {}, session.accessToken),
       apiFetch<PlanItem[]>("/api/v1/master/plans", {}, session.accessToken),
       apiFetch<MasterOverviewResponse>("/api/v1/master/customers", {}, session.accessToken),
-      apiFetch<MasterIndicatorsDto>("/api/v1/master/overview-indicators", {}, session.accessToken),
+      apiFetch<MasterIndicatorsDto>(buildIndicatorsQuery(kpiPeriodPreset, kpiCustomStart, kpiCustomEnd), {}, session.accessToken),
       apiFetch<{ host: string; port: number; useSsl: boolean; username: string; fromEmail: string; fromName: string; publicWebBaseUrl: string; providerMode?: string; maskedHttpApiKeyOrUrl?: string | null }>("/api/v1/master/email-settings", {}, session.accessToken),
       apiFetch<{ id: string; sentAtUtc: string; toEmail: string; subject: string; bodyText: string; kind: string; deliveryStatus: string; errorDetail?: string | null }[]>("/api/v1/master/email-outbox", {}, session.accessToken),
       apiFetch<{ hasGlobalAiKey: boolean; maskedKey?: string | null }>("/api/v1/master/ai-settings", {}, session.accessToken),
@@ -479,6 +629,8 @@ export default function MasterPanelPage() {
 
     void fetchStoresPage();
     void fetchCustomersPage();
+    void fetchSegmentsPage();
+    void fetchBellNotifications();
 
     if (meRes.ok && Array.isArray(meRes.data?.effectiveModules)) {
       setSaasAllowedModules(meRes.data.effectiveModules);
@@ -573,6 +725,24 @@ export default function MasterPanelPage() {
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [customersPage, customersPageSize, customersSearch, customersStatusFilter, customersPlanFilter, customersDelinquencyFilter]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void fetchSegmentsPage(segmentsPage, segmentsPageSize, segmentsSearch);
+    }, 220);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [segmentsPage, segmentsPageSize, segmentsSearch]);
+
+  useEffect(() => {
+    const timer = setInterval(() => void fetchBellNotifications(), 45000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    void fetchIndicatorsForPeriod(kpiPeriodPreset, kpiCustomStart, kpiCustomEnd);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kpiPeriodPreset, kpiCustomStart, kpiCustomEnd]);
 
   function toggleModule(code: string) {
     setSelectedModules((prev) => (prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]));
@@ -1228,7 +1398,7 @@ export default function MasterPanelPage() {
       suspendedSubscriptions: number;
       suspendedStores: number;
     }>(
-      "/api/v1/master/billing/sweep-delinquency?gracePeriodDays=2",
+      "/api/v1/master/billing/sweep-delinquency?gracePeriodDays=2&onlyDelinquent=true",
       { method: "POST" },
       session.accessToken
     );
@@ -1237,7 +1407,7 @@ export default function MasterPanelPage() {
       await refreshAll();
       router.refresh();
       notifyAction(
-        `Varredura concluída: ${res.data.warningsSentToday ?? 0} aviso(s) enviado(s), ${res.data.suspendedSubscriptions} assinatura(s) e ${res.data.suspendedStores} loja(s) bloqueada(s).`
+        `Varredura de inadimplentes concluída: ${res.data.warningsSentToday ?? 0} aviso(s), ${res.data.suspendedSubscriptions} assinatura(s) e ${res.data.suspendedStores} loja(s) inadimplente(s) bloqueada(s).`
       );
     } else {
       notifyAction(res.errorMessage || "Erro ao verificar vencimentos e inadimplência.", "error");
@@ -1299,7 +1469,57 @@ export default function MasterPanelPage() {
       title="Painel Master PITAKO · Lojas, Modalidades, Clientes e Planos"
       subtitle="Gerencie criação, edição e exclusão completa de Lojas, Modalidades, Clientes/Donos e Planos/Módulos."
       showMasterLogoff
+      masterNotifications={{
+        unreadCount: bellNotifications.unreadCount,
+        items: bellNotifications.items,
+        onSelectNotification: handleSelectBellNotification,
+        onMarkAllRead: handleMarkAllNotificationsRead
+      }}
     >
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900/80 px-3.5 py-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="mr-1 inline-flex items-center gap-1 text-[11px] font-bold uppercase text-zinc-400">
+            <Calendar className="h-3.5 w-3.5 text-red-400" /> Período dos Indicadores:
+          </span>
+          {KPI_PERIOD_OPTIONS.map((opt) => (
+            <button
+              key={opt.key}
+              type="button"
+              onClick={() => setKpiPeriodPreset(opt.key)}
+              className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                kpiPeriodPreset === opt.key
+                  ? "bg-red-600 text-white"
+                  : "border border-zinc-800 bg-zinc-950 text-zinc-300 hover:bg-zinc-800"
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {kpiPeriodPreset === "custom" && (
+            <>
+              <input
+                type="date"
+                aria-label="Data inicial dos indicadores"
+                value={kpiCustomStart}
+                onChange={(e) => setKpiCustomStart(e.target.value)}
+                className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-xs text-white"
+              />
+              <span className="text-xs text-zinc-400">até</span>
+              <input
+                type="date"
+                aria-label="Data final dos indicadores"
+                value={kpiCustomEnd}
+                onChange={(e) => setKpiCustomEnd(e.target.value)}
+                className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-xs text-white"
+              />
+            </>
+          )}
+          {loadingIndicators && <span className="text-[11px] text-zinc-400">Atualizando...</span>}
+        </div>
+      </div>
+
       {indicators && (
         <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <div className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900 p-4">
@@ -1309,7 +1529,7 @@ export default function MasterPanelPage() {
             <div>
               <p className="text-[11px] font-semibold uppercase text-zinc-400">Lojas / Clientes</p>
               <p className="mt-0.5 text-xl font-extrabold text-white">
-                {overview.establishments.length} lojas · {indicators.totalCustomers} clientes
+                {indicators.totalEstablishments ?? overview.establishments.length} lojas · {indicators.totalCustomers} clientes
               </p>
             </div>
           </div>
@@ -1333,6 +1553,11 @@ export default function MasterPanelPage() {
               <p className="mt-0.5 font-mono text-xl font-extrabold text-white">
                 R$ {indicators.monthlyRecurringRevenueEstimate.toFixed(2)}
               </p>
+              {kpiPeriodPreset !== "all" && (
+                <p className="text-[11px] text-emerald-400">
+                  Recebido: R$ {indicators.paidRevenueTotal.toFixed(2)}
+                </p>
+              )}
             </div>
           </div>
           <div className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900 p-4">
@@ -1353,7 +1578,7 @@ export default function MasterPanelPage() {
               onClick={() => void handleRunDelinquencySweep()}
               className="w-full rounded-lg bg-amber-500 px-3 py-2 text-xs font-extrabold text-zinc-950 hover:bg-amber-400 disabled:opacity-50"
             >
-              {sweepingBilling ? "Verificando..." : "Bloquear Inadimplentes / Trial"}
+              {sweepingBilling ? "Verificando..." : "Bloquear Inadimplentes"}
             </button>
           </div>
         </div>
@@ -1389,17 +1614,17 @@ export default function MasterPanelPage() {
 
       <div className="mb-6 flex flex-wrap gap-2">
         {[
-          { key: "stores", label: `1. Lojas (${overview.establishments.length})`, moduleCode: "tenants", icon: <Store className="h-4 w-4" /> },
-          { key: "segments", label: `2. Modalidades (${overview.segments.length})`, moduleCode: "tenants", icon: <LayoutGrid className="h-4 w-4" /> },
-          { key: "customers", label: `3. Clientes / Donos (${overview.customers.length})`, moduleCode: "finance", icon: <Users className="h-4 w-4" /> },
-          { key: "plans", label: `4. Planos & Módulos (${plans.length})`, moduleCode: "finance", icon: <Star className="h-4 w-4" /> },
-          { key: "emails", label: `5. E-mail & IA Global (${emailOutbox.length})`, moduleCode: "whatsapp", icon: <Mail className="h-4 w-4" /> },
-          { key: "users", label: "6. Usuários & Permissões SaaS", moduleCode: "security", icon: <UserCog className="h-4 w-4" /> },
-          { key: "billing", label: "7. Faturas & Cobranças", moduleCode: "finance", icon: <CreditCard className="h-4 w-4" /> },
-          { key: "tickets", label: `8. Chamados (${indicators?.openSupportTicketsCount ?? 0})`, moduleCode: "tenants", icon: <Headphones className="h-4 w-4" /> },
+          { key: "stores", label: "1. Lojas", moduleCode: "tenants", icon: <Store className="h-4 w-4" /> },
+          { key: "segments", label: "2. Modalidades", moduleCode: "tenants", icon: <LayoutGrid className="h-4 w-4" /> },
+          { key: "customers", label: "3. Clientes / Donos", moduleCode: "finance", icon: <Users className="h-4 w-4" /> },
+          { key: "plans", label: "4. Planos | Módulos", moduleCode: "finance", icon: <Star className="h-4 w-4" /> },
+          { key: "emails", label: "5. E-mail | IA Global", moduleCode: "whatsapp", icon: <Mail className="h-4 w-4" /> },
+          { key: "users", label: "6. Usuários | Permissões SaaS", moduleCode: "security", icon: <UserCog className="h-4 w-4" /> },
+          { key: "billing", label: "7. Faturas | Cobranças", moduleCode: "finance", icon: <CreditCard className="h-4 w-4" /> },
+          { key: "tickets", label: "8. Chamados", moduleCode: "tenants", icon: <Headphones className="h-4 w-4" /> },
           { key: "saas_finance", label: "9. Financeiro SaaS", moduleCode: "finance", icon: <Wallet className="h-4 w-4" /> },
-          { key: "bi", label: "10. BI & Relatórios", moduleCode: "reports", icon: <BarChart3 className="h-4 w-4" /> },
-          { key: "audit", label: "11. Auditoria & LGPD", moduleCode: "security", icon: <ShieldAlert className="h-4 w-4" /> }
+          { key: "bi", label: "10. BI | Relatórios", moduleCode: "reports", icon: <BarChart3 className="h-4 w-4" /> },
+          { key: "audit", label: "11. Auditoria | LGPD", moduleCode: "security", icon: <ShieldAlert className="h-4 w-4" /> }
         ]
           .filter((t) => !saasAllowedModules || saasAllowedModules.includes("master_panel") || saasAllowedModules.includes(t.moduleCode))
           .map((t) => (
@@ -1807,8 +2032,12 @@ export default function MasterPanelPage() {
           <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5 lg:col-span-2">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-lg font-semibold text-white">Modalidades / Segmentos Disponíveis ({overview.segments.length})</h2>
-                <p className="text-xs text-zinc-400">Disponíveis para todas as lojas cadastradas e novas lojas. Crie novas modalidades ou remova as que não deseja oferecer.</p>
+                <h2 className="text-lg font-semibold text-white">Modalidades / Segmentos Disponíveis</h2>
+                <p className="text-xs text-zinc-400">
+                  {loadingSegments
+                    ? "Atualizando..."
+                    : `${segmentsTotalCount} modalidade(s) disponível(is) para novas lojas e edições.`}
+                </p>
               </div>
               <button
                 type="button"
@@ -1818,8 +2047,40 @@ export default function MasterPanelPage() {
                 + Nova Modalidade
               </button>
             </div>
+            <div className="mb-4 flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[220px]">
+                <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-zinc-500" />
+                <input
+                  value={segmentsSearch}
+                  onChange={(e) => {
+                    setSegmentsPage(1);
+                    setSegmentsSearch(e.target.value);
+                  }}
+                  placeholder="Buscar modalidade por nome ou slug..."
+                  className="w-full rounded-lg border border-zinc-700 bg-zinc-950 py-2 pl-9 pr-3 text-xs text-white placeholder:text-zinc-500 focus:border-red-500 focus:outline-none"
+                />
+              </div>
+              <select
+                aria-label="Itens por página de modalidades"
+                value={segmentsPageSize}
+                onChange={(e) => {
+                  setSegmentsPage(1);
+                  setSegmentsPageSize(Number(e.target.value));
+                }}
+                className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-2 text-xs text-white"
+              >
+                <option value={10}>10 / página</option>
+                <option value={20}>20 / página</option>
+                <option value={50}>50 / página</option>
+              </select>
+            </div>
             <div className="space-y-3">
-              {overview.segments.map((seg) => (
+              {pagedSegments.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950 p-6 text-center text-xs text-zinc-400">
+                  {loadingSegments ? "Carregando modalidades..." : "Nenhuma modalidade encontrada com a busca atual."}
+                </div>
+              ) : (
+                pagedSegments.map((seg) => (
                 <div
                   key={seg.code}
                   className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border p-4 transition-colors ${
@@ -1849,7 +2110,31 @@ export default function MasterPanelPage() {
                     <button type="button" onClick={() => handleDeleteSegment(seg)} className="rounded-lg bg-rose-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-800">Remover</button>
                   </div>
                 </div>
-              ))}
+                ))
+              )}
+            </div>
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800 pt-3 text-xs text-zinc-400">
+              <span>
+                Página <strong className="text-white">{segmentsPage}</strong> de <strong className="text-white">{segmentsTotalPages}</strong> · Total: {segmentsTotalCount}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={segmentsPage <= 1 || loadingSegments}
+                  onClick={() => setSegmentsPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 px-3 py-1.5 font-semibold text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" /> Anterior
+                </button>
+                <button
+                  type="button"
+                  disabled={segmentsPage >= segmentsTotalPages || loadingSegments}
+                  onClick={() => setSegmentsPage((p) => Math.min(segmentsTotalPages, p + 1))}
+                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 px-3 py-1.5 font-semibold text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+                >
+                  Próxima <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           </section>
 
@@ -2834,6 +3119,7 @@ export default function MasterPanelPage() {
       {activeTab === "billing" && (
         <MasterBillingTab
           customers={overview.customers}
+          initialStatusFilter={billingTargetFilter}
           onNotify={notifyAction}
           onDataChanged={refreshAll}
         />
@@ -2843,6 +3129,7 @@ export default function MasterPanelPage() {
         <MasterTicketsTab
           customers={overview.customers}
           establishments={overview.establishments}
+          initialStatusFilter={ticketsTargetFilter}
           onNotify={notifyAction}
           onDataChanged={refreshAll}
         />

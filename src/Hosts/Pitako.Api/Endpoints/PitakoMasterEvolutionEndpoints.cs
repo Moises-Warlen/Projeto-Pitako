@@ -45,7 +45,12 @@ internal static class PitakoMasterEvolutionEndpoints
         string? PaymentMethod);
     internal sealed record SettleSaasFinancialEntryReq(string PaymentMethod, DateTimeOffset? SettledAtUtc);
     internal sealed record CancelSaasFinancialEntryReq(string Reason);
-    internal sealed record ExportMasterReportReq(string DatasetType, ReportExportFormat Format, DateTimeOffset? StartUtc, DateTimeOffset? EndUtc);
+    internal sealed record ExportMasterReportReq(
+        string DatasetType,
+        ReportExportFormat Format,
+        DateTimeOffset? StartUtc,
+        DateTimeOffset? EndUtc,
+        string? PeriodPreset = null);
 
     internal static void MapMasterAndWebhookEvolutionEndpoints(RouteGroupBuilder v1)
     {
@@ -282,6 +287,165 @@ internal static class PitakoMasterEvolutionEndpoints
             row.MarkRead();
             await notifRepo.SaveChangesAsync(ct);
             return Results.Ok(new { success = true });
+        });
+
+        master.MapPost("/notifications/read-all", async (
+            ApiSecurityGuard guard,
+            IBillingNotificationRepository notifRepo,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.Edit, ct);
+            if (err is not null) return err;
+
+            var (items, _) = await notifRepo.ListPagedAsync("InApp", unreadOnly: true, page: 1, pageSize: 100, ct);
+            foreach (var n in items)
+            {
+                var tracked = await notifRepo.FindByIdAsync(n.Id, ct);
+                tracked?.MarkRead();
+            }
+            if (items.Count > 0)
+                await notifRepo.SaveChangesAsync(ct);
+
+            return Results.Ok(new { marked = items.Count });
+        });
+
+        master.MapGet("/notification-center", async (
+            ApiSecurityGuard guard,
+            IBillingNotificationRepository notifRepo,
+            ISubscriptionRepository subRepo,
+            IMasterCustomerRepository custRepo,
+            ISupportTicketRepository ticketRepo,
+            IBillingWebhookEventRepository webhookRepo,
+            IClock clock,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.View, ct);
+            if (err is not null) return err;
+
+            var utcNow = clock.UtcNow;
+            var entries = new List<(string Id, Guid? NotificationRecordId, string Category, string Title, string Detail, DateTimeOffset OccurredAtUtc, bool IsRead, string TargetTab, string? TargetFilter)>();
+
+            var (inAppItems, _) = await notifRepo.ListPagedAsync("InApp", unreadOnly: null, page: 1, pageSize: 15, ct);
+            foreach (var n in inAppItems)
+            {
+                var cat = n.NoticeKind.Contains("Trial", StringComparison.OrdinalIgnoreCase) ||
+                          n.NoticeKind.Contains("Expir", StringComparison.OrdinalIgnoreCase) ||
+                          n.NoticeKind.Contains("Blocked", StringComparison.OrdinalIgnoreCase) ||
+                          n.NoticeKind.Contains("Payment", StringComparison.OrdinalIgnoreCase)
+                    ? "vencimento"
+                    : "aviso";
+                var tab = n.InvoiceId.HasValue ? "billing" : "customers";
+                entries.Add((
+                    $"inapp-{n.Id}",
+                    n.Id,
+                    cat,
+                    n.Subject,
+                    n.NoticeKind,
+                    n.SentAtUtc,
+                    n.IsRead,
+                    tab,
+                    n.NoticeKind.Contains("Blocked", StringComparison.OrdinalIgnoreCase) ? "delinquent" : null));
+            }
+
+            var customers = (await custRepo.ListAllAsync(ct)).ToDictionary(c => c.Id);
+            var subs = await subRepo.ListAllAsync(ct);
+
+            foreach (var sub in subs)
+            {
+                var custName = customers.TryGetValue(sub.CustomerAccountId, out var c) ? c.Name : "Cliente";
+                if (sub.Status == SubscriptionStatus.Trialing)
+                {
+                    var trialEnd = sub.TrialEndsAtUtc ?? sub.CurrentPeriodEndUtc;
+                    var days = (int)Math.Ceiling((trialEnd - utcNow).TotalDays);
+                    if (days <= 3)
+                    {
+                        entries.Add((
+                            $"trial-{sub.Id}",
+                            null,
+                            "vencimento",
+                            days <= 0 ? $"Free Teste vencido: {custName}" : $"Free Teste vence em {days}d: {custName}",
+                            $"Término em {trialEnd:dd/MM/yyyy}",
+                            trialEnd,
+                            false,
+                            "customers",
+                            "expiring"));
+                    }
+                }
+
+                foreach (var inv in sub.Invoices.Where(i => i.Status is InvoiceStatus.Overdue or InvoiceStatus.Pending))
+                {
+                    var days = (int)Math.Ceiling((inv.DueDateUtc - utcNow).TotalDays);
+                    if (inv.Status == InvoiceStatus.Overdue || days <= 7)
+                    {
+                        entries.Add((
+                            $"inv-{inv.Id}",
+                            null,
+                            "vencimento",
+                            inv.Status == InvoiceStatus.Overdue || days < 0
+                                ? $"Fatura vencida ({inv.ReferencePeriod}): {custName}"
+                                : $"Fatura vence em {Math.Max(0, days)}d ({inv.ReferencePeriod}): {custName}",
+                            $"R$ {inv.Amount.Amount:0.00} · Venc. {inv.DueDateUtc:dd/MM/yyyy}",
+                            inv.DueDateUtc,
+                            false,
+                            "billing",
+                            inv.Status == InvoiceStatus.Overdue ? "Overdue" : "Pending"));
+                    }
+                }
+            }
+
+            var openTickets = await ticketRepo.ListOpenAsync(ct);
+            foreach (var t in openTickets.OrderByDescending(x => x.CreatedAtUtc).Take(10))
+            {
+                var custName = customers.TryGetValue(t.CustomerAccountId, out var c) ? c.Name : "Cliente";
+                entries.Add((
+                    $"ticket-{t.Id}",
+                    null,
+                    "chamado",
+                    $"Chamado aberto: {t.Subject}",
+                    $"{custName} · Prioridade {t.Priority}",
+                    t.CreatedAtUtc,
+                    false,
+                    "tickets",
+                    "Open"));
+            }
+
+            var recentWebhooks = await webhookRepo.ListRecentAsync(10, ct);
+            foreach (var w in recentWebhooks.Where(x => x.Status is BillingWebhookProcessingStatus.RejectedSignature or BillingWebhookProcessingStatus.Failed).Take(5))
+            {
+                entries.Add((
+                    $"wh-{w.Id}",
+                    null,
+                    "webhook",
+                    $"Falha/Alerta Webhook ({w.Provider})",
+                    w.ErrorMessage ?? w.EventType,
+                    w.ReceivedAtUtc,
+                    false,
+                    "billing",
+                    null));
+            }
+
+            var ordered = entries
+                .OrderBy(e => e.IsRead)
+                .ThenByDescending(e => e.OccurredAtUtc)
+                .Take(25)
+                .Select(e => new
+                {
+                    id = e.Id,
+                    notificationRecordId = e.NotificationRecordId,
+                    category = e.Category,
+                    title = e.Title,
+                    detail = e.Detail,
+                    occurredAtUtc = e.OccurredAtUtc,
+                    isRead = e.IsRead,
+                    targetTab = e.TargetTab,
+                    targetFilter = e.TargetFilter
+                })
+                .ToList();
+
+            var unreadCount = ordered.Count(x => !x.isRead);
+            return Results.Ok(new { unreadCount, items = ordered });
         });
 
         master.MapGet("/tickets", async (
@@ -845,12 +1009,19 @@ internal static class PitakoMasterEvolutionEndpoints
             OrdersDbContext ordersDb,
             HttpContext http,
             CancellationToken ct,
-            int months = 6) =>
+            string? periodPreset = "last_6_months",
+            DateTimeOffset? startUtc = null,
+            DateTimeOffset? endUtc = null,
+            int months = 6,
+            int storePage = 1,
+            int storePageSize = 10,
+            string? storeSearch = null) =>
         {
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.View, ct);
             if (err is not null) return err;
 
-            var res = await analyticsSvc.GetExecutiveAnalyticsAsync(user!, months, ct);
+            var effectivePreset = string.IsNullOrWhiteSpace(periodPreset) ? $"last_{Math.Clamp(months, 3, 24)}_months" : periodPreset;
+            var res = await analyticsSvc.GetExecutiveAnalyticsAsync(user!, effectivePreset, startUtc, endUtc, ct);
             if (res.IsFailure)
                 return ApiSecurityGuard.ProblemFromError(res.Error);
 
@@ -861,15 +1032,26 @@ internal static class PitakoMasterEvolutionEndpoints
                 .OrderByDescending(x => x.count)
                 .ToList();
 
-            var orderAgg = await ordersDb.Orders
+            var pStart = res.Value.PeriodStartUtc;
+            var pEnd = res.Value.PeriodEndUtc;
+            // Carrega projecao minima e filtra DateTimeOffset em memoria para compatibilidade com SQLite e PostgreSQL.
+            var rawOrders = await ordersDb.Orders
                 .IgnoreQueryFilters()
                 .AsNoTracking()
-                .GroupBy(o => o.TenantId)
-                .Select(g => new { TenantId = g.Key, OrdersCount = g.Count(), GrossVolume = g.Sum(x => (double)x.TotalAmount.Amount) })
+                .Select(o => new { o.TenantId, o.CreatedAtUtc, Gross = (double)o.TotalAmount.Amount })
                 .ToListAsync(ct);
 
-            var aggByTenant = orderAgg.ToDictionary(x => x.TenantId);
-            var storeUsageMetrics = tenants
+            var aggByTenant = rawOrders
+                .Where(o => o.CreatedAtUtc >= pStart && o.CreatedAtUtc < pEnd)
+                .GroupBy(o => o.TenantId)
+                .ToDictionary(
+                    g => g.Key,
+                    g => new { OrdersCount = g.Count(), GrossVolume = g.Sum(x => x.Gross) });
+            var allUsage = tenants
+                .Where(t => string.IsNullOrWhiteSpace(storeSearch) ||
+                    t.TradeName.Contains(storeSearch.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                    t.Slug.Contains(storeSearch.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                    t.SegmentCode.Contains(storeSearch.Trim(), StringComparison.OrdinalIgnoreCase))
                 .Select(t =>
                 {
                     aggByTenant.TryGetValue(t.Id, out var stat);
@@ -886,14 +1068,27 @@ internal static class PitakoMasterEvolutionEndpoints
                 })
                 .OrderByDescending(x => x.ordersCount)
                 .ThenBy(x => x.TradeName)
-                .Take(20)
                 .ToList();
+
+            var safePage = Math.Max(1, storePage);
+            var safeSize = Math.Clamp(storePageSize, 1, 100);
+            var totalStores = allUsage.Count;
+            var totalPages = Math.Max(1, (int)Math.Ceiling(totalStores / (double)safeSize));
+            var pagedUsage = allUsage.Skip((safePage - 1) * safeSize).Take(safeSize).ToList();
 
             return Results.Ok(new
             {
                 summary = res.Value,
                 segmentDistribution = segmentCounts,
-                storeUsageMetrics
+                storeUsageMetrics = pagedUsage,
+                storeUsageMetricsPaged = new
+                {
+                    items = pagedUsage,
+                    page = safePage,
+                    pageSize = safeSize,
+                    totalCount = totalStores,
+                    totalPages
+                }
             });
         });
 
@@ -920,8 +1115,7 @@ internal static class PitakoMasterEvolutionEndpoints
             }
 
             var utcNow = clock.UtcNow;
-            var start = req.StartUtc ?? new DateTimeOffset(utcNow.Year, utcNow.Month, 1, 0, 0, 0, TimeSpan.Zero);
-            var end = req.EndUtc ?? start.AddMonths(1);
+            var (resolvedPreset, start, end) = SaasAnalyticsService.ResolvePeriodWindow(utcNow, req.PeriodPreset, req.StartUtc, req.EndUtc);
             var dsKey = (req.DatasetType ?? "customers_portfolio").Trim().ToLowerInvariant();
 
             string title;
@@ -981,16 +1175,19 @@ internal static class PitakoMasterEvolutionEndpoints
                 }
                 case "analytics_summary":
                 {
-                    var biRes = await analyticsSvc.GetExecutiveAnalyticsAsync(user, 6, ct);
+                    var biRes = await analyticsSvc.GetExecutiveAnalyticsAsync(user, resolvedPreset, req.StartUtc, req.EndUtc, ct);
                     if (biRes.IsFailure) return ApiSecurityGuard.ProblemFromError(biRes.Error);
                     var bi = biRes.Value;
-                    title = "Indicadores BI Executivo PITAKO SaaS";
+                    title = $"Indicadores BI Executivo PITAKO SaaS ({resolvedPreset})";
                     cols = ["Indicador", "Valor"];
                     rows =
                     [
                         ["MRR Contratado", bi.Mrr.ToString("0.00", CultureInfo.InvariantCulture)],
                         ["ARR Projetado", bi.Arr.ToString("0.00", CultureInfo.InvariantCulture)],
                         ["ARPU Medio", bi.Arpu.ToString("0.00", CultureInfo.InvariantCulture)],
+                        ["Receita no Periodo", bi.PeriodRevenue.ToString("0.00", CultureInfo.InvariantCulture)],
+                        ["Despesa no Periodo", bi.PeriodExpense.ToString("0.00", CultureInfo.InvariantCulture)],
+                        ["Resultado no Periodo", bi.PeriodNetProfit.ToString("0.00", CultureInfo.InvariantCulture)],
                         ["Churn (%)", bi.ChurnRatePercent.ToString("0.00", CultureInfo.InvariantCulture)],
                         ["Inadimplencia (%)", bi.DelinquencyRatePercent.ToString("0.00", CultureInfo.InvariantCulture)],
                         ["Conversao Trial -> Pago (%)", bi.TrialToPaidConversionPercent.ToString("0.00", CultureInfo.InvariantCulture)],

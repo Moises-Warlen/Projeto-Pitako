@@ -54,7 +54,15 @@ public sealed class SaasBillingLifecycleCoordinator(
 
     private static DateTimeOffset ToBrt(DateTimeOffset utcNow) => TimeZoneInfo.ConvertTime(utcNow, SaoPauloTimeZone);
 
-    public async Task<SaasBillingSweepSummary> RunSweepAsync(int gracePeriodDaysBeforeBlock = 2, CancellationToken ct = default)
+    public async Task<SaasBillingSweepSummary> RunSweepAsync(
+        int gracePeriodDaysBeforeBlock = 2,
+        CancellationToken ct = default) =>
+        await RunSweepAsync(gracePeriodDaysBeforeBlock, blockExpiredTrials: true, ct);
+
+    public async Task<SaasBillingSweepSummary> RunSweepAsync(
+        int gracePeriodDaysBeforeBlock,
+        bool blockExpiredTrials,
+        CancellationToken ct = default)
     {
         if (string.Equals(configuration["Billing:AutoSweepEnabled"], "false", StringComparison.OrdinalIgnoreCase))
             return new SaasBillingSweepSummary(0, 0, 0, 0, 0, 0);
@@ -100,6 +108,9 @@ public sealed class SaasBillingLifecycleCoordinator(
                 var trialEnd = sub.TrialEndsAtUtc ?? sub.CurrentPeriodEndUtc;
                 if (trialEnd <= utcNow)
                 {
+                    if (!blockExpiredTrials)
+                        continue;
+
                     const string trialReason = "Período Free Teste de 7 dias expirado (renovável somente pelo Administrador Master).";
                     var suspendRes = sub.Suspend(trialReason, utcNow);
                     if (suspendRes.IsSuccess)

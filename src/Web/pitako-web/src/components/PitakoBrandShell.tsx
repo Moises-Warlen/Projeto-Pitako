@@ -2,9 +2,21 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
-import { LogIn, LogOut, Menu, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { AlertTriangle, Bell, CheckCheck, CreditCard, Headphones, LogIn, LogOut, Menu, X } from "lucide-react";
 import { logoutSession } from "@/lib/api";
+
+export interface MasterBellNotification {
+  id: string;
+  notificationRecordId?: string | null;
+  category: string;
+  title: string;
+  detail: string;
+  occurredAtUtc: string;
+  isRead: boolean;
+  targetTab: string;
+  targetFilter?: string | null;
+}
 
 /**
  * Identidade visual exclusiva da plataforma PITAKO (vermelho, branco e preto).
@@ -14,16 +26,36 @@ export function PitakoBrandShell({
   title,
   subtitle,
   showMasterLogoff = false,
+  masterNotifications,
   children
 }: {
   title: string;
   subtitle?: string;
   showMasterLogoff?: boolean;
+  masterNotifications?: {
+    unreadCount: number;
+    items: MasterBellNotification[];
+    onSelectNotification: (item: MasterBellNotification) => void;
+    onMarkAllRead?: () => void;
+  };
   children: React.ReactNode;
 }) {
   const router = useRouter();
   const [menuOpen, setMenuOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const notifContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!notifOpen) return;
+    function handleOutside(ev: MouseEvent) {
+      if (notifContainerRef.current && !notifContainerRef.current.contains(ev.target as Node)) {
+        setNotifOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, [notifOpen]);
 
   async function handleLogoff() {
     if (loggingOut) return;
@@ -47,7 +79,106 @@ export function PitakoBrandShell({
           </div>
 
           {showMasterLogoff ? (
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2.5">
+              {masterNotifications && (
+                <div ref={notifContainerRef} className="relative">
+                  <button
+                    type="button"
+                    aria-label="Central de Notificações Master"
+                    aria-expanded={notifOpen}
+                    onClick={() => setNotifOpen((prev) => !prev)}
+                    className={`relative inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-bold transition sm:px-3 ${
+                      masterNotifications.unreadCount > 0
+                        ? "border-amber-500/60 bg-amber-500/15 text-amber-300 shadow-sm hover:bg-amber-500/25"
+                        : "border-zinc-700 bg-zinc-900 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+                    }`}
+                  >
+                    <Bell className={`h-4 w-4 ${masterNotifications.unreadCount > 0 ? "text-amber-300" : ""}`} />
+                    {masterNotifications.unreadCount > 0 && (
+                      <span className="inline-flex min-w-[18px] items-center justify-center rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-black leading-none text-white">
+                        {masterNotifications.unreadCount > 99 ? "99+" : masterNotifications.unreadCount}
+                      </span>
+                    )}
+                  </button>
+
+                  {notifOpen && (
+                    <div className="absolute right-0 z-50 mt-2 w-80 overflow-hidden rounded-xl border border-zinc-700 bg-zinc-900 shadow-2xl sm:w-96">
+                      <div className="flex items-center justify-between border-b border-zinc-800 px-4 py-3">
+                        <div>
+                          <p className="text-xs font-bold text-white">Notificações | Alertas Master</p>
+                          <p className="text-[11px] text-zinc-400">
+                            {masterNotifications.unreadCount > 0
+                              ? `${masterNotifications.unreadCount} pendência(s) — clique para abrir`
+                              : "Nenhuma novidade pendente"}
+                          </p>
+                        </div>
+                        {masterNotifications.onMarkAllRead && masterNotifications.unreadCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              masterNotifications.onMarkAllRead?.();
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md border border-zinc-700 px-2 py-1 text-[10px] font-semibold text-zinc-300 hover:bg-zinc-800"
+                          >
+                            <CheckCheck className="h-3 w-3" />
+                            <span>Marcar lidas</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="max-h-80 divide-y divide-zinc-800 overflow-y-auto">
+                        {masterNotifications.items.length === 0 ? (
+                          <p className="p-4 text-center text-xs text-zinc-400">Tudo em dia por aqui.</p>
+                        ) : (
+                          masterNotifications.items.map((item) => {
+                            const IconComp =
+                              item.category === "chamado"
+                                ? Headphones
+                                : item.category === "vencimento"
+                                  ? CreditCard
+                                  : item.category === "webhook"
+                                    ? AlertTriangle
+                                    : Bell;
+                            const iconColor =
+                              item.category === "chamado"
+                                ? "text-sky-400 bg-sky-500/15"
+                                : item.category === "vencimento"
+                                  ? "text-amber-400 bg-amber-500/15"
+                                  : item.category === "webhook"
+                                    ? "text-rose-400 bg-rose-500/15"
+                                    : "text-emerald-400 bg-emerald-500/15";
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => {
+                                  setNotifOpen(false);
+                                  masterNotifications.onSelectNotification(item);
+                                }}
+                                className={`flex w-full items-start gap-3 px-4 py-3 text-left transition hover:bg-zinc-800/80 ${
+                                  item.isRead ? "opacity-65" : "bg-zinc-900"
+                                }`}
+                              >
+                                <span className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${iconColor}`}>
+                                  <IconComp className="h-4 w-4" />
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <p className="truncate text-xs font-bold text-white">{item.title}</p>
+                                  <p className="mt-0.5 truncate text-[11px] text-zinc-400">{item.detail}</p>
+                                  <p className="mt-0.5 text-[10px] text-zinc-500">
+                                    {new Date(item.occurredAtUtc).toLocaleString("pt-BR")}
+                                  </p>
+                                </div>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <button
                 type="button"
                 disabled={loggingOut}

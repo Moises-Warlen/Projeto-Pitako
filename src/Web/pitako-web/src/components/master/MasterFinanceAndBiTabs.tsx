@@ -4,12 +4,17 @@ import { useEffect, useState } from "react";
 import {
   Activity,
   BarChart3,
+  Calendar,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Download,
   FileSpreadsheet,
   FileText,
   Lock,
+  PieChart,
   PlusCircle,
+  Printer,
   Search,
   ShieldAlert,
   TrendingUp,
@@ -374,51 +379,323 @@ export function MasterSaasFinanceTab({
   );
 }
 
+const BI_PERIOD_OPTIONS = [
+  { key: "today", label: "Hoje" },
+  { key: "last_7_days", label: "Últimos 7 dias" },
+  { key: "this_month", label: "Este mês" },
+  { key: "last_month", label: "Mês anterior" },
+  { key: "last_3_months", label: "Últimos 3 meses" },
+  { key: "last_6_months", label: "Últimos 6 meses" },
+  { key: "this_year", label: "Este ano" },
+  { key: "last_year", label: "Ano anterior" },
+  { key: "custom", label: "Período personalizado" }
+] as const;
+
+const STATUS_DONUT_COLORS: Record<string, string> = {
+  Active: "#10b981",
+  Trialing: "#38bdf8",
+  PastDue: "#f59e0b",
+  Suspended: "#ef4444",
+  Cancelled: "#71717a"
+};
+
+function escapePrintHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+interface BiAnalyticsResponse {
+  summary: {
+    mrr: number;
+    arr: number;
+    arpu: number;
+    churnRatePercent: number;
+    delinquencyRatePercent: number;
+    trialToPaidConversionPercent: number;
+    totalCustomers: number;
+    payingCustomers: number;
+    trialingCustomers: number;
+    cancelledOrSuspendedCustomers?: number;
+    periodPreset: string;
+    periodStartUtc: string;
+    periodEndUtc: string;
+    granularity: string;
+    periodRevenue: number;
+    periodExpense: number;
+    periodNetProfit: number;
+    periodPaidInvoicesCount: number;
+    periodOverdueInvoicesCount: number;
+    periodOpenReceivables: number;
+    periodOpenPayables: number;
+    planBreakdown: Array<{ planName: string; activeOrPastDueCount: number; trialCount: number; monthlyMrrContribution: number }>;
+    financialSeries: MonthlyFinancialPointDto[];
+    statusBreakdown?: Array<{ statusKey: string; label: string; count: number }>;
+  };
+  segmentDistribution: Array<{ segmentCode: string; count: number; activeCount: number }>;
+  storeUsageMetrics: Array<{ tenantId: string; tradeName: string; slug: string; segmentCode: string; status: string; ordersCount: number; grossOrdersVolume: number }>;
+  storeUsageMetricsPaged?: PagedResult<{ tenantId: string; tradeName: string; slug: string; segmentCode: string; status: string; ordersCount: number; grossOrdersVolume: number }>;
+}
+
 export function MasterBiAndReportsTab({
   onNotify
 }: {
   onNotify: (message: string, kind?: "success" | "error") => void;
 }) {
-  const [analytics, setAnalytics] = useState<{
-    summary: {
-      mrr: number;
-      arr: number;
-      arpu: number;
-      churnRatePercent: number;
-      delinquencyRatePercent: number;
-      trialToPaidConversionPercent: number;
-      totalCustomers: number;
-      payingCustomers: number;
-      trialingCustomers: number;
-      planBreakdown: Array<{ planName: string; activeOrPastDueCount: number; trialCount: number; monthlyMrrContribution: number }>;
-      financialSeries: MonthlyFinancialPointDto[];
-    };
-    segmentDistribution: Array<{ segmentCode: string; count: number; activeCount: number }>;
-    storeUsageMetrics: Array<{ tenantId: string; tradeName: string; slug: string; segmentCode: string; status: string; ordersCount: number; grossOrdersVolume: number }>;
-  } | null>(null);
+  const [analytics, setAnalytics] = useState<BiAnalyticsResponse | null>(null);
+  const [loadingBi, setLoadingBi] = useState(false);
+  const [periodPreset, setPeriodPreset] = useState<string>("last_6_months");
+  const [customStart, setCustomStart] = useState<string>(() => {
+    const d = new Date();
+    d.setDate(1);
+    return d.toISOString().slice(0, 10);
+  });
+  const [customEnd, setCustomEnd] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [chartMode, setChartMode] = useState<"combined" | "area">("combined");
   const [hoveredMonth, setHoveredMonth] = useState<MonthlyFinancialPointDto | null>(null);
   const [datasetType, setDatasetType] = useState("finance_dre");
+  const [storePage, setStorePage] = useState(1);
+  const [storePageSize, setStorePageSize] = useState(10);
+  const [storeSearch, setStoreSearch] = useState("");
 
-  useEffect(() => {
+  async function fetchBiData() {
     const session = loadSession();
     if (!session) return;
-    apiFetch<typeof analytics>("/api/v1/master/analytics?months=6", {}, session.accessToken).then((res) => {
-      if (res.ok && res.data) setAnalytics(res.data);
-    });
-  }, []);
+    if (periodPreset === "custom" && (!customStart || !customEnd)) return;
+    setLoadingBi(true);
+    const params = new URLSearchParams();
+    params.set("periodPreset", periodPreset);
+    params.set("storePage", String(storePage));
+    params.set("storePageSize", String(storePageSize));
+    if (storeSearch.trim()) params.set("storeSearch", storeSearch.trim());
+    if (periodPreset === "custom" && customStart && customEnd) {
+      params.set("startUtc", `${customStart}T00:00:00-03:00`);
+      params.set("endUtc", `${customEnd}T00:00:00-03:00`);
+    }
+    const res = await apiFetch<BiAnalyticsResponse>(`/api/v1/master/analytics?${params.toString()}`, {}, session.accessToken);
+    setLoadingBi(false);
+    if (res.ok && res.data) {
+      setAnalytics(res.data);
+      setHoveredMonth(null);
+    }
+  }
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      void fetchBiData();
+    }, 180);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [periodPreset, customStart, customEnd, storePage, storePageSize, storeSearch]);
+
+  function buildExportPayload(format: number) {
+    return {
+      datasetType,
+      format,
+      periodPreset,
+      ...(periodPreset === "custom" && customStart && customEnd
+        ? {
+            startUtc: `${customStart}T00:00:00-03:00`,
+            endUtc: `${customEnd}T00:00:00-03:00`
+          }
+        : {})
+    };
+  }
+
+  function handlePrintReport() {
+    if (!analytics || typeof window === "undefined") return;
+    const { summary, storeUsageMetricsPaged, storeUsageMetrics } = analytics;
+    const periodLabel = BI_PERIOD_OPTIONS.find((p) => p.key === periodPreset)?.label ?? periodPreset;
+    const stores = storeUsageMetricsPaged?.items ?? storeUsageMetrics;
+    const w = window.open("", "_blank", "width=960,height=720");
+    if (!w) {
+      onNotify("Permita pop-ups para imprimir o relatório BI.", "error");
+      return;
+    }
+
+    const rowsHtml = summary.financialSeries
+      .map(
+        (pt) =>
+          `<tr><td>${escapePrintHtml(pt.label)}</td><td>R$ ${pt.realizedInflow.toFixed(2)}</td><td>R$ ${pt.realizedOutflow.toFixed(2)}</td><td>R$ ${pt.netCashFlow.toFixed(2)}</td></tr>`
+      )
+      .join("");
+    const storesHtml = stores
+      .map(
+        (m) =>
+          `<tr><td>${escapePrintHtml(m.tradeName)}</td><td>${escapePrintHtml(m.segmentCode)}</td><td>${escapePrintHtml(m.status)}</td><td>${m.ordersCount}</td><td>R$ ${m.grossOrdersVolume.toFixed(2)}</td></tr>`
+      )
+      .join("");
+
+    w.document.open();
+    w.document.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><title>Relatório BI PITAKO</title>
+      <style>
+        body{font-family:Segoe UI,Arial,sans-serif;padding:24px;color:#18181b;font-size:12px}
+        h1{margin:0 0 4px;font-size:20px;color:#b91c1c}
+        .sub{color:#52525b;margin-bottom:16px}
+        .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:18px}
+        .card{border:1px solid #d4d4d8;border-radius:8px;padding:10px}
+        .card small{display:block;color:#71717a;font-size:10px;text-transform:uppercase}
+        .card strong{font-size:15px}
+        table{width:100%;border-collapse:collapse;margin:12px 0 20px}
+        th,td{border:1px solid #e4e4e7;padding:6px 8px;text-align:left}
+        th{background:#f4f4f5}
+      </style></head><body>
+      <h1>PITAKO SaaS · Inteligência de Negócio (BI)</h1>
+      <div class="sub">Período: ${escapePrintHtml(periodLabel)} · Gerado em ${new Date().toLocaleString("pt-BR")}</div>
+      <div class="grid">
+        <div class="card"><small>MRR / ARR</small><strong>R$ ${summary.mrr.toFixed(2)} / R$ ${summary.arr.toFixed(2)}</strong></div>
+        <div class="card"><small>Receita Período</small><strong>R$ ${summary.periodRevenue.toFixed(2)}</strong></div>
+        <div class="card"><small>Despesas Período</small><strong>R$ ${summary.periodExpense.toFixed(2)}</strong></div>
+        <div class="card"><small>Lucro Líquido</small><strong>R$ ${summary.periodNetProfit.toFixed(2)}</strong></div>
+      </div>
+      <h3>Série Financeira (${summary.granularity === "daily" ? "Diária" : "Mensal"})</h3>
+      <table><thead><tr><th>Referência</th><th>Entradas</th><th>Saídas</th><th>Resultado</th></tr></thead><tbody>${rowsHtml}</tbody></table>
+      <h3>Uso Agregado por Loja (Sem PII)</h3>
+      <table><thead><tr><th>Loja</th><th>Modalidade</th><th>Status</th><th>Pedidos</th><th>Volume Bruto</th></tr></thead><tbody>${storesHtml}</tbody></table>
+      <script>window.onload=function(){window.print();}</script>
+      </body></html>`);
+    w.document.close();
+  }
 
   if (!analytics) {
     return <p className="rounded-xl border border-zinc-800 bg-zinc-900 p-6 text-center text-xs text-zinc-400">Carregando indicadores de Inteligência de Negócio (BI)...</p>;
   }
 
-  const { summary, segmentDistribution, storeUsageMetrics } = analytics;
+  const { summary, segmentDistribution } = analytics;
+  const pagedUsage = analytics.storeUsageMetricsPaged ?? {
+    items: analytics.storeUsageMetrics,
+    page: 1,
+    pageSize: 10,
+    totalCount: analytics.storeUsageMetrics.length,
+    totalPages: 1
+  };
+  const series = summary.financialSeries;
   const maxChartVal = Math.max(
     1,
-    ...summary.financialSeries.map((p) => Math.max(p.realizedInflow, p.realizedOutflow, Math.abs(p.netCashFlow)))
+    ...series.map((p) => Math.max(p.realizedInflow, p.realizedOutflow, Math.abs(p.netCashFlow)))
   );
+
+  // Dimensões do gráfico SVG dinâmico
+  const svgW = 680;
+  const svgH = 235;
+  const padL = 58;
+  const padR = 20;
+  const padT = 18;
+  const padB = 34;
+  const plotW = svgW - padL - padR;
+  const plotH = svgH - padT - padB;
+  const stepX = series.length > 0 ? plotW / series.length : plotW;
+  const barW = Math.max(6, Math.min(22, stepX * 0.28));
+  const labelStride = series.length > 14 ? Math.ceil(series.length / 8) : 1;
+
+  const yPos = (val: number) => {
+    const clamped = Math.max(0, Math.min(maxChartVal, val));
+    return padT + plotH - (clamped / maxChartVal) * plotH;
+  };
+
+  const profitPoints = series.map((pt, i) => {
+    const cx = padL + stepX * i + stepX / 2;
+    const cy = yPos(Math.max(0, pt.netCashFlow));
+    return `${cx.toFixed(1)},${cy.toFixed(1)}`;
+  });
+
+  const inflowPoints = series.map((pt, i) => {
+    const cx = padL + stepX * i + stepX / 2;
+    return { x: cx, y: yPos(pt.realizedInflow) };
+  });
+  const inflowAreaPath =
+    inflowPoints.length > 0
+      ? `M ${inflowPoints[0].x.toFixed(1)},${(padT + plotH).toFixed(1)} ` +
+        inflowPoints.map((p) => `L ${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ") +
+        ` L ${inflowPoints[inflowPoints.length - 1].x.toFixed(1)},${(padT + plotH).toFixed(1)} Z`
+      : "";
+  const outflowPoints = series.map((pt, i) => `${(padL + stepX * i + stepX / 2).toFixed(1)},${yPos(pt.realizedOutflow).toFixed(1)}`);
+
+  // Gráfico Donut SVG de status de assinaturas
+  const statusRows = summary.statusBreakdown ?? [];
+  const totalStatusCount = Math.max(1, statusRows.reduce((acc, s) => acc + s.count, 0));
+  const donutRadius = 42;
+  const donutCircumference = 2 * Math.PI * donutRadius;
+  let donutOffset = 0;
 
   return (
     <div className="space-y-6">
+      <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 inline-flex items-center gap-1.5 text-xs font-bold uppercase text-zinc-400">
+              <Calendar className="h-4 w-4 text-red-400" />
+              <span>Filtro Inteligente de Período:</span>
+            </span>
+            {BI_PERIOD_OPTIONS.map((opt) => (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => {
+                  setStorePage(1);
+                  setPeriodPreset(opt.key);
+                }}
+                className={`rounded-lg px-2.5 py-1.5 text-xs font-semibold transition ${
+                  periodPreset === opt.key
+                    ? "bg-red-600 text-white"
+                    : "border border-zinc-800 bg-zinc-950 text-zinc-300 hover:bg-zinc-800"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handlePrintReport}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1.5 text-xs font-semibold text-white hover:bg-zinc-800"
+            >
+              <Printer className="h-3.5 w-3.5 text-zinc-300" />
+              <span>Imprimir</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void downloadMasterExportFile("/api/v1/master/reports/export", "POST", buildExportPayload(3), `pitako-${datasetType}-${periodPreset}.pdf`, onNotify)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-700"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Download PDF</span>
+            </button>
+          </div>
+        </div>
+
+        {periodPreset === "custom" && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-zinc-800 pt-3 text-xs">
+            <span className="text-zinc-400">Intervalo personalizado:</span>
+            <input
+              type="date"
+              aria-label="Data inicial BI"
+              value={customStart}
+              onChange={(e) => {
+                setStorePage(1);
+                setCustomStart(e.target.value);
+              }}
+              className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-white"
+            />
+            <span className="text-zinc-400">até</span>
+            <input
+              type="date"
+              aria-label="Data final BI"
+              value={customEnd}
+              onChange={(e) => {
+                setStorePage(1);
+                setCustomEnd(e.target.value);
+              }}
+              className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-white"
+            />
+          </div>
+        )}
+      </section>
+
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
         <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-4"><p className="text-[11px] text-zinc-400">MRR Contratado</p><p className="mt-1 font-mono text-lg font-extrabold text-white">R$ {summary.mrr.toFixed(2)}</p></div>
         <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-4"><p className="text-[11px] text-zinc-400">ARR Projetado</p><p className="mt-1 font-mono text-lg font-extrabold text-emerald-400">R$ {summary.arr.toFixed(2)}</p></div>
@@ -428,30 +705,143 @@ export function MasterBiAndReportsTab({
         <div className="rounded-xl border border-zinc-800 bg-zinc-900 p-4"><p className="text-[11px] text-zinc-400">Conversão Trial</p><p className="mt-1 text-lg font-extrabold text-sky-400">{summary.trialToPaidConversionPercent.toFixed(1)}%</p></div>
       </div>
 
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-xl border border-zinc-800 bg-zinc-900/90 p-3.5">
+          <p className="text-[11px] text-zinc-400">Receita no Período ({summary.periodPaidInvoicesCount} fatura(s) paga(s))</p>
+          <p className="mt-1 font-mono text-base font-extrabold text-emerald-400">R$ {summary.periodRevenue.toFixed(2)}</p>
+        </div>
+        <div className="rounded-xl border border-zinc-800 bg-zinc-900/90 p-3.5">
+          <p className="text-[11px] text-zinc-400">Despesas SaaS no Período</p>
+          <p className="mt-1 font-mono text-base font-extrabold text-rose-400">R$ {summary.periodExpense.toFixed(2)}</p>
+        </div>
+        <div className="rounded-xl border border-zinc-800 bg-zinc-900/90 p-3.5">
+          <p className="text-[11px] text-zinc-400">Resultado Líquido do Período</p>
+          <p className={`mt-1 font-mono text-base font-extrabold ${summary.periodNetProfit >= 0 ? "text-amber-300" : "text-rose-400"}`}>
+            R$ {summary.periodNetProfit.toFixed(2)}
+          </p>
+        </div>
+        <div className="rounded-xl border border-zinc-800 bg-zinc-900/90 p-3.5">
+          <p className="text-[11px] text-zinc-400">A Receber / A Pagar em Aberto</p>
+          <p className="mt-1 font-mono text-xs font-bold text-zinc-200">
+            +R$ {summary.periodOpenReceivables.toFixed(2)} / -R$ {summary.periodOpenPayables.toFixed(2)}
+          </p>
+        </div>
+      </div>
+
       <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-          <h3 className="inline-flex items-center gap-2 text-base font-semibold text-white">
-            <TrendingUp className="h-4 w-4 text-red-400" />
-            <span>Receitas x Despesas x Resultado Mensal (Últimos 6 Meses)</span>
-          </h3>
-          {hoveredMonth && (
-            <span className="rounded-lg bg-zinc-950 px-3 py-1 font-mono text-xs text-zinc-200">
-              {hoveredMonth.label} · Entrada: R$ {hoveredMonth.realizedInflow.toFixed(2)} · Saída: R$ {hoveredMonth.realizedOutflow.toFixed(2)} · Líq.: R$ {hoveredMonth.netCashFlow.toFixed(2)}
-            </span>
-          )}
+          <div>
+            <h3 className="inline-flex items-center gap-2 text-base font-semibold text-white">
+              <TrendingUp className="h-4 w-4 text-red-400" />
+              <span>
+                Receitas x Despesas x Resultado ({summary.granularity === "daily" ? "Série Diária" : "Série Mensal"})
+              </span>
+            </h3>
+            <div className="mt-1 flex flex-wrap items-center gap-4 text-[11px] text-zinc-400">
+              <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" /> Entradas</span>
+              <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm bg-red-500" /> Saídas</span>
+              <span className="inline-flex items-center gap-1.5"><span className="h-0.5 w-4 bg-amber-400" /> Resultado Líquido</span>
+              {loadingBi && <span className="text-amber-400">Atualizando gráfico...</span>}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {hoveredMonth && (
+              <span className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-1 font-mono text-xs text-zinc-200">
+                {hoveredMonth.label} · Entrada: R$ {hoveredMonth.realizedInflow.toFixed(2)} · Saída: R$ {hoveredMonth.realizedOutflow.toFixed(2)} · Líq.: R$ {hoveredMonth.netCashFlow.toFixed(2)}
+              </span>
+            )}
+            <div className="inline-flex rounded-lg border border-zinc-700 bg-zinc-950 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setChartMode("combined")}
+                className={`rounded-md px-2.5 py-1 font-semibold ${chartMode === "combined" ? "bg-red-600 text-white" : "text-zinc-400 hover:text-white"}`}
+              >
+                Barras + Linha
+              </button>
+              <button
+                type="button"
+                onClick={() => setChartMode("area")}
+                className={`rounded-md px-2.5 py-1 font-semibold ${chartMode === "area" ? "bg-red-600 text-white" : "text-zinc-400 hover:text-white"}`}
+              >
+                Tendência &amp; Área
+              </button>
+            </div>
+          </div>
         </div>
+
         <div className="overflow-x-auto">
-          <svg viewBox="0 0 600 190" className="h-52 w-full min-w-[420px]">
-            <line x1="30" y1="155" x2="585" y2="155" stroke="#27272a" strokeWidth="1" />
-            {summary.financialSeries.map((pt, idx) => {
-              const xBase = 48 + idx * 88;
-              const inH = Math.max(4, Math.round((pt.realizedInflow / maxChartVal) * 125));
-              const outH = Math.max(4, Math.round((pt.realizedOutflow / maxChartVal) * 125));
+          <svg viewBox={`0 0 ${svgW} ${svgH}`} className="h-60 w-full min-w-[500px]">
+            <defs>
+              <linearGradient id="pitakoBiInflowGrad" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#10b981" stopOpacity="0.45" />
+                <stop offset="100%" stopColor="#10b981" stopOpacity="0.02" />
+              </linearGradient>
+            </defs>
+
+            {[0, 0.25, 0.5, 0.75, 1].map((ratio) => {
+              const y = padT + plotH - ratio * plotH;
+              const val = ratio * maxChartVal;
               return (
-                <g key={pt.monthKey} onMouseEnter={() => setHoveredMonth(pt)} className="cursor-pointer">
-                  <rect x={xBase} y={155 - inH} width="24" height={inH} rx="4" fill="#10b981" />
-                  <rect x={xBase + 28} y={155 - outH} width="24" height={outH} rx="4" fill="#ef4444" />
-                  <text x={xBase + 26} y="175" textAnchor="middle" fill="#a1a1aa" fontSize="11">{pt.label}</text>
+                <g key={ratio}>
+                  <line x1={padL} y1={y} x2={svgW - padR} y2={y} stroke="#27272a" strokeDasharray={ratio === 0 ? undefined : "3 3"} strokeWidth="1" />
+                  <text x={padL - 8} y={y + 3} textAnchor="end" fill="#71717a" fontSize="10">
+                    {val >= 1000 ? `${(val / 1000).toFixed(1)}k` : val.toFixed(0)}
+                  </text>
+                </g>
+              );
+            })}
+
+            {chartMode === "area" ? (
+              <>
+                {inflowAreaPath && <path d={inflowAreaPath} fill="url(#pitakoBiInflowGrad)" />}
+                {inflowPoints.length > 1 && (
+                  <polyline
+                    fill="none"
+                    stroke="#10b981"
+                    strokeWidth="2.5"
+                    points={inflowPoints.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ")}
+                  />
+                )}
+                {outflowPoints.length > 1 && (
+                  <polyline fill="none" stroke="#ef4444" strokeWidth="2" strokeDasharray="5 3" points={outflowPoints.join(" ")} />
+                )}
+              </>
+            ) : (
+              series.map((pt, idx) => {
+                const cx = padL + stepX * idx + stepX / 2;
+                const inH = Math.max(3, Math.round((pt.realizedInflow / maxChartVal) * plotH));
+                const outH = Math.max(3, Math.round((pt.realizedOutflow / maxChartVal) * plotH));
+                return (
+                  <g key={pt.monthKey}>
+                    <rect x={cx - barW - 1} y={padT + plotH - inH} width={barW} height={inH} rx="3" fill="#10b981" />
+                    <rect x={cx + 1} y={padT + plotH - outH} width={barW} height={outH} rx="3" fill="#ef4444" />
+                  </g>
+                );
+              })
+            )}
+
+            {profitPoints.length > 1 && (
+              <polyline fill="none" stroke="#fbbf24" strokeWidth="2" points={profitPoints.join(" ")} />
+            )}
+
+            {series.map((pt, idx) => {
+              const cx = padL + stepX * idx + stepX / 2;
+              const cy = yPos(Math.max(0, pt.netCashFlow));
+              const showLabel = idx % labelStride === 0 || idx === series.length - 1;
+              return (
+                <g
+                  key={`hit-${pt.monthKey}`}
+                  onMouseEnter={() => setHoveredMonth(pt)}
+                  onClick={() => setHoveredMonth(pt)}
+                  className="cursor-pointer"
+                >
+                  <rect x={padL + stepX * idx} y={padT} width={stepX} height={plotH} fill="transparent" />
+                  <circle cx={cx} cy={cy} r={hoveredMonth?.monthKey === pt.monthKey ? 5 : 3} fill="#fbbf24" />
+                  {showLabel && (
+                    <text x={cx} y={svgH - 12} textAnchor="middle" fill="#a1a1aa" fontSize="10">
+                      {pt.label}
+                    </text>
+                  )}
                 </g>
               );
             })}
@@ -459,13 +849,62 @@ export function MasterBiAndReportsTab({
         </div>
       </section>
 
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid gap-6 lg:grid-cols-3">
+        <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
+          <h3 className="mb-3 inline-flex items-center gap-2 text-base font-semibold text-white">
+            <PieChart className="h-4 w-4 text-sky-400" />
+            <span>Status das Assinaturas</span>
+          </h3>
+          <div className="flex items-center gap-4">
+            <svg viewBox="0 0 110 110" className="h-28 w-28 shrink-0 -rotate-90">
+              <circle cx="55" cy="55" r={donutRadius} fill="none" stroke="#27272a" strokeWidth="14" />
+              {statusRows.map((row) => {
+                const segLen = (row.count / totalStatusCount) * donutCircumference;
+                const dashOffset = -donutOffset;
+                donutOffset += segLen;
+                if (row.count <= 0) return null;
+                return (
+                  <circle
+                    key={row.statusKey}
+                    cx="55"
+                    cy="55"
+                    r={donutRadius}
+                    fill="none"
+                    stroke={STATUS_DONUT_COLORS[row.statusKey] ?? "#71717a"}
+                    strokeWidth="14"
+                    strokeDasharray={`${segLen} ${donutCircumference}`}
+                    strokeDashoffset={dashOffset}
+                  />
+                );
+              })}
+            </svg>
+            <div className="flex-1 space-y-1.5 text-xs">
+              {statusRows.map((row) => (
+                <div key={row.statusKey} className="flex items-center justify-between text-zinc-200">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: STATUS_DONUT_COLORS[row.statusKey] ?? "#71717a" }} />
+                    {row.label}
+                  </span>
+                  <strong className="font-mono">{row.count}</strong>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="mt-4 flex flex-wrap gap-1.5 border-t border-zinc-800 pt-3 text-[11px]">
+            {segmentDistribution.map((s) => (
+              <span key={s.segmentCode} className="rounded-full border border-zinc-700 bg-zinc-950 px-2.5 py-0.5 text-zinc-200">
+                <strong className="uppercase text-red-400">{s.segmentCode}</strong>: {s.count} ({s.activeCount} ativ.)
+              </span>
+            ))}
+          </div>
+        </section>
+
         <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
           <h3 className="mb-3 inline-flex items-center gap-2 text-base font-semibold text-white">
             <BarChart3 className="h-4 w-4 text-red-400" />
-            <span>Receita MRR por Plano &amp; Segmentos</span>
+            <span>Receita MRR por Plano</span>
           </h3>
-          <div className="space-y-2.5 text-xs">
+          <div className="space-y-3 text-xs">
             {summary.planBreakdown.map((p) => {
               const pct = summary.mrr > 0 ? Math.min(100, Math.round((p.monthlyMrrContribution / summary.mrr) * 100)) : 0;
               return (
@@ -481,19 +920,12 @@ export function MasterBiAndReportsTab({
               );
             })}
           </div>
-          <div className="mt-4 flex flex-wrap gap-2 border-t border-zinc-800 pt-3 text-[11px]">
-            {segmentDistribution.map((s) => (
-              <span key={s.segmentCode} className="rounded-full border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-zinc-200">
-                <strong className="uppercase text-red-400">{s.segmentCode}</strong>: {s.count} ({s.activeCount} ativas)
-              </span>
-            ))}
-          </div>
         </section>
 
         <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
           <h3 className="mb-3 inline-flex items-center gap-2 text-base font-semibold text-white">
             <Download className="h-4 w-4 text-emerald-400" />
-            <span>Exportação Auditada de Relatórios Master</span>
+            <span>Exportação Auditada (Imprimir | Download)</span>
           </h3>
           <div className="space-y-3 text-xs">
             <select value={datasetType} onChange={(e) => setDatasetType(e.target.value)} className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white">
@@ -503,10 +935,18 @@ export function MasterBiAndReportsTab({
               <option value="customers_portfolio">Carteira de Clientes &amp; Planos</option>
               <option value="analytics_summary">Indicadores BI (MRR / Churn)</option>
             </select>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => void downloadMasterExportFile("/api/v1/master/reports/export", "POST", { datasetType, format: 3 }, `pitako-${datasetType}.pdf`, onNotify)}
+                onClick={handlePrintReport}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-zinc-600 bg-zinc-950 py-2 font-semibold text-white hover:bg-zinc-800"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                <span>Imprimir</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void downloadMasterExportFile("/api/v1/master/reports/export", "POST", buildExportPayload(3), `pitako-${datasetType}-${periodPreset}.pdf`, onNotify)}
                 className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-red-600 py-2 font-semibold text-white hover:bg-red-700"
               >
                 <FileText className="h-3.5 w-3.5" />
@@ -514,7 +954,7 @@ export function MasterBiAndReportsTab({
               </button>
               <button
                 type="button"
-                onClick={() => void downloadMasterExportFile("/api/v1/master/reports/export", "POST", { datasetType, format: 2 }, `pitako-${datasetType}.xlsx`, onNotify)}
+                onClick={() => void downloadMasterExportFile("/api/v1/master/reports/export", "POST", buildExportPayload(2), `pitako-${datasetType}-${periodPreset}.xlsx`, onNotify)}
                 className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 py-2 font-semibold text-white hover:bg-emerald-700"
               >
                 <FileSpreadsheet className="h-3.5 w-3.5" />
@@ -522,7 +962,7 @@ export function MasterBiAndReportsTab({
               </button>
               <button
                 type="button"
-                onClick={() => void downloadMasterExportFile("/api/v1/master/reports/export", "POST", { datasetType, format: 1 }, `pitako-${datasetType}.csv`, onNotify)}
+                onClick={() => void downloadMasterExportFile("/api/v1/master/reports/export", "POST", buildExportPayload(1), `pitako-${datasetType}-${periodPreset}.csv`, onNotify)}
                 className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-zinc-600 py-2 font-semibold text-white hover:bg-zinc-800"
               >
                 <Download className="h-3.5 w-3.5" />
@@ -530,18 +970,84 @@ export function MasterBiAndReportsTab({
               </button>
             </div>
           </div>
-
-          <h4 className="mb-2 mt-5 text-xs font-semibold uppercase text-zinc-400">Uso Agregado por Loja (Sem PII)</h4>
-          <div className="max-h-44 space-y-1.5 overflow-y-auto text-xs">
-            {storeUsageMetrics.map((m) => (
-              <div key={m.tenantId} className="flex items-center justify-between rounded bg-zinc-950 px-3 py-1.5">
-                <span className="truncate text-zinc-200">{m.tradeName} <span className="text-zinc-500">({m.segmentCode})</span></span>
-                <span className="font-mono text-zinc-300">{m.ordersCount} pedidos · R$ {m.grossOrdersVolume.toFixed(2)}</span>
-              </div>
-            ))}
-          </div>
         </section>
       </div>
+
+      <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h4 className="text-sm font-semibold text-white">
+            Uso Agregado por Loja no Período (Sem PII · {pagedUsage.totalCount} loja(s))
+          </h4>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-zinc-500" />
+              <input
+                value={storeSearch}
+                onChange={(e) => {
+                  setStorePage(1);
+                  setStoreSearch(e.target.value);
+                }}
+                placeholder="Filtrar loja ou modalidade..."
+                className="rounded-lg border border-zinc-700 bg-zinc-950 py-1.5 pl-8 pr-2.5 text-white placeholder:text-zinc-500 focus:border-red-500 focus:outline-none"
+              />
+            </div>
+            <select
+              aria-label="Lojas por página no BI"
+              value={storePageSize}
+              onChange={(e) => {
+                setStorePage(1);
+                setStorePageSize(Number(e.target.value));
+              }}
+              className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-white"
+            >
+              <option value={10}>10 / página</option>
+              <option value={20}>20 / página</option>
+              <option value={50}>50 / página</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="space-y-1.5 text-xs">
+          {pagedUsage.items.length === 0 ? (
+            <p className="rounded-lg border border-dashed border-zinc-800 bg-zinc-950 p-4 text-center text-zinc-400">
+              Nenhuma loja encontrada para os filtros selecionados.
+            </p>
+          ) : (
+            pagedUsage.items.map((m) => (
+              <div key={m.tenantId} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2">
+                <span className="truncate font-medium text-zinc-200">
+                  {m.tradeName} <span className="text-zinc-500">({m.segmentCode} · {m.status})</span>
+                </span>
+                <span className="font-mono text-zinc-300">{m.ordersCount} pedidos · R$ {m.grossOrdersVolume.toFixed(2)}</span>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-zinc-800 pt-3 text-xs text-zinc-400">
+          <span>
+            Página <strong className="text-white">{pagedUsage.page}</strong> de <strong className="text-white">{pagedUsage.totalPages}</strong> · Total: {pagedUsage.totalCount}
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={pagedUsage.page <= 1 || loadingBi}
+              onClick={() => setStorePage((p) => Math.max(1, p - 1))}
+              className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 px-3 py-1.5 font-semibold text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" /> Anterior
+            </button>
+            <button
+              type="button"
+              disabled={pagedUsage.page >= pagedUsage.totalPages || loadingBi}
+              onClick={() => setStorePage((p) => Math.min(pagedUsage.totalPages, p + 1))}
+              className="inline-flex items-center gap-1 rounded-lg border border-zinc-700 px-3 py-1.5 font-semibold text-zinc-200 hover:bg-zinc-800 disabled:opacity-40"
+            >
+              Próxima <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      </section>
     </div>
   );
 }

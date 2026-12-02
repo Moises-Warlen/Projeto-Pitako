@@ -17,7 +17,11 @@ public sealed record MasterDashboardIndicators(
     int OverdueInvoicesCount,
     int OpenSupportTicketsCount,
     decimal ContractedMrr = 0m,
-    int PostPaidPlansCount = 0);
+    int PostPaidPlansCount = 0,
+    int TotalEstablishments = 0,
+    string? PeriodPreset = null,
+    DateTimeOffset? PeriodStartUtc = null,
+    DateTimeOffset? PeriodEndUtc = null);
 
 /// <summary>
 /// Serviço de suporte, configurações globais e indicadores executivos do Painel Master (Seção 8).
@@ -121,6 +125,15 @@ public sealed class MasterOperationsAndDashboardService
 
     public async Task<Result<MasterDashboardIndicators>> GetOverviewIndicatorsAsync(
         User actor,
+        CancellationToken cancellationToken = default) =>
+        await GetOverviewIndicatorsByPeriodAsync(actor, "all", null, null, null, cancellationToken);
+
+    public async Task<Result<MasterDashboardIndicators>> GetOverviewIndicatorsByPeriodAsync(
+        User actor,
+        string? periodPreset,
+        DateTimeOffset? customStartUtc,
+        DateTimeOffset? customEndUtc,
+        IReadOnlyList<DateTimeOffset>? establishmentCreatedDates = null,
         CancellationToken cancellationToken = default)
     {
         var guard = MasterActorGuard.EnsureMasterPermission(actor, PermissionAction.View);
@@ -132,56 +145,119 @@ public sealed class MasterOperationsAndDashboardService
         var plans = (await _planRepo.ListAllAsync(onlyActive: false, cancellationToken)).ToDictionary(p => p.Id);
         var openTickets = await _ticketRepo.ListOpenAsync(cancellationToken);
 
+        var isAllPeriods = string.IsNullOrWhiteSpace(periodPreset) ||
+                           periodPreset.Trim().Equals("all", StringComparison.OrdinalIgnoreCase);
+
+        DateTimeOffset? periodStart = null;
+        DateTimeOffset? periodEnd = null;
+        var effectivePreset = "all";
+
+        if (!isAllPeriods)
+        {
+            var resolved = SaasAnalyticsService.ResolvePeriodWindow(_clock.UtcNow, periodPreset, customStartUtc, customEndUtc);
+            effectivePreset = resolved.NormalizedPreset;
+            periodStart = resolved.StartUtc;
+            periodEnd = resolved.EndUtc;
+        }
+
+        static bool InRange(DateTimeOffset dt, DateTimeOffset? start, DateTimeOffset? end) =>
+            (!start.HasValue || dt >= start.Value) && (!end.HasValue || dt < end.Value);
+
+        var filteredCustomersCount = isAllPeriods
+            ? customers.Count
+            : customers.Count(c => InRange(c.CreatedAtUtc, periodStart, periodEnd));
+
+        var filteredEstablishmentsCount = establishmentCreatedDates is null
+            ? 0
+            : isAllPeriods
+                ? establishmentCreatedDates.Count
+                : establishmentCreatedDates.Count(d => InRange(d, periodStart, periodEnd));
+
+        var filteredOpenTicketsCount = isAllPeriods
+            ? openTickets.Count
+            : openTickets.Count(t => InRange(t.CreatedAtUtc, periodStart, periodEnd));
+
         decimal mrrEstimate = 0m;
         decimal contractedMrr = 0m;
         var postPaidPlansCount = 0;
         decimal paidTotal = 0m;
         var overdueCount = 0;
+        var activeSubs = 0;
+        var trialingSubs = 0;
+        var pastDueSubs = 0;
+        var suspendedSubs = 0;
 
         foreach (var sub in subscriptions)
         {
-            if (sub.Status is SubscriptionStatus.Active or SubscriptionStatus.PastDue && plans.TryGetValue(sub.PlanId, out var plan))
+            var subMatchesPeriod = isAllPeriods ||
+                                   InRange(sub.StartedAtUtc, periodStart, periodEnd) ||
+                                   sub.Invoices.Any(i =>
+                                       (i.PaidAtUtc.HasValue && InRange(i.PaidAtUtc.Value, periodStart, periodEnd)) ||
+                                       InRange(i.DueDateUtc, periodStart, periodEnd));
+
+            if (subMatchesPeriod)
             {
-                var isPostPaid = plan.Code.Contains("enterprise", StringComparison.OrdinalIgnoreCase);
-                if (isPostPaid)
+                switch (sub.Status)
                 {
-                    postPaidPlansCount++;
+                    case SubscriptionStatus.Active: activeSubs++; break;
+                    case SubscriptionStatus.Trialing: trialingSubs++; break;
+                    case SubscriptionStatus.PastDue: pastDueSubs++; break;
+                    case SubscriptionStatus.Suspended: suspendedSubs++; break;
                 }
-                else
+
+                if (sub.Status is SubscriptionStatus.Active or SubscriptionStatus.PastDue && plans.TryGetValue(sub.PlanId, out var plan))
                 {
-                    var monthlyFactor = plan.BillingCycle switch
+                    var isPostPaid = plan.Code.Contains("enterprise", StringComparison.OrdinalIgnoreCase);
+                    if (isPostPaid)
                     {
-                        BillingCycle.Quarterly => 3m,
-                        BillingCycle.Semiannual => 6m,
-                        BillingCycle.Annual => 12m,
-                        _ => 1m
-                    };
-                    var monthlyValue = decimal.Round(plan.Price.Amount / monthlyFactor, 2, MidpointRounding.ToEven);
-                    contractedMrr += monthlyValue;
-                    mrrEstimate += monthlyValue;
+                        postPaidPlansCount++;
+                    }
+                    else
+                    {
+                        var monthlyFactor = plan.BillingCycle switch
+                        {
+                            BillingCycle.Quarterly => 3m,
+                            BillingCycle.Semiannual => 6m,
+                            BillingCycle.Annual => 12m,
+                            _ => 1m
+                        };
+                        var monthlyValue = decimal.Round(plan.Price.Amount / monthlyFactor, 2, MidpointRounding.ToEven);
+                        contractedMrr += monthlyValue;
+                        mrrEstimate += monthlyValue;
+                    }
                 }
             }
 
             foreach (var inv in sub.Invoices)
             {
                 if (inv.Status == InvoiceStatus.Paid)
-                    paidTotal += inv.Amount.Amount;
+                {
+                    if (isAllPeriods || (inv.PaidAtUtc.HasValue && InRange(inv.PaidAtUtc.Value, periodStart, periodEnd)))
+                        paidTotal += inv.Amount.Amount;
+                }
                 else if (inv.Status == InvoiceStatus.Overdue)
-                    overdueCount++;
+                {
+                    if (isAllPeriods || InRange(inv.DueDateUtc, periodStart, periodEnd))
+                        overdueCount++;
+                }
             }
         }
 
         return Result.Success(new MasterDashboardIndicators(
-            customers.Count,
-            subscriptions.Count(s => s.Status == SubscriptionStatus.Active),
-            subscriptions.Count(s => s.Status == SubscriptionStatus.Trialing),
-            subscriptions.Count(s => s.Status == SubscriptionStatus.PastDue),
-            subscriptions.Count(s => s.Status == SubscriptionStatus.Suspended),
+            filteredCustomersCount,
+            activeSubs,
+            trialingSubs,
+            pastDueSubs,
+            suspendedSubs,
             mrrEstimate,
             paidTotal,
             overdueCount,
-            openTickets.Count,
+            filteredOpenTicketsCount,
             contractedMrr,
-            postPaidPlansCount));
+            postPaidPlansCount,
+            filteredEstablishmentsCount,
+            effectivePreset,
+            periodStart,
+            periodEnd));
     }
 }

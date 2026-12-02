@@ -99,10 +99,12 @@ interface PagedResult<T> {
 
 export function MasterBillingTab({
   customers,
+  initialStatusFilter,
   onNotify,
   onDataChanged
 }: {
   customers: MasterCustomerOption[];
+  initialStatusFilter?: string | null;
   onNotify: (message: string, kind?: "success" | "error") => void;
   onDataChanged: () => Promise<void>;
 }) {
@@ -110,9 +112,16 @@ export function MasterBillingTab({
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
-  const [statusFilter, setStatusFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState(initialStatusFilter || "");
   const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (initialStatusFilter !== undefined) {
+      setPage(1);
+      setStatusFilter(initialStatusFilter || "");
+    }
+  }, [initialStatusFilter]);
 
   const [notifications, setNotifications] = useState<NotificationDto[]>([]);
   const [webhooks, setWebhooks] = useState<WebhookEventDto[]>([]);
@@ -574,19 +583,28 @@ export function MasterBillingTab({
 export function MasterTicketsTab({
   customers,
   establishments,
+  initialStatusFilter,
   onNotify,
   onDataChanged
 }: {
   customers: MasterCustomerOption[];
   establishments: MasterStoreOption[];
+  initialStatusFilter?: string | null;
   onNotify: (message: string, kind?: "success" | "error") => void;
   onDataChanged: () => Promise<void>;
 }) {
   const [tickets, setTickets] = useState<TicketDto[]>([]);
-  const [statusFilter, setStatusFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState(initialStatusFilter || "");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
+
+  useEffect(() => {
+    if (initialStatusFilter !== undefined) {
+      setPage(1);
+      setStatusFilter(initialStatusFilter || "");
+    }
+  }, [initialStatusFilter]);
 
   const [customerId, setCustomerId] = useState("");
   const [tenantId, setTenantId] = useState("");

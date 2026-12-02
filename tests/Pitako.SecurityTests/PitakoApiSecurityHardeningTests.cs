@@ -917,4 +917,85 @@ public sealed class PitakoApiSecurityHardeningTests : IAsyncLifetime
             Assert.Equal(HttpStatusCode.Unauthorized, (await _client.SendAsync(meAfterAnon)).StatusCode);
         }
     }
+
+    [Fact]
+    public async Task MasterPanel_PeriodIndicators_SegmentsPagination_SelectiveSweep_NotificationCenter_And_BiPeriods_WorkCorrectly()
+    {
+        var masterLogin = await _client!.PostAsJsonAsync("/api/v1/auth/login-saas", new
+        {
+            email = "master@pitako.com.br",
+            password = "Master@12345"
+        });
+        Assert.Equal(HttpStatusCode.OK, masterLogin.StatusCode);
+        var masterToken = (await masterLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        // 1. Indicadores por período (Este mês vs Ano anterior)
+        using (var thisMonthReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/master/overview-indicators?periodPreset=this_month"))
+        {
+            thisMonthReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            var res = await _client.SendAsync(thisMonthReq);
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            var json = await res.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("this_month", json.GetProperty("periodPreset").GetString());
+            Assert.True(json.GetProperty("totalEstablishments").GetInt32() >= 2);
+        }
+
+        using (var lastYearReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/master/overview-indicators?periodPreset=last_year"))
+        {
+            lastYearReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            var res = await _client.SendAsync(lastYearReq);
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            var json = await res.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("last_year", json.GetProperty("periodPreset").GetString());
+            Assert.Equal(0, json.GetProperty("totalCustomers").GetInt32());
+            Assert.Equal(0, json.GetProperty("totalEstablishments").GetInt32());
+        }
+
+        // 2. Paginação de Modalidades (/segments?page=1&pageSize=5) preservando array legado quando page é omitido
+        using (var segPagedReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/master/segments?page=1&pageSize=5"))
+        {
+            segPagedReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            var res = await _client.SendAsync(segPagedReq);
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            var json = await res.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(1, json.GetProperty("page").GetInt32());
+            Assert.True(json.GetProperty("totalCount").GetInt32() >= 1);
+            Assert.True(json.GetProperty("items").GetArrayLength() <= 5);
+        }
+
+        // 3. Varredura seletiva onlyDelinquent=true (bloqueia apenas inadimplentes vencidos, não Free Teste)
+        using (var sweepReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/master/billing/sweep-delinquency?gracePeriodDays=2&onlyDelinquent=true"))
+        {
+            sweepReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            var res = await _client.SendAsync(sweepReq);
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            var json = await res.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal(0, json.GetProperty("suspendedSubscriptions").GetInt32());
+        }
+
+        // 4. Central de Notificações do Sino + Marcar todas como lidas
+        using (var bellReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/master/notification-center"))
+        {
+            bellReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            var res = await _client.SendAsync(bellReq);
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            var json = await res.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.True(json.TryGetProperty("unreadCount", out _));
+            Assert.True(json.GetProperty("items").ValueKind == JsonValueKind.Array);
+        }
+
+        // 5. BI com filtro inteligente (Últimos 7 dias -> granularidade diária) + paginação de lojas
+        using (var biDailyReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/master/analytics?periodPreset=last_7_days&storePage=1&storePageSize=5"))
+        {
+            biDailyReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            var res = await _client.SendAsync(biDailyReq);
+            Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+            var json = await res.Content.ReadFromJsonAsync<JsonElement>();
+            var summary = json.GetProperty("summary");
+            Assert.Equal("last_7_days", summary.GetProperty("periodPreset").GetString());
+            Assert.Equal("daily", summary.GetProperty("granularity").GetString());
+            Assert.True(summary.GetProperty("statusBreakdown").GetArrayLength() >= 4);
+            Assert.Equal(1, json.GetProperty("storeUsageMetricsPaged").GetProperty("page").GetInt32());
+        }
+    }
 }
