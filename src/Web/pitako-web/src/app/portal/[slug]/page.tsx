@@ -116,7 +116,11 @@ export default function StorePortalLoginPage({ params }: { params: { slug: strin
         email
       });
 
-      const meRes = await apiFetch<{ establishmentRole?: number | string; storeSlug?: string }>("/api/v1/auth/me", {}, res.data.accessToken);
+      const meRes = await apiFetch<{
+        establishmentRole?: number | string;
+        storeSlug?: string;
+        effectiveModules?: string[];
+      }>("/api/v1/auth/me", {}, res.data.accessToken);
       if (meRes.data?.storeSlug && meRes.data.storeSlug !== slug) {
         saveSession({
           accessToken: res.data.accessToken,
@@ -130,7 +134,23 @@ export default function StorePortalLoginPage({ params }: { params: { slug: strin
       const roleVal = meRes.data?.establishmentRole;
       const isCourier = roleVal === 7 || String(roleVal ?? "").toLowerCase() === "courier";
       const wantsAutoOnline = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("online") === "1";
-      router.push(isCourier ? (wantsAutoOnline ? "/entregador?online=1" : "/entregador") : "/admin");
+      const eff = meRes.data?.effectiveModules ?? [];
+      const adminModules = ["catalog", "inventory", "whatsapp", "reports", "coupons", "printing", "tenants", "data_lifecycle", "security", "acai"];
+      const hasAdminArea = eff.length === 0 || adminModules.some((m) => eff.includes(m));
+      const landingRoute = isCourier
+        ? wantsAutoOnline
+          ? "/entregador?online=1"
+          : "/entregador"
+        : !hasAdminArea && eff.includes("pdv")
+          ? "/pdv"
+          : !hasAdminArea && eff.includes("orders")
+            ? "/pedidos"
+            : !hasAdminArea && eff.includes("dining_hall")
+              ? "/salao"
+              : !hasAdminArea && eff.includes("finance")
+                ? "/financeiro"
+                : "/admin";
+      router.push(landingRoute);
     } finally {
       setLoading(false);
     }

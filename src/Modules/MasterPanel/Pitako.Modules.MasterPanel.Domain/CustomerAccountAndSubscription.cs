@@ -273,6 +273,11 @@ public sealed class Subscription : AggregateRoot<Guid>, IAuditableEntity
     public int GracePeriodDays { get; private set; } = 2;
     public DateTimeOffset? NextBillingAttemptUtc { get; private set; }
     public string? LastNotifiedDueKey { get; private set; }
+    public string BillingPaymentMode { get; private set; } = "PixOrBoleto";
+    public string? GatewayCustomerId { get; private set; }
+    public string? RecurringCardTokenId { get; private set; }
+    public string? RecurringCardLast4 { get; private set; }
+    public string? RecurringCardBrand { get; private set; }
     public DateTimeOffset CreatedAtUtc { get; private set; }
     public DateTimeOffset? UpdatedAtUtc { get; private set; }
 
@@ -363,6 +368,49 @@ public sealed class Subscription : AggregateRoot<Guid>, IAuditableEntity
         AutoRenew = autoRenew;
         GracePeriodDays = Math.Clamp(gracePeriodDays, 0, 30);
         UpdatedAtUtc = utcNow;
+    }
+
+    /// <summary>
+    /// Configura preferência de cobrança recorrente usando apenas token seguro do gateway (sem dados brutos de cartão).
+    /// </summary>
+    public Result ConfigureRecurringPayment(
+        string paymentMode,
+        string? gatewayCustomerId,
+        string? cardTokenId,
+        string? cardLast4,
+        string? cardBrand,
+        DateTimeOffset utcNow)
+    {
+        var normalized = string.Equals(paymentMode?.Trim(), "RecurringCreditCard", StringComparison.OrdinalIgnoreCase)
+            ? "RecurringCreditCard"
+            : "PixOrBoleto";
+
+        if (normalized == "RecurringCreditCard")
+        {
+            if (string.IsNullOrWhiteSpace(cardTokenId))
+                return Result.Failure(Error.Validation("Billing.CardTokenRequired", "Token seguro do cartão no gateway é obrigatório para recorrência no cartão."));
+
+            var cleanLast4 = new string((cardLast4 ?? string.Empty).Where(char.IsDigit).ToArray());
+            if (cleanLast4.Length > 4)
+                cleanLast4 = cleanLast4[^4..];
+
+            BillingPaymentMode = "RecurringCreditCard";
+            GatewayCustomerId = string.IsNullOrWhiteSpace(gatewayCustomerId) ? null : gatewayCustomerId.Trim();
+            RecurringCardTokenId = cardTokenId.Trim();
+            RecurringCardLast4 = cleanLast4.Length == 4 ? cleanLast4 : null;
+            RecurringCardBrand = string.IsNullOrWhiteSpace(cardBrand) ? null : cardBrand.Trim();
+        }
+        else
+        {
+            BillingPaymentMode = "PixOrBoleto";
+            GatewayCustomerId = string.IsNullOrWhiteSpace(gatewayCustomerId) ? GatewayCustomerId : gatewayCustomerId.Trim();
+            RecurringCardTokenId = null;
+            RecurringCardLast4 = null;
+            RecurringCardBrand = null;
+        }
+
+        UpdatedAtUtc = utcNow;
+        return Result.Success();
     }
 
     public Result RegisterPayment(Guid invoiceId, DateTimeOffset paidAtUtc, string gatewayReference, string paymentMethod)

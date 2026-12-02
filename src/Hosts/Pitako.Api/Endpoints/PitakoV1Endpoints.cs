@@ -257,7 +257,12 @@ public static class PitakoV1Endpoints
             return Results.Ok(new { loggedOut = true, revoked });
         });
 
-        auth.MapGet("/me", async (ApiSecurityGuard guard, ITenantRepository tenantRepo, HttpContext http, CancellationToken ct) =>
+        auth.MapGet("/me", async (
+            ApiSecurityGuard guard,
+            ITenantRepository tenantRepo,
+            PlanEntitlementEnforcementService planEnforcement,
+            HttpContext http,
+            CancellationToken ct) =>
         {
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, ct: ct);
             if (err is not null)
@@ -267,12 +272,19 @@ public static class PitakoV1Endpoints
                 ? await tenantRepo.FindByIdAsync(user.TenantId.Value, ct)
                 : null;
 
+            IReadOnlySet<string>? planEnabledModules = null;
+            if (user.Scope == UserScope.Establishment && tenant?.CustomerAccountId.HasValue == true)
+            {
+                planEnabledModules = await planEnforcement.GetEnabledModulesAsync(tenant.CustomerAccountId.Value, ct);
+            }
+
             var candidateModules = user.Scope == UserScope.Saas
                 ? SystemModules.SaasSelectableModules
                 : SystemModules.EstablishmentModules;
 
             var effectiveModules = candidateModules
-                .Where(m => user.HasPermission(m, PermissionAction.View))
+                .Where(m => user.HasPermission(m, PermissionAction.View) &&
+                            (planEnabledModules is null || planEnabledModules.Contains(m)))
                 .ToArray();
 
             return Results.Ok(new
@@ -287,6 +299,7 @@ public static class PitakoV1Endpoints
                 user.SaasRole,
                 user.EstablishmentRole,
                 hasCustomPermissions = user.ModulePermissions.Any(),
+                planModules = planEnabledModules?.OrderBy(m => m).ToArray(),
                 effectiveModules
             });
         });
@@ -1514,6 +1527,9 @@ public static class PitakoV1Endpoints
                 suspendedSubscriptions = summary.AutoBlockedSubscriptions,
                 suspendedStores = summary.AutoBlockedStores,
                 summary.TrialExpiredBlocked,
+                summary.IssuedRecurringInvoices,
+                summary.AutoChargesGenerated,
+                summary.AutoCardPaymentsSettled,
                 onlyDelinquent
             });
         });
@@ -1992,7 +2008,11 @@ public static class PitakoV1Endpoints
             daysUntilDue,
             isTrial,
             isDelinquent,
-            suspensionReason = latestSub?.SuspensionReason
+            suspensionReason = latestSub?.SuspensionReason,
+            billingPaymentMode = latestSub?.BillingPaymentMode ?? "PixOrBoleto",
+            recurringCardLast4 = latestSub?.RecurringCardLast4,
+            recurringCardBrand = latestSub?.RecurringCardBrand,
+            gatewayCustomerId = latestSub?.GatewayCustomerId
         };
     }
 
@@ -3337,6 +3357,8 @@ public static class PitakoV1Endpoints
             SettlePdvHttpReq req,
             ApiSecurityGuard guard,
             PdvCashierService svc,
+            CatalogManagementService catalogSvc,
+            IInventoryOrderDeductionService inventoryDeduction,
             IGlobalSettingRepository settingRepo,
             IClock clock,
             HttpContext http,
@@ -3345,6 +3367,21 @@ public static class PitakoV1Endpoints
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Pdv, ct);
             if (err is not null)
                 return err;
+
+            var isDirectCounterProducts = !req.OrderId.HasValue && req.SoldProductCounts is { Count: > 0 };
+            var catalogStockItems = isDirectCounterProducts
+                ? req.SoldProductCounts!
+                    .Where(x => x.ProductId != Guid.Empty && x.Quantity > 0)
+                    .Select(x => (x.ProductId, x.VariationId, x.Quantity))
+                    .ToList()
+                : [];
+
+            if (catalogStockItems.Count > 0)
+            {
+                var stockAvailability = await catalogSvc.CheckCatalogStockAvailabilityAsync(catalogStockItems, ct);
+                if (stockAvailability.IsFailure)
+                    return ApiSecurityGuard.ProblemFromError(stockAvailability.Error);
+            }
 
             var settleRes = await svc.SettleSaleAsync(
                 user!,
@@ -3360,6 +3397,22 @@ public static class PitakoV1Endpoints
                 ct);
             if (settleRes.IsSuccess && req.SoldProductCounts is { Count: > 0 } && user!.TenantId.HasValue)
             {
+                if (catalogStockItems.Count > 0)
+                {
+                    await catalogSvc.ValidateAndDecrementCatalogStockAsync(catalogStockItems, ct);
+
+                    var stockLines = catalogStockItems
+                        .GroupBy(x => x.ProductId)
+                        .Select(g => new OrderStockLineInput(g.Key, g.Sum(x => x.Quantity)))
+                        .ToList();
+                    await inventoryDeduction.DeductForOrderSaleAsync(
+                        user,
+                        settleRes.Value.Sale.Id,
+                        settleRes.Value.Receipt.ReceiptNumber,
+                        stockLines,
+                        ct);
+                }
+
                 await PitakoOperationsEndpoints.PdvSalesRankingHelper.IncrementCountsAsync(
                     settingRepo,
                     user.TenantId.Value,

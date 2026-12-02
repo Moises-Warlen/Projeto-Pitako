@@ -429,6 +429,9 @@ export function StoreBrandShell({
       return;
     }
 
+    const meMods = meRes.data?.effectiveModules ?? [];
+    const canViewOrders = meRes.ok && meMods.includes("orders");
+
     const [brandRes, ordersRes] = await Promise.all([
       apiFetch<{
         slug?: string;
@@ -443,7 +446,7 @@ export function StoreBrandShell({
           isTemporarilyPaused?: boolean;
         };
       }>("/api/v1/store/branding", {}, session.accessToken),
-      !hideOpsNav
+      !hideOpsNav && canViewOrders
         ? apiFetch<Array<{ status?: string }>>("/api/v1/orders/kanban", {}, session.accessToken)
         : Promise.resolve({ ok: false, data: null })
     ]);
@@ -538,16 +541,27 @@ export function StoreBrandShell({
     "--store-accent": resolvedTheme.accentColorHex
   } as React.CSSProperties;
 
+  const navModuleRules: Array<{ href: string; label: string; requiredAny: string[] }> = [
+    {
+      href: "/admin",
+      label: "Painel Loja",
+      requiredAny: ["catalog", "inventory", "whatsapp", "reports", "coupons", "printing", "tenants", "data_lifecycle", "security", "acai"]
+    },
+    { href: "/pdv", label: "Frente de Caixa", requiredAny: ["pdv"] },
+    { href: "/pedidos", label: "Pedidos", requiredAny: ["orders"] },
+    { href: "/salao", label: "Salão", requiredAny: ["dining_hall"] },
+    { href: "/integracoes", label: "Integrações", requiredAny: ["marketplaces", "whatsapp"] },
+    { href: "/financeiro", label: "Financeiro", requiredAny: ["finance"] }
+  ];
+
   const navItems = isCourierRole
     ? [{ href: "/entregador", label: "Minhas Entregas" }]
-    : [
-        { href: "/admin", label: "Painel Loja" },
-        { href: "/pdv", label: "Frente de Caixa" },
-        { href: "/pedidos", label: "Pedidos" },
-        { href: "/salao", label: "Salão" },
-        { href: "/integracoes", label: "Integrações" },
-        { href: "/financeiro", label: "Financeiro" }
-      ];
+    : navModuleRules
+        .filter((item) => {
+          if (!currentUser || currentUser.effectiveModules.length === 0) return true;
+          return item.requiredAny.some((code) => currentUser.effectiveModules.includes(code));
+        })
+        .map(({ href, label }) => ({ href, label }));
 
   return (
     <div style={styleVars} className="min-h-screen w-full max-w-full overflow-x-clip bg-[#F6F7FB] text-slate-900">

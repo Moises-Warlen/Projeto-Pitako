@@ -79,6 +79,10 @@ interface CustomerRow {
   isTrial?: boolean;
   isDelinquent?: boolean;
   suspensionReason?: string | null;
+  billingPaymentMode?: string;
+  recurringCardLast4?: string | null;
+  recurringCardBrand?: string | null;
+  gatewayCustomerId?: string | null;
 }
 
 interface EstablishmentRow {

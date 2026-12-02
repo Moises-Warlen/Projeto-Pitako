@@ -597,6 +597,14 @@ namespace Pitako.Modules.MasterPanel.Infrastructure.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("auto_renew");
 
+                    b.Property<string>("BillingPaymentMode")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasDefaultValue("PixOrBoleto")
+                        .HasColumnName("billing_payment_mode");
+
                     b.Property<DateTimeOffset?>("CancelledAtUtc")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("cancelled_at_utc");
@@ -617,6 +625,11 @@ namespace Pitako.Modules.MasterPanel.Infrastructure.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("customer_account_id");
 
+                    b.Property<string>("GatewayCustomerId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("gateway_customer_id");
+
                     b.Property<int>("GracePeriodDays")
                         .HasColumnType("integer")
                         .HasColumnName("grace_period_days");
@@ -633,6 +646,21 @@ namespace Pitako.Modules.MasterPanel.Infrastructure.Migrations
                     b.Property<Guid>("PlanId")
                         .HasColumnType("uuid")
                         .HasColumnName("plan_id");
+
+                    b.Property<string>("RecurringCardBrand")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("recurring_card_brand");
+
+                    b.Property<string>("RecurringCardLast4")
+                        .HasMaxLength(4)
+                        .HasColumnType("character varying(4)")
+                        .HasColumnName("recurring_card_last4");
+
+                    b.Property<string>("RecurringCardTokenId")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)")
+                        .HasColumnName("recurring_card_token_id");
 
                     b.Property<DateTimeOffset>("StartedAtUtc")
                         .HasColumnType("timestamp with time zone")

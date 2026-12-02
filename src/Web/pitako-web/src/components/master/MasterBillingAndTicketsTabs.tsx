@@ -22,6 +22,10 @@ export interface MasterCustomerOption {
   customerName: string;
   billingEmail: string;
   subscriptionId?: string;
+  billingPaymentMode?: string;
+  recurringCardLast4?: string | null;
+  recurringCardBrand?: string | null;
+  gatewayCustomerId?: string | null;
 }
 
 export interface MasterStoreOption {
@@ -49,6 +53,8 @@ interface InvoiceItemDto {
   externalPaymentUrl?: string | null;
   pixCopyPaste?: string | null;
   boletoDigitableLine?: string | null;
+  billingPaymentMode?: string | null;
+  recurringCardLast4?: string | null;
 }
 
 interface NotificationDto {
@@ -142,12 +148,30 @@ export function MasterBillingTab({
   const [gwMaskedSecret, setGwMaskedSecret] = useState<string | null>(null);
   const [activeChargePreview, setActiveChargePreview] = useState<InvoiceItemDto | null>(null);
 
+  // Recorrência por cliente (PIX/Boleto D-10 vs Cartão Tokenizado)
+  const [recCustomerId, setRecCustomerId] = useState("");
+  const [recMode, setRecMode] = useState("PixOrBoleto");
+  const [recGwCustomerId, setRecGwCustomerId] = useState("");
+  const [recCardToken, setRecCardToken] = useState("");
+  const [recCardBrand, setRecCardBrand] = useState("Visa");
+  const [recCardLast4, setRecCardLast4] = useState("");
+
   useEffect(() => {
     if (!issueCustomerId && customers.length > 0) {
       const withSub = customers.find((c) => Boolean(c.subscriptionId));
       if (withSub) setIssueCustomerId(withSub.id);
     }
-  }, [customers, issueCustomerId]);
+    if (!recCustomerId && customers.length > 0) {
+      const firstCust = customers.find((c) => Boolean(c.subscriptionId)) ?? customers[0];
+      if (firstCust) {
+        setRecCustomerId(firstCust.id);
+        setRecMode(firstCust.billingPaymentMode || "PixOrBoleto");
+        setRecGwCustomerId(firstCust.gatewayCustomerId || "");
+        setRecCardBrand(firstCust.recurringCardBrand || "Visa");
+        setRecCardLast4(firstCust.recurringCardLast4 || "");
+      }
+    }
+  }, [customers, issueCustomerId, recCustomerId]);
 
   async function loadInvoices(p = page) {
     const session = loadSession();
@@ -244,9 +268,16 @@ export function MasterBillingTab({
       paymentUrl?: string | null;
       pixCopyPaste?: string | null;
       boletoDigitableLine?: string | null;
+      chargedImmediately?: boolean;
+      paymentMethod?: string | null;
     }>(`/api/v1/master/invoices/${inv.id}/checkout`, { method: "POST" }, session.accessToken);
     if (!res.ok || !res.data) {
       onNotify(res.errorMessage || "Erro ao gerar cobrança no gateway.", "error");
+      return;
+    }
+    if (res.data.chargedImmediately) {
+      onNotify(`Fatura ${inv.referencePeriod} cobrada automaticamente via ${res.data.paymentMethod ?? res.data.provider}!`);
+      await Promise.all([loadInvoices(page), onDataChanged()]);
       return;
     }
     setActiveChargePreview({
@@ -259,6 +290,37 @@ export function MasterBillingTab({
     });
     onNotify(`Cobrança gerada via ${res.data.provider} (${res.data.externalChargeId})!`);
     await loadInvoices(page);
+  }
+
+  async function handleSaveRecurringPayment(e: React.FormEvent) {
+    e.preventDefault();
+    const session = loadSession();
+    if (!session || !recCustomerId) return;
+    const res = await apiFetch(
+      `/api/v1/master/customers/${recCustomerId}/recurring-payment`,
+      {
+        method: "PUT",
+        body: JSON.stringify({
+          paymentMode: recMode,
+          gatewayCustomerId: recGwCustomerId.trim() || null,
+          cardTokenId: recMode === "RecurringCreditCard" ? recCardToken.trim() : null,
+          cardLast4: recMode === "RecurringCreditCard" ? recCardLast4.trim() : null,
+          cardBrand: recMode === "RecurringCreditCard" ? recCardBrand.trim() : null
+        })
+      },
+      session.accessToken
+    );
+    if (!res.ok) {
+      onNotify(res.errorMessage || "Erro ao configurar cobrança recorrente.", "error");
+      return;
+    }
+    setRecCardToken("");
+    onNotify(
+      recMode === "RecurringCreditCard"
+        ? "Cartão tokenizado vinculado à recorrência da assinatura!"
+        : "Assinatura configurada para envio automático PIX / Boleto D-10!"
+    );
+    await Promise.all([loadInvoices(page), onDataChanged()]);
   }
 
   async function handleMarkPaid(inv: InvoiceItemDto) {
@@ -423,6 +485,15 @@ export function MasterBillingTab({
                         <span className="font-bold text-white">{inv.customerName}</span>
                         <span className="rounded bg-zinc-800 px-2 py-0.5 font-mono text-[10px] text-zinc-300">{inv.referencePeriod}</span>
                         <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${statusBadge}`}>{inv.status}</span>
+                        {inv.billingPaymentMode === "RecurringCreditCard" && inv.recurringCardLast4 ? (
+                          <span className="rounded-full bg-indigo-500/20 px-2 py-0.5 text-[10px] font-bold text-indigo-300">
+                            Cartão •••• {inv.recurringCardLast4}
+                          </span>
+                        ) : (
+                          <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[10px] font-semibold text-zinc-300">
+                            PIX / Boleto Auto
+                          </span>
+                        )}
                       </div>
                       <p className="mt-1 text-zinc-400">
                         Plano: <strong className="text-red-400">{inv.planName}</strong> · Valor:{" "}
@@ -434,13 +505,23 @@ export function MasterBillingTab({
                     <div className="flex flex-wrap gap-2">
                       {inv.status !== "Paid" && inv.status !== "Voided" && (
                         <>
+                          {(inv.pixCopyPaste || inv.externalPaymentUrl) && (
+                            <button
+                              type="button"
+                              onClick={() => setActiveChargePreview(inv)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/50 px-2.5 py-1.5 font-semibold text-emerald-300 hover:bg-emerald-950"
+                            >
+                              <QrCode className="h-3.5 w-3.5" />
+                              <span>Ver PIX/Link</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => void handleGenerateCharge(inv)}
                             className="inline-flex items-center gap-1 rounded-lg border border-sky-500/50 px-2.5 py-1.5 font-semibold text-sky-300 hover:bg-sky-950"
                           >
                             <QrCode className="h-3.5 w-3.5" />
-                            <span>Gerar PIX/Link</span>
+                            <span>{inv.billingPaymentMode === "RecurringCreditCard" ? "Cobrar Cartão" : "Gerar PIX/Link"}</span>
                           </button>
                           <button
                             type="button"
@@ -516,6 +597,78 @@ export function MasterBillingTab({
               <button type="submit" className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-zinc-800 py-2 font-semibold text-white hover:bg-zinc-700">
                 <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
                 <span>Salvar Gateway Criptografado</span>
+              </button>
+            </form>
+          </section>
+
+          <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
+            <h3 className="mb-3 inline-flex items-center gap-2 text-base font-semibold text-white">
+              <CreditCard className="h-4 w-4 text-indigo-400" />
+              <span>Recorrência (PIX D-10 / Cartão Token)</span>
+            </h3>
+            <form onSubmit={handleSaveRecurringPayment} className="space-y-2.5 text-xs">
+              <select
+                value={recCustomerId}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setRecCustomerId(id);
+                  const found = customers.find((c) => c.id === id);
+                  setRecMode(found?.billingPaymentMode || "PixOrBoleto");
+                  setRecGwCustomerId(found?.gatewayCustomerId || "");
+                  setRecCardBrand(found?.recurringCardBrand || "Visa");
+                  setRecCardLast4(found?.recurringCardLast4 || "");
+                }}
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
+              >
+                {customers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.customerName} {c.recurringCardLast4 ? `(Cartão •••• ${c.recurringCardLast4})` : "(PIX/Boleto D-10)"}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={recMode}
+                onChange={(e) => setRecMode(e.target.value)}
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
+              >
+                <option value="PixOrBoleto">PIX / Boleto Automático (D-10 + E-mail)</option>
+                <option value="RecurringCreditCard">Cartão de Crédito Recorrente (Token Gateway)</option>
+              </select>
+              <input
+                value={recGwCustomerId}
+                onChange={(e) => setRecGwCustomerId(e.target.value)}
+                placeholder="ID Cliente no Gateway (ex: cus_0001)"
+                className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
+              />
+              {recMode === "RecurringCreditCard" && (
+                <>
+                  <input
+                    type="password"
+                    value={recCardToken}
+                    onChange={(e) => setRecCardToken(e.target.value)}
+                    required
+                    placeholder="Token seguro do cartão (Asaas / Mercado Pago)"
+                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
+                  />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      value={recCardBrand}
+                      onChange={(e) => setRecCardBrand(e.target.value)}
+                      placeholder="Bandeira (Visa/Master)"
+                      className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
+                    />
+                    <input
+                      value={recCardLast4}
+                      onChange={(e) => setRecCardLast4(e.target.value)}
+                      maxLength={4}
+                      placeholder="4 últimos dígitos"
+                      className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
+                    />
+                  </div>
+                </>
+              )}
+              <button type="submit" className="w-full rounded-lg bg-indigo-600 py-2 font-semibold text-white hover:bg-indigo-700">
+                Salvar Modo Recorrente
               </button>
             </form>
           </section>

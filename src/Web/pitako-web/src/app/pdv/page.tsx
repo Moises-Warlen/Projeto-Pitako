@@ -73,6 +73,7 @@ interface StoreBrandingInfo {
 interface BasketLine {
   id: string;
   productId?: string;
+  variationId?: string;
   maxStock?: number | null;
   title: string;
   detail: string;
@@ -135,7 +136,7 @@ function resolveProductDisplay(p: CatalogProductQuick) {
   const trackStock = Boolean(firstVar?.trackInventory ?? p.trackInventory);
   const availableStock = firstVar?.trackInventory ? (firstVar.stockQuantity ?? 0) : (p.stockQuantity ?? 0);
   const imgSrc = resolveMediaUrl(p.primaryImageUrl);
-  return { label, displayPrice, displayCode, trackStock, availableStock, imgSrc };
+  return { label, displayPrice, displayCode, trackStock, availableStock, imgSrc, variationId: firstVar?.id };
 }
 
 export default function PdvPage() {
@@ -381,20 +382,24 @@ export default function PdvPage() {
   }
 
   function addCatalogItem(p: CatalogProductQuick) {
-    const { label, displayPrice, displayCode, trackStock, availableStock } = resolveProductDisplay(p);
+    const { label, displayPrice, displayCode, trackStock, availableStock, variationId } = resolveProductDisplay(p);
     if (trackStock && availableStock <= 0) {
       setMsg({ type: "err", text: `Produto "${label}" sem estoque disponível.` });
       return;
     }
 
-    const existingForProduct = basket.find((i) => i.title === label && i.unitPrice === displayPrice);
+    const existingForProduct = basket.find(
+      (i) => i.productId === p.id && (i.variationId ?? null) === (variationId ?? null) && i.unitPrice === displayPrice
+    );
     if (trackStock && existingForProduct && existingForProduct.quantity >= availableStock) {
       setMsg({ type: "err", text: `Quantidade máxima em estoque (${availableStock} un) atingida para "${label}".` });
       return;
     }
 
     setBasket((prev) => {
-      const idx = prev.findIndex((i) => i.title === label && i.unitPrice === displayPrice);
+      const idx = prev.findIndex(
+        (i) => i.productId === p.id && (i.variationId ?? null) === (variationId ?? null) && i.unitPrice === displayPrice
+      );
       if (idx >= 0) {
         const clone = [...prev];
         const qty = clone[idx].quantity + 1;
@@ -406,6 +411,7 @@ export default function PdvPage() {
         {
           id: `cat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           productId: p.id,
+          variationId,
           maxStock: trackStock ? availableStock : null,
           title: label,
           detail: `Cód. ${displayCode}`,
@@ -470,16 +476,19 @@ export default function PdvPage() {
 
     try {
       const currentLines = [...basket];
-      const soldCountsMap = new Map<string, number>();
+      const soldCountsMap = new Map<string, { productId: string; quantity: number; variationId?: string }>();
       for (const line of currentLines) {
         if (line.productId && line.quantity > 0) {
-          soldCountsMap.set(line.productId, (soldCountsMap.get(line.productId) ?? 0) + line.quantity);
+          const k = `${line.productId}::${line.variationId ?? ""}`;
+          const prevEntry = soldCountsMap.get(k);
+          soldCountsMap.set(k, {
+            productId: line.productId,
+            variationId: line.variationId,
+            quantity: (prevEntry?.quantity ?? 0) + line.quantity,
+          });
         }
       }
-      const soldProductCounts = Array.from(soldCountsMap.entries()).map(([productId, quantity]) => ({
-        productId,
-        quantity,
-      }));
+      const soldProductCounts = Array.from(soldCountsMap.values());
 
       const result = await authedApi<{
         receipt: {

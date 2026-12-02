@@ -1,9 +1,11 @@
+using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Pitako.Api.Endpoints;
 using Pitako.Api.Realtime;
 using Pitako.Api.Services;
 using Pitako.Modules.MasterPanel.Application.Abstractions;
+using Pitako.Modules.MasterPanel.Application.Services;
 using Pitako.Modules.MasterPanel.Domain;
 using Pitako.Modules.Security.Application.Services;
 using Pitako.Modules.Tenants.Application.Abstractions;
@@ -19,12 +21,14 @@ public sealed record SaasBillingSweepSummary(
     int AutoBlockedSubscriptions,
     int AutoBlockedStores,
     int TrialExpiredBlocked,
-    int IssuedRecurringInvoices = 0);
+    int IssuedRecurringInvoices = 0,
+    int AutoChargesGenerated = 0,
+    int AutoCardPaymentsSettled = 0);
 
 /// <summary>
 /// Executa varredura diária de assinaturas SaaS em fuso BRT (America/Sao_Paulo):
-/// - Emissão pré-vencimento (D-10) idempotente de faturas recorrentes;
-/// - Aviso diário por e-mail + in-app na régua (D-7, D-3, D-0 até o bloqueio);
+/// - Emissão pré-vencimento (D-10) idempotente de faturas recorrentes + geração automática no gateway (PIX/Link ou Cartão Tokenizado);
+/// - Aviso diário por e-mail (com Link/PIX Copia-e-Cola) + in-app na régua (D-10, D-7, D-3, D-0 até o bloqueio);
 /// - Vencido há D+N dias (carência da assinatura ou padrão 2d): bloqueia assinatura + lojas, revoga sessões/SignalR e envia e-mail;
 /// - Plano Free Teste 7 dias: envia aviso diário e bloqueia automático ao expirar (renovável só pelo Admin Master).
 /// </summary>
@@ -35,6 +39,8 @@ public sealed class SaasBillingLifecycleCoordinator(
     ITenantRepository tenantRepo,
     IGlobalSettingRepository settingRepo,
     IBillingNotificationRepository notificationRepo,
+    ISaasBillingGateway gatewayService,
+    SaasFinanceService saasFinanceSvc,
     UserAuthorizationService userAuthService,
     PitakoRealtimeConnectionRegistry realtimeRegistry,
     PitakoEmailService emailSvc,
@@ -74,9 +80,12 @@ public sealed class SaasBillingLifecycleCoordinator(
         var customers = (await customerRepo.ListAllAsync(ct)).ToDictionary(c => c.Id);
         var plans = (await planRepo.ListAllAsync(false, ct)).ToDictionary(p => p.Id);
         var tenants = await tenantRepo.ListAllAsync(ct);
+        var gatewayCfg = await gatewayService.GetSettingsAsync(ct);
 
         var newlyOverdue = 0;
         var issuedRecurring = 0;
+        var autoChargesGenerated = 0;
+        var autoCardSettled = 0;
         var warningsSent = 0;
         var blockedSubs = 0;
         var blockedStores = 0;
@@ -94,10 +103,133 @@ public sealed class SaasBillingLifecycleCoordinator(
             var customerEmail = cust?.BillingEmail;
 
             // Emissão automática pré-vencimento (D-10) com idempotência por período
+            SubscriptionInvoice? newlyIssued = null;
             if (plan is not null && !plan.Code.Contains("enterprise", StringComparison.OrdinalIgnoreCase))
             {
-                if (sub.EnsureRecurringInvoiceForPeriod(plan, utcNow, leadDays: 10) is not null)
+                newlyIssued = sub.EnsureRecurringInvoiceForPeriod(plan, utcNow, leadDays: 10);
+                if (newlyIssued is not null)
                     issuedRecurring++;
+            }
+
+            // Geração automática de cobrança no gateway (PIX/Link/Boleto D-10 ou débito automático no cartão no vencimento)
+            if (sub.Status is SubscriptionStatus.Active or SubscriptionStatus.PastDue && gatewayCfg.Enabled)
+            {
+                foreach (var openInv in sub.Invoices.Where(i => i.Status is InvoiceStatus.Pending or InvoiceStatus.Overdue).OrderBy(i => i.DueDateUtc))
+                {
+                    var isCardSubscription =
+                        string.Equals(sub.BillingPaymentMode, "RecurringCreditCard", StringComparison.OrdinalIgnoreCase) &&
+                        !string.IsNullOrWhiteSpace(sub.RecurringCardTokenId) &&
+                        !string.IsNullOrWhiteSpace(gatewayCfg.ApiKey);
+                    var shouldAttemptCardNow = isCardSubscription && openInv.DueDateUtc <= utcNow.AddDays(1);
+
+                    if (shouldAttemptCardNow)
+                    {
+                        var cardCharge = await gatewayService.CreateChargeAsync(new SaasChargeRequest(
+                            openInv.Id,
+                            sub.Id,
+                            sub.CustomerAccountId,
+                            customerName,
+                            cust?.DocumentNumber ?? "",
+                            customerEmail ?? "financeiro@pitako.com.br",
+                            openInv.Amount.Amount,
+                            openInv.Amount.Currency,
+                            openInv.DueDateUtc,
+                            $"Assinatura PITAKO {openInv.ReferencePeriod}",
+                            "RecurringCreditCard",
+                            sub.GatewayCustomerId,
+                            sub.RecurringCardTokenId), gatewayCfg, ct);
+
+                        if (cardCharge.IsSuccess && cardCharge.Value.ChargedImmediately)
+                        {
+                            var payMethod = cardCharge.Value.PaymentMethod ?? $"Cartão Recorrente ({sub.RecurringCardBrand ?? "Gateway"})";
+                            if (sub.RegisterPayment(openInv.Id, utcNow, cardCharge.Value.ExternalChargeId, payMethod).IsSuccess)
+                            {
+                                cust?.Activate();
+                                if (plan is not null && openInv.DueDateUtc >= sub.CurrentPeriodEndUtc.AddDays(-1))
+                                    sub.RenewPaidPeriod(plan.BillingCycle, utcNow);
+
+                                await saasFinanceSvc.ReconcilePaidInvoiceAsync(
+                                    openInv,
+                                    customerName,
+                                    sub.CustomerAccountId,
+                                    Guid.Empty,
+                                    payMethod,
+                                    null,
+                                    ct);
+
+                                if (!string.IsNullOrWhiteSpace(customerEmail))
+                                {
+                                    await emailSvc.SendAsync(
+                                        customerEmail,
+                                        $"Pagamento recorrente confirmado — Fatura {openInv.ReferencePeriod}",
+                                        $"Olá {customerName}!\n\nSua mensalidade do plano {plan?.Name ?? "PITAKO"} ({openInv.ReferencePeriod}, R$ {openInv.Amount.Amount:0.00}) foi cobrada automaticamente no cartão final {sub.RecurringCardLast4 ?? "••••"} e sua assinatura foi renovada.",
+                                        kind: "BillingCardPaid",
+                                        ct: ct);
+                                }
+                                await notificationRepo.AddAsync(BillingNotificationRecord.CreateInAppNotice(
+                                    sub.Id, openInv.Id, sub.CustomerAccountId, "BillingCardPaid", todayKey,
+                                    $"{customerName}: pagamento no cartão recorrente confirmado", openInv.ReferencePeriod, utcNow), ct);
+                                autoCardSettled++;
+                                continue;
+                            }
+                        }
+                    }
+
+                    // Se ainda não possui cobrança PIX/Link no gateway (ex: recém-emitida D-10 ou fallback se cartão não fechou), gera agora.
+                    if (string.IsNullOrWhiteSpace(openInv.PaymentGatewayReference))
+                    {
+                        var pixCharge = await gatewayService.CreateChargeAsync(new SaasChargeRequest(
+                            openInv.Id,
+                            sub.Id,
+                            sub.CustomerAccountId,
+                            customerName,
+                            cust?.DocumentNumber ?? "",
+                            customerEmail ?? "financeiro@pitako.com.br",
+                            openInv.Amount.Amount,
+                            openInv.Amount.Currency,
+                            openInv.DueDateUtc,
+                            $"Assinatura PITAKO {openInv.ReferencePeriod}",
+                            "PixOrBoleto",
+                            sub.GatewayCustomerId,
+                            null), gatewayCfg, ct);
+
+                        if (pixCharge.IsSuccess)
+                        {
+                            var c = pixCharge.Value;
+                            openInv.AttachGatewayCharge(c.Provider, c.ExternalChargeId, c.PaymentUrl, c.PixCopyPaste, c.BoletoDigitableLine);
+                            autoChargesGenerated++;
+                        }
+                    }
+                }
+            }
+
+            // Envia e-mail inicial D-10 assim que a fatura recorrente for emitida (já com PIX/Link anexado!)
+            if (newlyIssued is not null &&
+                newlyIssued.Status is InvoiceStatus.Pending or InvoiceStatus.Overdue &&
+                await CanSendNoticeOnceAsync(sub.Id, "BillingInvoiceIssued", newlyIssued.ReferencePeriod, $"BILLING_ISSUED_{sub.Id}_{newlyIssued.ReferencePeriod}", ct))
+            {
+                var dueBrtIssued = ToBrt(newlyIssued.DueDateUtc);
+                var bodySb = new StringBuilder();
+                bodySb.AppendLine($"Olá {customerName}!");
+                bodySb.AppendLine();
+                bodySb.AppendLine($"Sua mensalidade da assinatura {plan?.Name ?? "PITAKO"} referente a {newlyIssued.ReferencePeriod} (R$ {newlyIssued.Amount.Amount:0.00}) foi gerada com vencimento em {dueBrtIssued:dd/MM/yyyy}.");
+                AppendInvoicePaymentDetails(bodySb, newlyIssued, sub);
+                var body = bodySb.ToString();
+
+                if (!string.IsNullOrWhiteSpace(customerEmail))
+                {
+                    await emailSvc.SendAsync(
+                        customerEmail,
+                        $"Fatura {newlyIssued.ReferencePeriod} disponível — Vencimento {dueBrtIssued:dd/MM/yyyy}",
+                        body,
+                        kind: "BillingInvoiceIssued",
+                        ct: ct);
+                }
+
+                await notificationRepo.AddAsync(BillingNotificationRecord.CreateInAppNotice(
+                    sub.Id, newlyIssued.Id, sub.CustomerAccountId, "BillingInvoiceIssued", newlyIssued.ReferencePeriod,
+                    $"{customerName}: fatura {newlyIssued.ReferencePeriod} emitida (D-10)", body, utcNow), ct);
+                warningsSent++;
             }
 
             newlyOverdue += sub.RefreshOverdueInvoices(utcNow);
@@ -211,9 +343,12 @@ public sealed class SaasBillingLifecycleCoordinator(
                         ? "URGENTE: sua assinatura PITAKO venceu — pague hoje para evitar bloqueio"
                         : $"Aviso ({noticeTag}): faltam {Math.Max(1, daysUntilDue)} dia(s) para vencer sua assinatura PITAKO";
 
-                    var body = daysUntilDue <= 0
-                        ? $"Olá {customerName}!\n\nSua assinatura do plano {plan?.Name ?? "PITAKO"} venceu em {dueBrt:dd/MM/yyyy}.\n\nSe o pagamento não for confirmado em até {effectiveGrace} dias após o vencimento, o sistema bloqueará o acesso automaticamente.\n\nEntre em contato para confirmar o pagamento."
-                        : $"Olá {customerName}!\n\nSua assinatura do plano {plan?.Name ?? "PITAKO"} vence em {dueBrt:dd/MM/yyyy} (faltam {daysUntilDue} dia(s)).\n\nRenove e confirme seu pagamento antes do vencimento para continuar operando sem bloqueios.";
+                    var bodySb = new StringBuilder();
+                    bodySb.AppendLine(daysUntilDue <= 0
+                        ? $"Olá {customerName}!\n\nSua assinatura do plano {plan?.Name ?? "PITAKO"} venceu em {dueBrt:dd/MM/yyyy}.\n\nSe o pagamento não for confirmado em até {effectiveGrace} dias após o vencimento, o sistema bloqueará o acesso automaticamente."
+                        : $"Olá {customerName}!\n\nSua assinatura do plano {plan?.Name ?? "PITAKO"} vence em {dueBrt:dd/MM/yyyy} (faltam {daysUntilDue} dia(s)).\n\nRenove e confirme seu pagamento antes do vencimento para continuar operando sem bloqueios.");
+                    AppendInvoicePaymentDetails(bodySb, oldestOpenInvoice, sub);
+                    var body = bodySb.ToString();
 
                     if (!string.IsNullOrWhiteSpace(customerEmail))
                         await emailSvc.SendAsync(customerEmail, subject, body, kind: "BillingExpiringWarning", ct: ct);
@@ -238,7 +373,44 @@ public sealed class SaasBillingLifecycleCoordinator(
             await realtimeRegistry.DisconnectTenantAsync(tid, reason, ct);
         }
 
-        return new SaasBillingSweepSummary(newlyOverdue, warningsSent, blockedSubs, blockedStores, trialExpiredBlocked, issuedRecurring);
+        return new SaasBillingSweepSummary(
+            newlyOverdue,
+            warningsSent,
+            blockedSubs,
+            blockedStores,
+            trialExpiredBlocked,
+            issuedRecurring,
+            autoChargesGenerated,
+            autoCardSettled);
+    }
+
+    private static void AppendInvoicePaymentDetails(StringBuilder sb, SubscriptionInvoice? invoice, Subscription sub)
+    {
+        if (string.Equals(sub.BillingPaymentMode, "RecurringCreditCard", StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(sub.RecurringCardTokenId))
+        {
+            sb.AppendLine();
+            sb.AppendLine($"Modo configurado: Débito automático no cartão {sub.RecurringCardBrand ?? ""} final {sub.RecurringCardLast4 ?? "••••"} no dia do vencimento.");
+        }
+
+        if (invoice is null)
+            return;
+
+        if (!string.IsNullOrWhiteSpace(invoice.ExternalPaymentUrl))
+        {
+            sb.AppendLine();
+            sb.AppendLine($"Link de pagamento: {invoice.ExternalPaymentUrl}");
+        }
+        if (!string.IsNullOrWhiteSpace(invoice.PixCopyPaste))
+        {
+            sb.AppendLine();
+            sb.AppendLine($"PIX Copia-e-Cola: {invoice.PixCopyPaste}");
+        }
+        if (!string.IsNullOrWhiteSpace(invoice.BoletoDigitableLine))
+        {
+            sb.AppendLine();
+            sb.AppendLine($"Boleto (Linha Digitável): {invoice.BoletoDigitableLine}");
+        }
     }
 
     private static List<Guid> SuspendCustomerStores(IReadOnlyList<Tenant> tenants, Guid customerId)

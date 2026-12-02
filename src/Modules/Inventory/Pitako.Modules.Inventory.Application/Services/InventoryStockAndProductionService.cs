@@ -795,7 +795,9 @@ public sealed class InventoryStockAndProductionService : IInventoryOrderDeductio
         var allowed = actor.HasPermission(SystemModules.Inventory, PermissionAction.Edit) ||
                       (isCancellation
                           ? actor.HasPermission(SystemModules.Orders, PermissionAction.Cancel)
-                          : actor.HasPermission(SystemModules.Orders, PermissionAction.Create) || actor.HasPermission(SystemModules.Orders, PermissionAction.Edit));
+                          : actor.HasPermission(SystemModules.Orders, PermissionAction.Create) ||
+                            actor.HasPermission(SystemModules.Orders, PermissionAction.Edit) ||
+                            actor.HasPermission(SystemModules.Pdv, PermissionAction.Create));
 
         return allowed
             ? Result.Success(currentTenantId)

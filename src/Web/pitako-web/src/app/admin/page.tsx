@@ -412,8 +412,13 @@ export default function AdminStorePage() {
   useEffect(() => {
     if (adminTabs.length > 0 && !adminTabs.some((t) => t.key === tab)) {
       setTab(adminTabs[0].key);
+    } else if (userAllowedModules && adminTabs.length === 0) {
+      if (userAllowedModules.includes("pdv")) router.replace("/pdv");
+      else if (userAllowedModules.includes("orders")) router.replace("/pedidos");
+      else if (userAllowedModules.includes("dining_hall")) router.replace("/salao");
+      else if (userAllowedModules.includes("finance")) router.replace("/financeiro");
     }
-  }, [tab, adminTabs]);
+  }, [tab, adminTabs, userAllowedModules, router]);
 
   return (
     <StoreBrandShell

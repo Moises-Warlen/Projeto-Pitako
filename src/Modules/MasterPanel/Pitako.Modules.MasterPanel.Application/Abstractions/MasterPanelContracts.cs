@@ -137,14 +137,20 @@ public sealed record SaasChargeRequest(
     decimal Amount,
     string Currency,
     DateTimeOffset DueDateUtc,
-    string Description);
+    string Description,
+    string? BillingPaymentMode = "PixOrBoleto",
+    string? GatewayCustomerId = null,
+    string? RecurringCardTokenId = null);
 
 public sealed record SaasChargeResult(
     string Provider,
     string ExternalChargeId,
     string? PaymentUrl,
     string? PixCopyPaste,
-    string? BoletoDigitableLine);
+    string? BoletoDigitableLine,
+    bool ChargedImmediately = false,
+    string? PaymentMethod = null,
+    string? FailureMessage = null);
 
 public sealed record SaasWebhookVerificationResult(
     bool SignatureValid,
@@ -154,10 +160,13 @@ public sealed record SaasWebhookVerificationResult(
     Guid? InvoiceId,
     string? ExternalChargeId,
     string? PaymentMethod,
-    string? FailureReason);
+    string? FailureReason,
+    bool IsPaymentFailed = false);
 
 public interface ISaasBillingGateway
 {
+    Task<SaasGatewaySettingsSnapshot> GetSettingsAsync(CancellationToken cancellationToken = default);
+
     Task<Result<SaasChargeResult>> CreateChargeAsync(
         SaasChargeRequest request,
         SaasGatewaySettingsSnapshot settings,

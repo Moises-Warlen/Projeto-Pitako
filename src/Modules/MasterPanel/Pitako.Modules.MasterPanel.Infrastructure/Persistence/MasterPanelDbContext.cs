@@ -203,6 +203,11 @@ internal sealed class SubscriptionConfiguration : IEntityTypeConfiguration<Subsc
         builder.Property(x => x.GracePeriodDays).HasColumnName("grace_period_days").IsRequired();
         builder.Property(x => x.NextBillingAttemptUtc).HasColumnName("next_billing_attempt_utc");
         builder.Property(x => x.LastNotifiedDueKey).HasColumnName("last_notified_due_key").HasMaxLength(32);
+        builder.Property(x => x.BillingPaymentMode).HasColumnName("billing_payment_mode").HasMaxLength(32).HasDefaultValue("PixOrBoleto").IsRequired();
+        builder.Property(x => x.GatewayCustomerId).HasColumnName("gateway_customer_id").HasMaxLength(128);
+        builder.Property(x => x.RecurringCardTokenId).HasColumnName("recurring_card_token_id").HasMaxLength(256);
+        builder.Property(x => x.RecurringCardLast4).HasColumnName("recurring_card_last4").HasMaxLength(4);
+        builder.Property(x => x.RecurringCardBrand).HasColumnName("recurring_card_brand").HasMaxLength(32);
         builder.Property(x => x.CreatedAtUtc).HasColumnName("created_at_utc").IsRequired();
         builder.Property(x => x.UpdatedAtUtc).HasColumnName("updated_at_utc");
 

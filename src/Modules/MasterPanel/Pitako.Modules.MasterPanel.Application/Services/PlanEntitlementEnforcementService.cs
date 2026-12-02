@@ -104,6 +104,19 @@ public sealed class PlanEntitlementEnforcementService
         return Result.Success();
     }
 
+    public async Task<IReadOnlySet<string>?> GetEnabledModulesAsync(
+        Guid customerAccountId,
+        CancellationToken cancellationToken = default)
+    {
+        var contextResult = await ResolveOperationalPlanAsync(customerAccountId, cancellationToken);
+        if (contextResult.IsFailure)
+            return null;
+
+        return contextResult.Value.Modules
+            .Select(m => m.ModuleCode)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
     private async Task<Result<CommercialPlan>> ResolveOperationalPlanAsync(Guid customerAccountId, CancellationToken cancellationToken)
     {
         var subscription = await _subscriptionRepo.FindLatestByCustomerIdAsync(customerAccountId, cancellationToken);

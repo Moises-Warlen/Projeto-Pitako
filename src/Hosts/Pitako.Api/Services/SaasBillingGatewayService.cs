@@ -172,6 +172,7 @@ public sealed class SaasBillingGatewayService(
             string? externalChargeId = null;
             string? paymentMethod = null;
             var confirmed = false;
+            var failed = false;
 
             if (root.TryGetProperty("payment", out var payObj) && payObj.ValueKind == JsonValueKind.Object)
             {
@@ -185,6 +186,12 @@ public sealed class SaasBillingGatewayService(
                             eventType.Contains("RECEIVED", StringComparison.OrdinalIgnoreCase) ||
                             pStatus.Equals("CONFIRMED", StringComparison.OrdinalIgnoreCase) ||
                             pStatus.Equals("RECEIVED", StringComparison.OrdinalIgnoreCase);
+                failed = !confirmed && (
+                    eventType.Contains("OVERDUE", StringComparison.OrdinalIgnoreCase) ||
+                    eventType.Contains("REFUSED", StringComparison.OrdinalIgnoreCase) ||
+                    eventType.Contains("FAILED", StringComparison.OrdinalIgnoreCase) ||
+                    pStatus.Equals("OVERDUE", StringComparison.OrdinalIgnoreCase) ||
+                    pStatus.Equals("REFUSED", StringComparison.OrdinalIgnoreCase));
             }
             else if (root.TryGetProperty("data", out var dataObj) && dataObj.ValueKind == JsonValueKind.Object)
             {
@@ -197,6 +204,10 @@ public sealed class SaasBillingGatewayService(
                 confirmed = statusStr.Equals("approved", StringComparison.OrdinalIgnoreCase) ||
                             statusStr.Contains("CONFIRMED", StringComparison.OrdinalIgnoreCase) ||
                             statusStr.Contains("PAID", StringComparison.OrdinalIgnoreCase);
+                failed = !confirmed && (
+                    statusStr.Equals("rejected", StringComparison.OrdinalIgnoreCase) ||
+                    statusStr.Contains("FAILED", StringComparison.OrdinalIgnoreCase) ||
+                    statusStr.Contains("REFUSED", StringComparison.OrdinalIgnoreCase));
             }
             else
             {
@@ -208,6 +219,10 @@ public sealed class SaasBillingGatewayService(
                 confirmed = statusStr.Contains("CONFIRMED", StringComparison.OrdinalIgnoreCase) ||
                             statusStr.Contains("PAID", StringComparison.OrdinalIgnoreCase) ||
                             statusStr.Equals("approved", StringComparison.OrdinalIgnoreCase);
+                failed = !confirmed && (
+                    statusStr.Contains("FAILED", StringComparison.OrdinalIgnoreCase) ||
+                    statusStr.Contains("REFUSED", StringComparison.OrdinalIgnoreCase) ||
+                    statusStr.Equals("rejected", StringComparison.OrdinalIgnoreCase));
             }
 
             return new SaasWebhookVerificationResult(
@@ -218,7 +233,8 @@ public sealed class SaasBillingGatewayService(
                 invoiceId,
                 externalChargeId,
                 paymentMethod ?? normProvider,
-                null);
+                null,
+                failed);
         }
         catch (Exception ex)
         {
@@ -235,17 +251,32 @@ public sealed class SaasBillingGatewayService(
     {
         try
         {
+            var isCard = string.Equals(request.BillingPaymentMode, "RecurringCreditCard", StringComparison.OrdinalIgnoreCase) &&
+                         !string.IsNullOrWhiteSpace(request.RecurringCardTokenId);
             var baseUrl = settings.SandboxMode ? "https://sandbox.asaas.com/api/v3" : "https://api.asaas.com/v3";
             using var msg = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/payments");
             msg.Headers.TryAddWithoutValidation("access_token", settings.ApiKey);
-            msg.Content = JsonContent.Create(new
-            {
-                billingType = "UNDEFINED",
-                value = request.Amount,
-                dueDate = request.DueDateUtc.ToString("yyyy-MM-dd"),
-                description = request.Description,
-                externalReference = request.InvoiceId.ToString("D")
-            });
+            object payload = isCard
+                ? new
+                {
+                    customer = request.GatewayCustomerId,
+                    billingType = "CREDIT_CARD",
+                    creditCardToken = request.RecurringCardTokenId,
+                    value = request.Amount,
+                    dueDate = request.DueDateUtc.ToString("yyyy-MM-dd"),
+                    description = request.Description,
+                    externalReference = request.InvoiceId.ToString("D")
+                }
+                : new
+                {
+                    customer = string.IsNullOrWhiteSpace(request.GatewayCustomerId) ? null : request.GatewayCustomerId,
+                    billingType = "UNDEFINED",
+                    value = request.Amount,
+                    dueDate = request.DueDateUtc.ToString("yyyy-MM-dd"),
+                    description = request.Description,
+                    externalReference = request.InvoiceId.ToString("D")
+                };
+            msg.Content = JsonContent.Create(payload);
 
             using var resp = await SharedHttp.SendAsync(msg, ct);
             var body = await resp.Content.ReadAsStringAsync(ct);
@@ -254,12 +285,17 @@ public sealed class SaasBillingGatewayService(
 
             using var doc = JsonDocument.Parse(body);
             var root = doc.RootElement;
+            var status = TryGetString(root, "status") ?? string.Empty;
+            var immediatePaid = isCard && (status.Equals("CONFIRMED", StringComparison.OrdinalIgnoreCase) ||
+                                           status.Equals("RECEIVED", StringComparison.OrdinalIgnoreCase));
             return Result.Success(new SaasChargeResult(
                 "Asaas",
                 TryGetString(root, "id") ?? request.InvoiceId.ToString("N"),
                 TryGetString(root, "invoiceUrl"),
                 TryGetString(root, "pixQrCodeId"),
-                TryGetString(root, "nossoNumero")));
+                TryGetString(root, "nossoNumero"),
+                immediatePaid,
+                immediatePaid ? "Cartão Recorrente (Asaas)" : null));
         }
         catch (Exception ex)
         {
@@ -275,17 +311,32 @@ public sealed class SaasBillingGatewayService(
     {
         try
         {
+            var isCard = string.Equals(request.BillingPaymentMode, "RecurringCreditCard", StringComparison.OrdinalIgnoreCase) &&
+                         !string.IsNullOrWhiteSpace(request.RecurringCardTokenId);
             using var msg = new HttpRequestMessage(HttpMethod.Post, "https://api.mercadopago.com/v1/payments");
             msg.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiKey);
             msg.Headers.TryAddWithoutValidation("X-Idempotency-Key", request.InvoiceId.ToString("D"));
-            msg.Content = JsonContent.Create(new
-            {
-                transaction_amount = request.Amount,
-                description = request.Description,
-                payment_method_id = "pix",
-                external_reference = request.InvoiceId.ToString("D"),
-                payer = new { email = request.CustomerEmail }
-            });
+            object payload = isCard
+                ? new
+                {
+                    transaction_amount = request.Amount,
+                    description = request.Description,
+                    token = request.RecurringCardTokenId,
+                    installments = 1,
+                    external_reference = request.InvoiceId.ToString("D"),
+                    payer = string.IsNullOrWhiteSpace(request.GatewayCustomerId)
+                        ? (object)new { email = request.CustomerEmail }
+                        : new { id = request.GatewayCustomerId, email = request.CustomerEmail }
+                }
+                : new
+                {
+                    transaction_amount = request.Amount,
+                    description = request.Description,
+                    payment_method_id = "pix",
+                    external_reference = request.InvoiceId.ToString("D"),
+                    payer = new { email = request.CustomerEmail }
+                };
+            msg.Content = JsonContent.Create(payload);
 
             using var resp = await SharedHttp.SendAsync(msg, ct);
             var body = await resp.Content.ReadAsStringAsync(ct);
@@ -303,12 +354,18 @@ public sealed class SaasBillingGatewayService(
                 ticketUrl = TryGetString(td, "ticket_url");
             }
 
+            var status = TryGetString(root, "status") ?? string.Empty;
+            var immediatePaid = isCard && status.Equals("approved", StringComparison.OrdinalIgnoreCase);
+
             return Result.Success(new SaasChargeResult(
                 "MercadoPago",
                 root.TryGetProperty("id", out var idEl) ? idEl.ToString() : request.InvoiceId.ToString("N"),
                 ticketUrl,
                 qrCode,
-                null));
+                null,
+                immediatePaid,
+                immediatePaid ? "Cartão Recorrente (Mercado Pago)" : null,
+                isCard && !immediatePaid ? $"Status cartão: {status}" : null));
         }
         catch (Exception ex)
         {

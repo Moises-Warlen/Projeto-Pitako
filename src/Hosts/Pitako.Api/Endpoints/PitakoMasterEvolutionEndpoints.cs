@@ -30,6 +30,7 @@ internal static class PitakoMasterEvolutionEndpoints
     internal sealed record OpenTicketReq(Guid CustomerAccountId, Guid? TenantId, string Subject, string Description, SupportTicketPriority Priority);
     internal sealed record ResolveTicketReq(string ResolutionNotes);
     internal sealed record SaveGatewaySettingsReq(string Provider, bool Enabled, string? ApiKey, string? WebhookSecret, bool SandboxMode, string? PixKeyFallback);
+    internal sealed record ConfigureRecurringPaymentReq(string PaymentMode, string? GatewayCustomerId, string? CardTokenId, string? CardLast4, string? CardBrand);
     internal sealed record CreateSaasFinancialEntryReq(
         SaasFinancialKind Kind,
         SaasFinancialCategory Category,
@@ -132,7 +133,9 @@ internal static class PitakoMasterEvolutionEndpoints
                 paymentGatewayProvider = x.Inv.PaymentGatewayProvider,
                 externalPaymentUrl = x.Inv.ExternalPaymentUrl,
                 pixCopyPaste = x.Inv.PixCopyPaste,
-                boletoDigitableLine = x.Inv.BoletoDigitableLine
+                boletoDigitableLine = x.Inv.BoletoDigitableLine,
+                billingPaymentMode = x.Sub.BillingPaymentMode,
+                recurringCardLast4 = x.Sub.RecurringCardLast4
             });
 
             return Results.Ok(new { items = pageItems, page = safePage, pageSize = safeSize, totalCount, totalPages });
@@ -596,16 +599,68 @@ internal static class PitakoMasterEvolutionEndpoints
             }));
         });
 
+        master.MapPut("/customers/{customerId:guid}/recurring-payment", async (
+            Guid customerId,
+            ConfigureRecurringPaymentReq req,
+            ApiSecurityGuard guard,
+            ISubscriptionRepository subRepo,
+            ISaasFinanceRepository financeRepo,
+            IClock clock,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.Edit, ct);
+            if (err is not null) return err;
+
+            var sub = await subRepo.FindLatestByCustomerIdAsync(customerId, ct);
+            if (sub is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Subscription.NotFound", "Assinatura do cliente não encontrada."));
+
+            var utcNow = clock.UtcNow;
+            var res = sub.ConfigureRecurringPayment(req.PaymentMode, req.GatewayCustomerId, req.CardTokenId, req.CardLast4, req.CardBrand, utcNow);
+            if (res.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            await subRepo.SaveChangesAsync(ct);
+
+            await financeRepo.AddAuditLogAsync(new SaasFinancialAuditLog(
+                Guid.NewGuid(),
+                "SubscriptionRecurringPayment",
+                sub.Id,
+                "Configured",
+                user!.Id,
+                null,
+                JsonSerializer.Serialize(new { sub.BillingPaymentMode, sub.RecurringCardBrand, sub.RecurringCardLast4, hasToken = !string.IsNullOrWhiteSpace(sub.RecurringCardTokenId) }),
+                $"Modo de cobrança recorrente alterado para {sub.BillingPaymentMode}",
+                http.Connection.RemoteIpAddress?.ToString(),
+                utcNow), ct);
+            await financeRepo.SaveChangesAsync(ct);
+
+            return Results.Ok(new
+            {
+                sub.Id,
+                sub.BillingPaymentMode,
+                sub.GatewayCustomerId,
+                sub.RecurringCardLast4,
+                sub.RecurringCardBrand
+            });
+        });
+
         master.MapPost("/invoices/{invoiceId:guid}/checkout", async (
             Guid invoiceId,
             ApiSecurityGuard guard,
             ISubscriptionRepository subRepo,
             IMasterCustomerRepository custRepo,
+            ICommercialPlanRepository planRepo,
+            ITenantRepository tenantRepo,
             SaasBillingGatewayService gatewaySvc,
+            SaasFinanceService saasFinanceSvc,
+            IClock clock,
             HttpContext http,
-            CancellationToken ct) =>
+            CancellationToken ct,
+            bool forcePix = false) =>
         {
-            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.Edit, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
             var subs = await subRepo.ListAllAsync(ct);
@@ -619,6 +674,7 @@ internal static class PitakoMasterEvolutionEndpoints
 
             var cust = await custRepo.FindByIdAsync(targetSub.CustomerAccountId, ct);
             var cfg = await gatewaySvc.GetSettingsAsync(ct);
+            var effectiveMode = forcePix ? "PixOrBoleto" : targetSub.BillingPaymentMode;
             var chargeRes = await gatewaySvc.CreateChargeAsync(new SaasChargeRequest(
                 inv.Id,
                 targetSub.Id,
@@ -629,15 +685,56 @@ internal static class PitakoMasterEvolutionEndpoints
                 inv.Amount.Amount,
                 inv.Amount.Currency,
                 inv.DueDateUtc,
-                $"Assinatura PITAKO {inv.ReferencePeriod}"), cfg, ct);
+                $"Assinatura PITAKO {inv.ReferencePeriod}",
+                effectiveMode,
+                targetSub.GatewayCustomerId,
+                forcePix ? null : targetSub.RecurringCardTokenId), cfg, ct);
 
             if (chargeRes.IsFailure)
                 return ApiSecurityGuard.ProblemFromError(chargeRes.Error);
 
             var charge = chargeRes.Value;
             inv.AttachGatewayCharge(charge.Provider, charge.ExternalChargeId, charge.PaymentUrl, charge.PixCopyPaste, charge.BoletoDigitableLine);
-            await subRepo.SaveChangesAsync(ct);
 
+            if (charge.ChargedImmediately)
+            {
+                var utcNow = clock.UtcNow;
+                var payMethod = charge.PaymentMethod ?? $"Cartão Recorrente ({charge.Provider})";
+                if (targetSub.RegisterPayment(inv.Id, utcNow, charge.ExternalChargeId, payMethod).IsSuccess)
+                {
+                    if (cust is not null && targetSub.Status == SubscriptionStatus.Active)
+                        cust.Activate();
+                    var plan = await planRepo.FindByIdAsync(targetSub.PlanId, ct);
+                    if (plan is not null && inv.DueDateUtc >= targetSub.CurrentPeriodEndUtc.AddDays(-1))
+                        targetSub.RenewPaidPeriod(plan.BillingCycle, utcNow);
+
+                    await subRepo.SaveChangesAsync(ct);
+                    await saasFinanceSvc.ReconcilePaidInvoiceAsync(
+                        inv,
+                        cust?.Name ?? "Cliente PITAKO",
+                        targetSub.CustomerAccountId,
+                        user!.Id,
+                        payMethod,
+                        http.Connection.RemoteIpAddress?.ToString(),
+                        ct);
+
+                    if (targetSub.Status == SubscriptionStatus.Active)
+                    {
+                        var tenants = await tenantRepo.ListAllAsync(ct);
+                        var touched = 0;
+                        foreach (var t in tenants.Where(x => x.CustomerAccountId == targetSub.CustomerAccountId && x.Status == TenantStatus.Suspended))
+                        {
+                            t.Activate();
+                            touched++;
+                        }
+                        if (touched > 0)
+                            await tenantRepo.SaveChangesAsync(ct);
+                    }
+                    return Results.Ok(charge);
+                }
+            }
+
+            await subRepo.SaveChangesAsync(ct);
             return Results.Ok(charge);
         });
 
@@ -646,8 +743,10 @@ internal static class PitakoMasterEvolutionEndpoints
             string provider,
             SaasBillingGatewayService gatewaySvc,
             IBillingWebhookEventRepository webhookRepo,
+            IBillingNotificationRepository notifRepo,
             ISubscriptionRepository subRepo,
             IMasterCustomerRepository custRepo,
+            ICommercialPlanRepository planRepo,
             ITenantRepository tenantRepo,
             SaasFinanceService saasFinanceSvc,
             ISecurityAuditRepository auditRepo,
@@ -745,6 +844,10 @@ internal static class PitakoMasterEvolutionEndpoints
                             if (cust is not null && targetSub.Status == SubscriptionStatus.Active)
                                 cust.Activate();
 
+                            var plan = await planRepo.FindByIdAsync(targetSub.PlanId, ct);
+                            if (plan is not null && targetInv.DueDateUtc >= targetSub.CurrentPeriodEndUtc.AddDays(-1))
+                                targetSub.RenewPaidPeriod(plan.BillingCycle, utcNow);
+
                             await subRepo.SaveChangesAsync(ct);
 
                             await saasFinanceSvc.ReconcilePaidInvoiceAsync(
@@ -779,6 +882,42 @@ internal static class PitakoMasterEvolutionEndpoints
                             }
                         }
                     }
+                }
+            }
+            else if (verified.IsPaymentFailed)
+            {
+                var subs = await subRepo.ListAllAsync(ct);
+                var targetSub = verified.InvoiceId.HasValue
+                    ? subs.FirstOrDefault(s => s.Invoices.Any(i => i.Id == verified.InvoiceId.Value))
+                    : !string.IsNullOrWhiteSpace(verified.ExternalChargeId)
+                        ? subs.FirstOrDefault(s => s.Invoices.Any(i => string.Equals(i.PaymentGatewayReference, verified.ExternalChargeId, StringComparison.OrdinalIgnoreCase)))
+                        : null;
+                var targetInv = targetSub?.Invoices.FirstOrDefault(i =>
+                    (verified.InvoiceId.HasValue && i.Id == verified.InvoiceId.Value) ||
+                    (!string.IsNullOrWhiteSpace(verified.ExternalChargeId) && string.Equals(i.PaymentGatewayReference, verified.ExternalChargeId, StringComparison.OrdinalIgnoreCase)));
+
+                if (targetSub is not null && targetInv is not null)
+                {
+                    matchedSubId = targetSub.Id;
+                    matchedInvId = targetInv.Id;
+                    var cust = await custRepo.FindByIdAsync(targetSub.CustomerAccountId, ct);
+                    var custName = cust?.Name ?? "Cliente PITAKO";
+                    var failBody = $"Olá {custName}!\n\nA tentativa de cobrança recorrente da fatura {targetInv.ReferencePeriod} (R$ {targetInv.Amount.Amount:0.00}) via {provider} não foi aprovada ({verified.EventType}).\n" +
+                                   (!string.IsNullOrWhiteSpace(targetInv.PixCopyPaste) ? $"\nPIX alternativo: {targetInv.PixCopyPaste}" : "") +
+                                   (!string.IsNullOrWhiteSpace(targetInv.ExternalPaymentUrl) ? $"\nLink alternativo: {targetInv.ExternalPaymentUrl}" : "");
+                    if (cust is not null && !string.IsNullOrWhiteSpace(cust.BillingEmail))
+                    {
+                        await emailSvc.SendAsync(
+                            cust.BillingEmail,
+                            $"Falha na cobrança automática — Fatura {targetInv.ReferencePeriod}",
+                            failBody,
+                            kind: "BillingCardChargeFailed",
+                            ct: ct);
+                    }
+                    await notifRepo.AddAsync(BillingNotificationRecord.CreateInAppNotice(
+                        targetSub.Id, targetInv.Id, targetSub.CustomerAccountId, "BillingCardChargeFailed", utcNow.ToString("yyyyMMdd"),
+                        $"{custName}: falha na cobrança recorrente ({verified.EventType})", failBody, utcNow), ct);
+                    await notifRepo.SaveChangesAsync(ct);
                 }
             }
 

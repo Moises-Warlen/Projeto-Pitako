@@ -707,7 +707,7 @@ public static class PitakoOperationsEndpoints
         }
     }
 
-    public sealed record PdvSoldProductCountReq(Guid ProductId, int Quantity);
+    public sealed record PdvSoldProductCountReq(Guid ProductId, int Quantity, Guid? VariationId = null);
 
     private static void MapOrdersPixAndDeliveryRouteEndpoints(RouteGroupBuilder v1)
     {

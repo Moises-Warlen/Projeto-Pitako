@@ -998,4 +998,181 @@ public sealed class PitakoApiSecurityHardeningTests : IAsyncLifetime
             Assert.Equal(1, json.GetProperty("storeUsageMetricsPaged").GetProperty("page").GetInt32());
         }
     }
+
+    [Fact]
+    public async Task PdvAutoStockDeduction_PlanModuleMeIntersection_And_D10AutoCheckoutWithRecurringCard_WorkEndToEnd()
+    {
+        var masterLogin = await _client!.PostAsJsonAsync("/api/v1/auth/login-saas", new
+        {
+            email = "master@pitako.com.br",
+            password = "Master@12345"
+        });
+        Assert.Equal(HttpStatusCode.OK, masterLogin.StatusCode);
+        var masterToken = (await masterLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        // 1. Admin Loja B (plano restrito sem módulo finance) -> /auth/me reflete interseção plano x usuário
+        var loginB = await _client.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "loja-b",
+            email = "admin@lojab.com",
+            password = "StoreB@123"
+        });
+        var tokenB = (await loginB.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+        using (var meBReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/auth/me"))
+        {
+            meBReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenB);
+            var meBRes = await _client.SendAsync(meBReq);
+            Assert.Equal(HttpStatusCode.OK, meBRes.StatusCode);
+            var meBJson = await meBRes.Content.ReadFromJsonAsync<JsonElement>();
+            var effMods = meBJson.GetProperty("effectiveModules").EnumerateArray().Select(e => e.GetString()).ToList();
+            Assert.DoesNotContain("finance", effMods);
+        }
+
+        // 2. Baixa automática de estoque no PDV (/api/v1/pdv/sales)
+        var loginA = await _client.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "acai-demo",
+            email = "admin@tropicalexpress.com.br",
+            password = "Store@12345"
+        });
+        var tokenA = (await loginA.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        Guid catId;
+        using (var catReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/catalog/categories"))
+        {
+            catReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            catReq.Content = JsonContent.Create(new { name = "Bebidas PDV Estoque", displayOrder = 9 });
+            var catRes = await _client.SendAsync(catReq);
+            Assert.Equal(HttpStatusCode.Created, catRes.StatusCode);
+            catId = (await catRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        }
+
+        Guid trackedProductId;
+        using (var prodReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/catalog/products"))
+        {
+            prodReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            prodReq.Content = JsonContent.Create(new
+            {
+                categoryId = catId,
+                name = "Refrigerante Lata PDV",
+                basePrice = 7.50m,
+                trackInventory = true,
+                stockQuantity = 5,
+                autoPauseOnZeroStock = false
+            });
+            var prodRes = await _client.SendAsync(prodReq);
+            Assert.Equal(HttpStatusCode.Created, prodRes.StatusCode);
+            trackedProductId = (await prodRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        }
+
+        Guid pdvSessionId;
+        using (var openPdvReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/pdv/sessions/open"))
+        {
+            openPdvReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            openPdvReq.Content = JsonContent.Create(new { terminalCode = "PDV-EST-01", openingBalance = 100.00m });
+            var openPdvRes = await _client.SendAsync(openPdvReq);
+            Assert.Equal(HttpStatusCode.Created, openPdvRes.StatusCode);
+            pdvSessionId = (await openPdvRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        }
+
+        // Venda acima do estoque (6 > 5) -> 409 Conflict antes de gravar pagamento
+        using (var overSaleReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/pdv/sales"))
+        {
+            overSaleReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            overSaleReq.Content = JsonContent.Create(new
+            {
+                cashRegisterSessionId = pdvSessionId,
+                grossAmount = 45.00m,
+                payments = new[] { new { method = 2, allocatedAmount = 45.00m, tenderedAmount = 45.00m } },
+                soldProductCounts = new[] { new { productId = trackedProductId, quantity = 6 } }
+            });
+            var overRes = await _client.SendAsync(overSaleReq);
+            Assert.Equal(HttpStatusCode.Conflict, overRes.StatusCode);
+        }
+
+        // Venda válida de 2 unidades -> 201 Created e estoque reduz para 3
+        using (var okSaleReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/pdv/sales"))
+        {
+            okSaleReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            okSaleReq.Content = JsonContent.Create(new
+            {
+                cashRegisterSessionId = pdvSessionId,
+                grossAmount = 15.00m,
+                payments = new[] { new { method = 2, allocatedAmount = 15.00m, tenderedAmount = 15.00m } },
+                soldProductCounts = new[] { new { productId = trackedProductId, quantity = 2 } }
+            });
+            var okRes = await _client.SendAsync(okSaleReq);
+            Assert.Equal(HttpStatusCode.Created, okRes.StatusCode);
+        }
+
+        using (var pdvCatReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/pdv/catalog"))
+        {
+            pdvCatReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            var pdvCatJson = await (await _client.SendAsync(pdvCatReq)).Content.ReadFromJsonAsync<JsonElement>();
+            var prodEntry = pdvCatJson.GetProperty("products").EnumerateArray().First(p => p.GetProperty("id").GetGuid() == trackedProductId);
+            Assert.Equal(3, prodEntry.GetProperty("stockQuantity").GetInt32());
+        }
+
+        // 3. Emissão D-10 gerando PIX/Link no gateway + envio no e-mail + configuração Cartão Tokenizado
+        Guid lojaBCustomerId;
+        using (var custReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/master/customers?page=1&pageSize=10&search=Loja%20B"))
+        {
+            custReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            var custJson = await (await _client.SendAsync(custReq)).Content.ReadFromJsonAsync<JsonElement>();
+            lojaBCustomerId = custJson.GetProperty("items")[0].GetProperty("id").GetGuid();
+        }
+
+        using (var dueReq = new HttpRequestMessage(HttpMethod.Put, $"/api/v1/master/customers/{lojaBCustomerId}/due-date"))
+        {
+            dueReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            dueReq.Content = JsonContent.Create(new { dueDateUtc = DateTimeOffset.UtcNow.AddDays(5) });
+            Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(dueReq)).StatusCode);
+        }
+
+        using (var sweepReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/master/billing/sweep-delinquency?gracePeriodDays=2&onlyDelinquent=true"))
+        {
+            sweepReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            var sweepRes = await _client.SendAsync(sweepReq);
+            Assert.Equal(HttpStatusCode.OK, sweepRes.StatusCode);
+            var sweepJson = await sweepRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.True(sweepJson.GetProperty("issuedRecurringInvoices").GetInt32() >= 1);
+            Assert.True(sweepJson.GetProperty("autoChargesGenerated").GetInt32() >= 1);
+        }
+
+        using (var invListReq = new HttpRequestMessage(HttpMethod.Get, $"/api/v1/master/invoices?customerId={lojaBCustomerId}&page=1&pageSize=10"))
+        {
+            invListReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            var invJson = await (await _client.SendAsync(invListReq)).Content.ReadFromJsonAsync<JsonElement>();
+            var firstInv = invJson.GetProperty("items")[0];
+            Assert.False(string.IsNullOrWhiteSpace(firstInv.GetProperty("pixCopyPaste").GetString()));
+            Assert.False(string.IsNullOrWhiteSpace(firstInv.GetProperty("paymentGatewayReference").GetString()));
+        }
+
+        using (var outboxReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/master/email-outbox"))
+        {
+            outboxReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            var outboxJson = await (await _client.SendAsync(outboxReq)).Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Contains(outboxJson.EnumerateArray(), e =>
+                e.GetProperty("kind").GetString() == "BillingInvoiceIssued" &&
+                (e.GetProperty("bodyText").GetString() ?? "").Contains("PIX Copia-e-Cola:"));
+        }
+
+        using (var recReq = new HttpRequestMessage(HttpMethod.Put, $"/api/v1/master/customers/{lojaBCustomerId}/recurring-payment"))
+        {
+            recReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            recReq.Content = JsonContent.Create(new
+            {
+                paymentMode = "RecurringCreditCard",
+                gatewayCustomerId = "cus_asaas_999",
+                cardTokenId = "tok_visa_secure_001",
+                cardLast4 = "4242",
+                cardBrand = "Visa"
+            });
+            var recRes = await _client.SendAsync(recReq);
+            Assert.Equal(HttpStatusCode.OK, recRes.StatusCode);
+            var recJson = await recRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("RecurringCreditCard", recJson.GetProperty("billingPaymentMode").GetString());
+            Assert.Equal("4242", recJson.GetProperty("recurringCardLast4").GetString());
+        }
+    }
 }
