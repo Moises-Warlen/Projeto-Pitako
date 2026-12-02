@@ -586,6 +586,11 @@ public static class PitakoServiceCollectionExtensions
                 await EnsureSqliteColumnAsync(conn, "subscriptions", "grace_period_days", "INTEGER NOT NULL DEFAULT 2", ct);
                 await EnsureSqliteColumnAsync(conn, "subscriptions", "next_billing_attempt_utc", "TEXT NULL", ct);
                 await EnsureSqliteColumnAsync(conn, "subscriptions", "last_notified_due_key", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "subscriptions", "billing_payment_mode", "TEXT NOT NULL DEFAULT 'PixOrBoleto'", ct);
+                await EnsureSqliteColumnAsync(conn, "subscriptions", "gateway_customer_id", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "subscriptions", "recurring_card_token_id", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "subscriptions", "recurring_card_last4", "TEXT NULL", ct);
+                await EnsureSqliteColumnAsync(conn, "subscriptions", "recurring_card_brand", "TEXT NULL", ct);
 
                 await EnsureSqliteColumnAsync(conn, "subscription_invoices", "payment_gateway_provider", "TEXT NULL", ct);
                 await EnsureSqliteColumnAsync(conn, "subscription_invoices", "external_payment_url", "TEXT NULL", ct);
