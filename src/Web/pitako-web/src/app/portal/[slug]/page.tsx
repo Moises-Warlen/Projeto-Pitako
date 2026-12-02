@@ -3,10 +3,9 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Download, ExternalLink, LockKeyhole } from "lucide-react";
-import { StoreBrandShell, StoreBrandTheme } from "@/components/StoreBrandShell";
-import { usePwaInstall } from "@/components/PwaInstallSupport";
-import { apiFetch, saveSession } from "@/lib/api";
+import { ArrowRight, Eye, EyeOff, Lock, Mail, Store, Users } from "lucide-react";
+import type { StoreBrandTheme } from "@/components/StoreBrandShell";
+import { apiFetch, resolveMediaUrl, saveSession } from "@/lib/api";
 
 interface PublicStoreInfo {
   tradeName: string;
@@ -32,27 +31,28 @@ export default function StorePortalLoginPage({ params }: { params: { slug: strin
   const slug = decodeURIComponent(params.slug).trim().toLowerCase();
 
   const [theme, setTheme] = useState<StoreBrandTheme>({
-    tradeName: `Portal ${slug}`,
-    primaryColorHex: "#1E293B",
+    tradeName: "",
+    primaryColorHex: "#090910",
     secondaryColorHex: "#F8FAFC",
     accentColorHex: "#0F766E"
   });
   const [storeNotFound, setStoreNotFound] = useState(false);
-  const [slogan, setSlogan] = useState<string | null>(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [forgotOpen, setForgotOpen] = useState(false);
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotLoading, setForgotLoading] = useState(false);
   const [forgotResult, setForgotResult] = useState<{ text: string; link?: string | null } | null>(null);
-  const [pwaHint, setPwaHint] = useState<string | null>(null);
-  const { canPromptInstall, isInstalledStandalone, triggerInstall } = usePwaInstall();
 
   useEffect(() => {
     if (typeof document === "undefined") return;
-    const url = `/api/manifest?slug=${encodeURIComponent(slug)}&name=${encodeURIComponent(theme.tradeName)}`;
+    if (theme.tradeName) {
+      document.title = `${theme.tradeName} · Acesso`;
+    }
+    const url = `/api/manifest?slug=${encodeURIComponent(slug)}&name=${encodeURIComponent(theme.tradeName || slug)}`;
     let link = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
     if (!link) {
       link = document.createElement("link");
@@ -75,12 +75,11 @@ export default function StorePortalLoginPage({ params }: { params: { slug: strin
       }
       if (res.data) {
         setStoreNotFound(false);
-        setSlogan(res.data.branding?.slogan ?? null);
         setTheme({
           tradeName: res.data.tradeName,
           formattedCnpj: res.data.formattedCnpj,
           logoUrl: res.data.branding?.logoUrl,
-          primaryColorHex: res.data.branding?.primaryColorHex || "#1E293B",
+          primaryColorHex: res.data.branding?.primaryColorHex || "#090910",
           secondaryColorHex: res.data.branding?.secondaryColorHex || "#F8FAFC",
           accentColorHex: res.data.branding?.accentColorHex || "#0F766E"
         });
@@ -161,164 +160,173 @@ export default function StorePortalLoginPage({ params }: { params: { slug: strin
     }
   }
 
+  const resolvedLogoUrl = resolveMediaUrl(theme.logoUrl);
+  const storeDisplayName = theme.tradeName || slug;
+
   return (
-    <StoreBrandShell theme={theme} hideOpsNav={true}>
-      <div className="mx-auto max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-        <div className="mb-5 flex items-center gap-3 border-b border-slate-100 pb-4">
-          <div
-            style={{ backgroundColor: theme.primaryColorHex }}
-            className="flex h-10 w-10 items-center justify-center rounded-xl text-white"
-          >
-            <LockKeyhole className="h-5 w-5" />
-          </div>
-          <div>
-            <h1 className="text-lg font-bold text-slate-900">Portal do Estabelecimento</h1>
-            <p className="text-xs text-slate-500">
-              {slogan || `Acesso exclusivo da equipe · Loja ${slug}`}
-            </p>
-          </div>
+    <div className="relative flex min-h-screen w-full items-center justify-center overflow-hidden bg-gradient-to-br from-[#edeff6] via-[#f5f4f9] to-[#e9e8f3] p-4 sm:p-6">
+      {/* Brilhos ambientais sutis ao redor do card */}
+      <div className="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-violet-300/25 blur-3xl" />
+      <div className="pointer-events-none absolute -bottom-24 -right-20 h-96 w-96 rounded-full bg-fuchsia-300/20 blur-3xl" />
+
+      <div className="relative z-10 w-full max-w-[440px] overflow-hidden rounded-[24px] border border-white/90 bg-white/85 shadow-[0_25px_70px_-15px_rgba(15,23,42,0.16)] backdrop-blur-xl">
+        {/* Cabeçalho interno com Logo e Nome dinâmicos da loja do link */}
+        <div className="flex items-center gap-3 border-b border-slate-200/75 bg-white/95 px-6 py-4">
+          {resolvedLogoUrl ? (
+            <img
+              src={resolvedLogoUrl}
+              alt={`Logo ${storeDisplayName}`}
+              width={36}
+              height={36}
+              className="h-9 w-9 shrink-0 rounded-xl border border-slate-200/80 bg-white object-contain p-0.5 shadow-sm"
+            />
+          ) : (
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200/80 bg-slate-50 text-slate-800 shadow-sm">
+              <Store className="h-4 w-4" />
+            </div>
+          )}
+          <span className="truncate text-base font-bold tracking-tight text-slate-900">
+            {storeDisplayName}
+          </span>
         </div>
 
-        {storeNotFound ? (
-          <div className="space-y-4">
-            <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
-              {statusMsg}
-            </div>
-            <Link
-              href="/login"
-              className="inline-block rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800"
-            >
-              Ir para Login Geral
-            </Link>
-          </div>
-        ) : (
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600">
-              Loja conectada: <strong className="text-slate-900">{theme.tradeName}</strong> (<code>{slug}</code>)
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">E-mail do Usuário</label>
-              <input
-                type="email"
-                autoComplete="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-                placeholder="seu-email@sua-loja.com.br"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-500 focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-medium text-slate-700">Senha</label>
-              <input
-                type="password"
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                required
-                placeholder="Digite sua senha"
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus:border-slate-500 focus:outline-none"
-              />
-            </div>
-
-            {statusMsg && (
-              <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 text-xs text-rose-700">
+        <div className="px-7 py-8 sm:px-9 sm:py-9">
+          {storeNotFound ? (
+            <div className="space-y-4 text-center">
+              <div className="rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-sm text-rose-700">
                 {statusMsg}
               </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={loading}
-              style={{ backgroundColor: theme.primaryColorHex }}
-              className="w-full rounded-lg py-2.5 text-sm font-semibold text-white transition hover:opacity-95 disabled:opacity-50"
-            >
-              {loading ? "Entrando..." : "Entrar no Painel da Loja"}
-            </button>
-
-            <div className="pt-1 text-center">
-              <button
-                type="button"
-                onClick={() => {
-                  setForgotOpen((prev) => !prev);
-                  setForgotEmail(email);
-                  setForgotResult(null);
-                }}
-                className="text-xs font-semibold text-slate-600 underline hover:text-slate-900"
+              <Link
+                href="/login"
+                className="inline-flex items-center justify-center rounded-full bg-[#090910] px-6 py-3 text-sm font-bold text-white transition hover:bg-[#191926]"
               >
-                Esqueci minha senha
-              </button>
+                Ir para Login Geral
+              </Link>
             </div>
-          </form>
-        )}
-
-        {forgotOpen && !storeNotFound && (
-          <form onSubmit={handleForgotSubmit} className="mt-4 space-y-3 rounded-xl border border-slate-200 bg-slate-50 p-4">
-            <p className="text-xs font-bold text-slate-900">Recuperar senha por e-mail</p>
-            <p className="text-[11px] text-slate-600">
-              Informe o e-mail do seu usuário na loja <strong>{theme.tradeName}</strong> para receber o link de redefinição de senha.
-            </p>
-            <input
-              type="email"
-              autoComplete="email"
-              required
-              value={forgotEmail}
-              onChange={(e) => setForgotEmail(e.target.value)}
-              placeholder="seu-email@sua-loja.com.br"
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
-            />
-            {forgotResult && (
-              <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-[11px] text-emerald-900">
-                <p>{forgotResult.text}</p>
-                {forgotResult.link && (
-                  <Link
-                    href={forgotResult.link.replace(/^https?:\/\/[^/]+/, "")}
-                    className="mt-1.5 inline-block font-bold text-slate-900 underline"
-                  >
-                    Abrir tela de redefinição de senha →
-                  </Link>
-                )}
+          ) : (
+            <>
+              <div className="text-center">
+                <Users className="mx-auto h-11 w-11 text-[#161523]" strokeWidth={1.8} />
+                <h1 className="mt-3 text-[28px] font-extrabold leading-tight tracking-tight text-[#0d0d16]">
+                  Bem-vindo
+                </h1>
+                <p className="mt-1 text-sm text-slate-500">Acesse sua conta</p>
               </div>
-            )}
-            <button
-              type="submit"
-              disabled={forgotLoading}
-              style={{ backgroundColor: theme.primaryColorHex }}
-              className="w-full rounded-lg py-2 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-50"
-            >
-              {forgotLoading ? "Enviando..." : "Enviar link para meu e-mail"}
-            </button>
-          </form>
-        )}
 
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4 text-xs text-slate-500">
-          <Link href={`/loja/${slug}`} className="inline-flex items-center gap-1 font-medium text-slate-700 hover:underline">
-            Ver Cardápio Público <ExternalLink className="h-3.5 w-3.5" />
-          </Link>
-          {!isInstalledStandalone && (
-            <button
-              type="button"
-              onClick={async () => {
-                const res = await triggerInstall();
-                setPwaHint(res.hint);
-              }}
-              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 font-bold text-slate-700 hover:bg-slate-100"
-            >
-              <Download className="h-3.5 w-3.5" /> {canPromptInstall ? "Instalar App" : "Adicionar à Tela Inicial"}
-            </button>
+              <form onSubmit={handleSubmit} className="mt-7 space-y-3.5">
+                <div className="relative">
+                  <Mail className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+                  <input
+                    type="email"
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    required
+                    aria-label="E-mail do Usuário"
+                    placeholder="E-mail do Usuário"
+                    className="w-full rounded-xl border border-slate-300/90 bg-white/90 py-3 pl-11 pr-4 text-sm text-slate-900 placeholder:text-slate-500 transition focus:border-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/10"
+                  />
+                </div>
+
+                <div className="relative">
+                  <Lock className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+                  <input
+                    type={showPassword ? "text" : "password"}
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                    aria-label="Senha"
+                    placeholder="Senha"
+                    className="w-full rounded-xl border border-slate-300/90 bg-white/90 py-3 pl-11 pr-11 text-sm text-slate-900 placeholder:text-slate-500 transition focus:border-slate-800 focus:bg-white focus:outline-none focus:ring-2 focus:ring-slate-900/10"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? "Ocultar senha" : "Visualizar senha"}
+                    className="absolute right-3.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-slate-500 transition hover:text-slate-900"
+                  >
+                    {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+
+                {statusMsg && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-700">
+                    {statusMsg}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#090910] px-6 py-3.5 text-sm font-bold text-white shadow-[0_10px_24px_-8px_rgba(9,9,16,0.55)] transition hover:bg-[#191926] disabled:opacity-50"
+                >
+                  <span>{loading ? "Entrando..." : "Entrar"}</span>
+                  {!loading && <ArrowRight className="h-4 w-4" />}
+                </button>
+              </form>
+
+              <div className="my-5 flex items-center gap-3">
+                <div className="h-px flex-1 bg-slate-200/90" />
+                <span className="text-xs font-medium text-slate-500">ou</span>
+                <div className="h-px flex-1 bg-slate-200/90" />
+              </div>
+
+              <div className="text-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForgotOpen((prev) => !prev);
+                    setForgotEmail(email);
+                    setForgotResult(null);
+                  }}
+                  className="inline-flex items-center justify-center rounded-full border border-slate-300 bg-white/85 px-6 py-2 text-xs font-semibold text-slate-800 underline underline-offset-2 shadow-sm transition hover:border-slate-400 hover:bg-white"
+                >
+                  Esqueci minha senha
+                </button>
+              </div>
+
+              {forgotOpen && (
+                <form onSubmit={handleForgotSubmit} className="mt-5 space-y-3 rounded-2xl border border-slate-200 bg-slate-50/90 p-4">
+                  <p className="text-xs font-bold text-slate-900">Recuperar senha por e-mail</p>
+                  <p className="text-[11px] text-slate-600">
+                    Informe o e-mail do seu usuário na loja <strong>{storeDisplayName}</strong> para receber o link de redefinição de senha.
+                  </p>
+                  <input
+                    type="email"
+                    autoComplete="email"
+                    required
+                    value={forgotEmail}
+                    onChange={(e) => setForgotEmail(e.target.value)}
+                    placeholder="seu-email@sua-loja.com.br"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-slate-800 focus:outline-none"
+                  />
+                  {forgotResult && (
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-[11px] text-emerald-900">
+                      <p>{forgotResult.text}</p>
+                      {forgotResult.link && (
+                        <Link
+                          href={forgotResult.link.replace(/^https?:\/\/[^/]+/, "")}
+                          className="mt-1.5 inline-block font-bold text-slate-900 underline"
+                        >
+                          Abrir tela de redefinição de senha →
+                        </Link>
+                      )}
+                    </div>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={forgotLoading}
+                    className="w-full rounded-full bg-[#090910] py-2.5 text-xs font-bold text-white transition hover:bg-[#191926] disabled:opacity-50"
+                  >
+                    {forgotLoading ? "Enviando..." : "Enviar link para meu e-mail"}
+                  </button>
+                </form>
+              )}
+            </>
           )}
-          <Link href="/login" className="hover:underline">
-            Entrar com outra conta
-          </Link>
         </div>
-        {pwaHint && (
-          <div className="mt-3 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] font-medium text-sky-900">
-            {pwaHint}
-          </div>
-        )}
       </div>
-    </StoreBrandShell>
+    </div>
   );
 }
