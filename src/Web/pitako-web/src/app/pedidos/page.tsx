@@ -16,7 +16,6 @@ import {
   List,
   MapPin,
   Minimize2,
-  Monitor,
   Plus,
   Printer,
   Radio,
@@ -45,7 +44,6 @@ import { apiFetch, loadSession, saveSession } from "@/lib/api";
 import {
   broadcastOrdersReceivedCount,
   getOrderAlarmMuted,
-  playContinuousOrderRingPulse,
   setOrderAlarmMuted,
   stopContinuousOrderRing,
   subscribeOrderAlarmMute
@@ -786,14 +784,6 @@ export default function OrdersKanbanPage() {
           />
 
           <div className="mb-4 flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => playContinuousOrderRingPulse()}
-              className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 shadow-sm transition hover:border-slate-300 hover:bg-slate-50"
-            >
-              <Volume2 className="h-3.5 w-3.5 text-slate-500" /> Testar Campainha
-            </button>
-
             <div className="relative inline-flex items-center rounded-full border border-slate-200 bg-white pl-3.5 pr-3 shadow-sm">
               <Filter className="mr-1.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
               <select
@@ -871,15 +861,6 @@ export default function OrdersKanbanPage() {
 
             <button
               type="button"
-              onClick={() => enterOrExitTvMode("KDS")}
-              className="inline-flex items-center gap-1.5 rounded-full border border-violet-200 bg-violet-50 px-3.5 py-2 text-xs font-bold text-violet-900 shadow-sm transition hover:bg-violet-100"
-              title="Tela cheia de alto contraste para TV na cozinha (KDS)"
-            >
-              <Monitor className="h-3.5 w-3.5" /> Modo TV Cozinha
-            </button>
-
-            <button
-              type="button"
               onClick={() => enterOrExitTvMode("SENHAS")}
               className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-900 shadow-sm transition hover:bg-emerald-100"
               title="Painel gigante para TV de chamada de senhas no balcão"
@@ -944,20 +925,6 @@ export default function OrdersKanbanPage() {
           >
             Todos os Canais
           </button>
-          {originSummary.map((orig) => (
-            <button
-              key={orig.key}
-              type="button"
-              onClick={() => setSourceFilter(sourceFilter === orig.key ? "ALL" : orig.key)}
-              className={`rounded-full border px-3 py-1 text-[11px] font-bold transition ${
-                sourceFilter === orig.key
-                  ? "border-slate-900 bg-slate-900 text-white"
-                  : originBadgeClasses(orig.category)
-              }`}
-            >
-              {orig.label}
-            </button>
-          ))}
         </div>
       )}
 

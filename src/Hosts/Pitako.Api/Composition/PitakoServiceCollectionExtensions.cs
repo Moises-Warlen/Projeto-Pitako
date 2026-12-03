@@ -301,7 +301,8 @@ public static class PitakoServiceCollectionExtensions
         services.AddScoped<IProductionOrderRepository, EfProductionOrderRepository>();
         services.AddScoped<SuppliesAndTechnicalSheetService>();
         services.AddScoped<InventoryStockAndProductionService>();
-        if (configuration.GetValue<bool>("Inventory:EnableOrderStockDeduction"))
+        var enableOrderStockDeduction = configuration.GetValue<bool?>("Inventory:EnableOrderStockDeduction") ?? true;
+        if (enableOrderStockDeduction)
         {
             services.AddScoped<IInventoryOrderDeductionService>(
                 sp => sp.GetRequiredService<InventoryStockAndProductionService>());

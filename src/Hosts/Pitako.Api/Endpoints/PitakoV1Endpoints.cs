@@ -3402,6 +3402,7 @@ public static class PitakoV1Endpoints
             TransitionOrderReq req,
             ApiSecurityGuard guard,
             OrderManagementService svc,
+            CatalogManagementService catalogSvc,
             IDeliveryDispatchRunRepository runRepo,
             CourierDispatchAndGpsService dispatchSvc,
             ITenantRepository tenantRepo,
@@ -3422,6 +3423,19 @@ public static class PitakoV1Endpoints
             var res = await svc.TransitionKanbanStatusAsync(user!, id, req.NextStatus, req.Reason ?? "Atualização operacional", ct);
             if (res.IsSuccess)
             {
+                if (req.NextStatus == OrderStatus.Cancelled &&
+                    !res.Value.OrderNumber.StartsWith("TESTE-", StringComparison.OrdinalIgnoreCase))
+                {
+                    var restoreItems = res.Value.Items
+                        .Where(i => i.ProductId.HasValue && i.ProductId.Value != Guid.Empty && i.Quantity > 0)
+                        .Select(i => (i.ProductId!.Value, i.VariationId, i.Quantity))
+                        .ToList();
+                    if (restoreItems.Count > 0)
+                    {
+                        await catalogSvc.RestoreCatalogStockAsync(restoreItems, ct);
+                    }
+                }
+
                 // Sincroniza parada pendente no romaneio quando Kanban conclui ou cancela o pedido
                 if (req.NextStatus is OrderStatus.Completed or OrderStatus.Cancelled && user?.TenantId is Guid syncTenantId)
                 {

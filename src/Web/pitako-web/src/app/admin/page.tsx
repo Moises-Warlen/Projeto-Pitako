@@ -1,6 +1,6 @@
 "use client";
 
-import { ExternalLink, LayoutDashboard, Pause, Play } from "lucide-react";
+import { ExternalLink, LayoutDashboard } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useLayoutEffect, useState } from "react";
@@ -95,7 +95,6 @@ export default function AdminStorePage() {
   const [msg, setMsg] = useState<string | null>(null);
   const [toastNonce, setToastNonce] = useState(0);
   const [toastDurationMs, setToastDurationMs] = useState(ADMIN_TOAST_DURATION_MS);
-  const [isPaused, setIsPaused] = useState(false);
 
   const notifyAdmin = useCallback((nextMessage: string) => {
     setMsg(nextMessage);
@@ -190,8 +189,6 @@ export default function AdminStorePage() {
   const [coupons, setCoupons] = useState<AdminCouponDto[]>([]);
   const [team, setTeam] = useState<ManagedUserDto[]>([]);
   const [userAllowedModules, setUserAllowedModules] = useState<string[] | null>(null);
-  const [isStoreAdmin, setIsStoreAdmin] = useState(false);
-  const [launchingTestMode, setLaunchingTestMode] = useState(false);
   const [segmentProfiles, setSegmentProfiles] = useState<AdminSegmentProfileDto[]>([]);
 
   const [storeProfile, setStoreProfile] = useState({
@@ -275,8 +272,6 @@ export default function AdminStorePage() {
           saveSession({ ...session, storeSlug: meRes.data.storeSlug });
         }
       }
-      const roleVal = meRes.data.establishmentRole;
-      setIsStoreAdmin(roleVal === 1 || String(roleVal).toLowerCase() === "administrator");
     }
 
     if (brandRes.ok && brandRes.data) {
@@ -300,7 +295,6 @@ export default function AdminStorePage() {
       if (brandRes.data.cnpj) setFormattedCnpj(brandRes.data.cnpj);
       if (brandRes.data.slug) setSlug(brandRes.data.slug);
       if (brandRes.data.segmentCode) setSegmentCode(brandRes.data.segmentCode);
-      setIsPaused(Boolean(d.isTemporarilyPaused));
       setStoreProfile({
         legalName: brandRes.data.legalName || brandRes.data.tradeName || "",
         tradeName: brandRes.data.tradeName || "",
@@ -356,46 +350,6 @@ export default function AdminStorePage() {
     await refreshStoreData();
     router.refresh();
   }, [refreshStoreData, router]);
-
-  async function launchAdminTestMode(target: "storefront" | "totem") {
-    if (!token || !isStoreAdmin) return;
-    setLaunchingTestMode(true);
-    const res = await apiFetch<{ testModeToken: string }>("/api/v1/store/test-mode/token", { method: "POST" }, token);
-    setLaunchingTestMode(false);
-    if (!res.ok || !res.data?.testModeToken) {
-      notifyAdmin(res.errorMessage || "Apenas o Administrador pode abrir o Modo Pedido Teste.");
-      return;
-    }
-    const url =
-      target === "totem"
-        ? `/totem?slug=${encodeURIComponent(slug)}&testeToken=${encodeURIComponent(res.data.testModeToken)}`
-        : `/loja/${encodeURIComponent(slug)}?testeToken=${encodeURIComponent(res.data.testModeToken)}`;
-    if (typeof window !== "undefined") {
-      window.open(url, "_blank", "noopener,noreferrer");
-    }
-  }
-
-  async function toggleStoreOpenPause() {
-    if (!token) return;
-    const nextPaused = !isPaused;
-    const res = await apiFetch(
-      "/api/v1/store/pause",
-      {
-        method: "POST",
-        body: JSON.stringify({
-          isPaused: nextPaused,
-          statusMode: nextPaused ? "paused" : "open",
-          reason: nextPaused ? "Pausada temporariamente pelo gestor" : null
-        })
-      },
-      token
-    );
-    if (res.ok) {
-      setIsPaused(nextPaused);
-      notifyAdmin(nextPaused ? "Loja pausada no cardápio digital." : "Loja reaberta para receber pedidos!");
-      await handleReloadStoreData();
-    }
-  }
 
   const segLower = (segmentCode || "").toLowerCase();
   const activeSegProfile = segmentProfiles.find((s) => s.code.toLowerCase() === segLower);
@@ -455,7 +409,6 @@ export default function AdminStorePage() {
       theme={brandThemeLoaded ? theme : undefined}
       activeSection="/admin"
       wideLayout
-      onStoreStatusChanged={(paused) => setIsPaused(paused)}
     >
       {/* Cabeçalho Administrativo */}
       <StorePageHeader
@@ -471,17 +424,6 @@ export default function AdminStorePage() {
         }
         rightSlot={
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={toggleStoreOpenPause}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-bold transition ${
-                isPaused ? "bg-emerald-600 text-white hover:bg-emerald-700" : "bg-rose-100 text-rose-800 hover:bg-rose-200"
-              }`}
-            >
-              {isPaused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
-              {isPaused ? "Reabrir Cardápio" : "Pausar Cardápio"}
-            </button>
-
             <Link
               href={`/loja/${slug}`}
               target="_blank"
@@ -498,27 +440,6 @@ export default function AdminStorePage() {
             >
               Totem <ExternalLink className="h-3.5 w-3.5" />
             </Link>
-
-            {isStoreAdmin && (
-              <>
-                <button
-                  type="button"
-                  disabled={launchingTestMode}
-                  onClick={() => void launchAdminTestMode("storefront")}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-extrabold text-amber-950 shadow-sm hover:bg-amber-100 disabled:opacity-50"
-                >
-                  Pedido Teste (Cardápio)
-                </button>
-                <button
-                  type="button"
-                  disabled={launchingTestMode}
-                  onClick={() => void launchAdminTestMode("totem")}
-                  className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-extrabold text-amber-950 shadow-sm hover:bg-amber-100 disabled:opacity-50"
-                >
-                  Pedido Teste (Totem)
-                </button>
-              </>
-            )}
 
             <Link
               href="/integracoes"

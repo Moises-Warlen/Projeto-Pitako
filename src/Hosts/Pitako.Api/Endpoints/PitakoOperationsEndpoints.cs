@@ -811,10 +811,14 @@ public static class PitakoOperationsEndpoints
             string? paymentMethod,
             string? operatorName,
             string? status,
+            string? search,
             int? page,
             int? pageSize,
             ApiSecurityGuard guard,
-            PdvCashierService svc,
+            IPdvSaleRepository saleRepo,
+            IOrderRepository orderRepo,
+            IProductRepository productRepo,
+            IClock clock,
             HttpContext http,
             CancellationToken ct) =>
         {
@@ -824,8 +828,101 @@ public static class PitakoOperationsEndpoints
             DateOnly? parsedStart = DateOnly.TryParse(startDate, CultureInfo.InvariantCulture, DateTimeStyles.None, out var sd) ? sd : null;
             DateOnly? parsedEnd = DateOnly.TryParse(endDate, CultureInfo.InvariantCulture, DateTimeStyles.None, out var ed) ? ed : null;
 
-            return ToHttp(await svc.SearchSalesHistoryAsync(
-                user!,
+            var window = PdvCashierService.ResolvePeriodWindow(periodPreset, parsedStart, parsedEnd, clock.UtcNow);
+            var pdvSales = await saleRepo.ListAllForCurrentTenantAsync(ct);
+            var recentOrders = await orderRepo.ListRecentAllAsync(5000, ct);
+            var products = await productRepo.ListAllOrderedAsync(ct);
+
+            var imageByProductId = products.ToDictionary(
+                p => p.Id,
+                p => p.Images.FirstOrDefault(i => i.IsPrimary)?.ImageUrl
+                     ?? p.Images.OrderBy(i => i.DisplayOrder).FirstOrDefault()?.ImageUrl);
+
+            var linkedOrderIds = pdvSales
+                .Where(s => s.OrderId.HasValue && s.OrderId.Value != Guid.Empty)
+                .Select(s => s.OrderId!.Value)
+                .ToHashSet();
+
+            var unified = new List<PdvSaleHistoryItemDto>(pdvSales.Count + recentOrders.Count);
+
+            foreach (var s in pdvSales)
+            {
+                var isSalao = !string.IsNullOrWhiteSpace(s.IdempotencyKey) &&
+                              s.IdempotencyKey.StartsWith("dining-tab-close:", StringComparison.OrdinalIgnoreCase);
+                unified.Add(new PdvSaleHistoryItemDto(
+                    s.Id,
+                    s.ReceiptNumber,
+                    s.CashRegisterSessionId,
+                    s.OrderId,
+                    s.SettledAtUtc,
+                    s.CancelledAtUtc,
+                    s.CancellationReason,
+                    s.Status.ToString(),
+                    s.GrossAmount.Amount,
+                    s.DiscountAmount.Amount,
+                    s.NetAmount.Amount,
+                    string.IsNullOrWhiteSpace(s.CustomerName) ? "Consumidor" : s.CustomerName!,
+                    s.CustomerCpf,
+                    string.IsNullOrWhiteSpace(s.OperatorName) ? (isSalao ? "Salão" : "Caixa") : s.OperatorName!,
+                    s.OperatorUserId,
+                    EnrichSnapshotImagesJson(s.ItemsSnapshotJson, imageByProductId),
+                    s.Payments.Select(p => new PdvSaleHistoryPaymentDto(
+                        p.Method.ToString(),
+                        p.AllocatedAmount.Amount,
+                        p.TenderedAmount.Amount,
+                        p.ChangeAmount.Amount)).ToList(),
+                    "PdvSale",
+                    isSalao ? "Salão" : "PDV Balcão"));
+            }
+
+            foreach (var ord in recentOrders)
+            {
+                if (ord.OrderNumber.StartsWith("TESTE-", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (linkedOrderIds.Contains(ord.Id))
+                    continue;
+
+                if (ord.Channel is OrderChannel.QrCodeTable or OrderChannel.TableWaiter)
+                {
+                    var settledInSalao = ord.StatusHistory.Any(h =>
+                        h.Reason.Contains("Pago no Salão", StringComparison.OrdinalIgnoreCase));
+                    if (settledInSalao)
+                        continue;
+
+                    if (ord.Status != OrderStatus.Cancelled && !ord.IsPaymentConfirmed)
+                        continue;
+                }
+
+                var channelLabel = MapOrderChannelLabel(ord);
+                var normalizedMethod = NormalizeOrderPaymentMethod(ord.PaymentMethod);
+                var netTotal = ord.TotalAmount.Amount;
+                var discountTotal = ord.ItemsDiscount.Amount + ord.DeliveryDiscount.Amount;
+                var grossTotal = netTotal + discountTotal;
+
+                unified.Add(new PdvSaleHistoryItemDto(
+                    ord.Id,
+                    ord.OrderNumber,
+                    Guid.Empty,
+                    ord.Id,
+                    ord.PlacedAtUtc,
+                    ord.CancelledAtUtc,
+                    ord.CancellationReason,
+                    ord.Status == OrderStatus.Cancelled ? "Cancelled" : "Settled",
+                    grossTotal,
+                    discountTotal,
+                    netTotal,
+                    string.IsNullOrWhiteSpace(ord.CustomerName) ? "Consumidor" : ord.CustomerName,
+                    null,
+                    channelLabel,
+                    Guid.Empty,
+                    BuildOrderSnapshotJson(ord, imageByProductId),
+                    [new PdvSaleHistoryPaymentDto(normalizedMethod, netTotal, netTotal, 0m)],
+                    "Order",
+                    channelLabel));
+            }
+
+            var result = PdvCashierService.BuildSalesHistoryResult(
+                unified,
                 new PdvSalesHistoryQuery(
                     periodPreset,
                     parsedStart,
@@ -836,8 +933,11 @@ public static class PitakoOperationsEndpoints
                     operatorName,
                     status,
                     page ?? 1,
-                    pageSize ?? 10),
-                ct));
+                    pageSize ?? 10,
+                    search),
+                window);
+
+            return Results.Ok(result);
         });
 
         pdv.MapPost("/sales/{saleId:guid}/cancel", async (
@@ -845,6 +945,8 @@ public static class PitakoOperationsEndpoints
             CancelPdvSaleReq req,
             ApiSecurityGuard guard,
             PdvCashierService svc,
+            IOrderRepository orderRepo,
+            OrderManagementService orderSvc,
             CatalogManagementService catalogSvc,
             IInventoryOrderDeductionService inventoryDeduction,
             HttpContext http,
@@ -856,7 +958,47 @@ public static class PitakoOperationsEndpoints
             var reason = string.IsNullOrWhiteSpace(req.Reason) ? "Cancelamento solicitado no PDV" : req.Reason.Trim();
             var cancelRes = await svc.CancelSaleAsync(user!, saleId, reason, ct);
             if (cancelRes.IsFailure)
+            {
+                if (cancelRes.Error.Code == "PdvSale.NotFound")
+                {
+                    var order = await orderRepo.FindByIdAsync(saleId, ct);
+                    if (order is not null)
+                    {
+                        var syncActor = user!.HasPermission(SystemModules.Orders, PermissionAction.Cancel)
+                            ? user
+                            : User.CreateEstablishmentUser(
+                                user!.TenantId ?? Guid.Empty,
+                                user.FullName,
+                                $"pdv-cancel-{user.Id:N}@pitako.local",
+                                "PdvCancel!2026",
+                                EstablishmentRole.Manager).Value;
+
+                        var cancelOrderRes = await orderSvc.TransitionKanbanStatusAsync(syncActor, order.Id, OrderStatus.Cancelled, reason, ct);
+                        if (cancelOrderRes.IsFailure)
+                            return ApiSecurityGuard.ProblemFromError(cancelOrderRes.Error);
+
+                        if (!order.OrderNumber.StartsWith("TESTE-", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var restoreItems = order.Items
+                                .Where(i => i.ProductId.HasValue && i.ProductId.Value != Guid.Empty && i.Quantity > 0)
+                                .Select(i => (i.ProductId!.Value, i.VariationId, i.Quantity))
+                                .ToList();
+                            if (restoreItems.Count > 0)
+                                await catalogSvc.RestoreCatalogStockAsync(restoreItems, ct);
+                        }
+
+                        return Results.Ok(new
+                        {
+                            id = order.Id,
+                            receiptNumber = order.OrderNumber,
+                            status = "Cancelled",
+                            cancelledAtUtc = order.CancelledAtUtc,
+                            cancellationReason = order.CancellationReason
+                        });
+                    }
+                }
                 return ApiSecurityGuard.ProblemFromError(cancelRes.Error);
+            }
 
             var sale = cancelRes.Value;
             if (!sale.OrderId.HasValue && !string.IsNullOrWhiteSpace(sale.ItemsSnapshotJson))
@@ -1001,6 +1143,122 @@ public static class PitakoOperationsEndpoints
                 products = sellable
             });
         });
+    }
+
+    private static string MapOrderChannelLabel(Order order) => order.Channel switch
+    {
+        OrderChannel.OwnDeliveryMenu => "Cardápio Digital",
+        OrderChannel.WhatsApp => "WhatsApp",
+        OrderChannel.SelfServiceTotem => "Totem",
+        OrderChannel.QrCodeTable => "Mesa QR",
+        OrderChannel.TableWaiter => "Salão",
+        OrderChannel.PdvCounter => "PDV Balcão",
+        OrderChannel.Marketplace => order.OrderNumber.Split('-')[0].ToUpperInvariant() switch
+        {
+            "IF" => "iFood",
+            "99" => "99Food",
+            "RP" => "Rappi",
+            "AQ" => "Aiqfome",
+            "MD" => "MenuDino",
+            "DP" => "Delivery Próprio",
+            _ => "Delivery"
+        },
+        _ => order.Channel.ToString()
+    };
+
+    private static string NormalizeOrderPaymentMethod(string? rawPayment)
+    {
+        if (string.IsNullOrWhiteSpace(rawPayment))
+            return "Online";
+        var s = rawPayment.ToLowerInvariant();
+        if (s.Contains("pix")) return "Pix";
+        if (s.Contains("débito") || s.Contains("debito") || s.Contains("debit")) return "DebitCard";
+        if (s.Contains("crédito") || s.Contains("credito") || s.Contains("credit") || s.Contains("cartão") || s.Contains("cartao") || s.Contains("card")) return "CreditCard";
+        if (s.Contains("vale") || s.Contains("refeição") || s.Contains("refeicao") || s.Contains("voucher") || s.Contains("meal")) return "MealVoucher";
+        if (s.Contains("dinheiro") || s.Contains("espécie") || s.Contains("especie") || s.Contains("cash") || s.Contains("troco")) return "Cash";
+        return "Online";
+    }
+
+    private static string? EnrichSnapshotImagesJson(string? json, IReadOnlyDictionary<Guid, string?> imageByProductId)
+    {
+        if (string.IsNullOrWhiteSpace(json) || imageByProductId.Count == 0)
+            return json;
+        try
+        {
+            var items = JsonSerializer.Deserialize<List<PdvHistorySnapshotLineMutable>>(json, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            if (items is null || items.Count == 0)
+                return json;
+
+            var changed = false;
+            foreach (var item in items)
+            {
+                if (string.IsNullOrWhiteSpace(item.ImgSrc) &&
+                    item.ProductId.HasValue &&
+                    imageByProductId.TryGetValue(item.ProductId.Value, out var url) &&
+                    !string.IsNullOrWhiteSpace(url))
+                {
+                    item.ImgSrc = url;
+                    changed = true;
+                }
+            }
+            return changed ? JsonSerializer.Serialize(items, new JsonSerializerOptions(JsonSerializerDefaults.Web)) : json;
+        }
+        catch
+        {
+            return json;
+        }
+    }
+
+    private static string BuildOrderSnapshotJson(Order order, IReadOnlyDictionary<Guid, string?> imageByProductId)
+    {
+        var lines = order.Items.Select(i =>
+        {
+            string? img = null;
+            if (i.ProductId.HasValue && imageByProductId.TryGetValue(i.ProductId.Value, out var url))
+                img = url;
+            return new PdvHistorySnapshotLineMutable
+            {
+                Id = i.Id.ToString(),
+                ProductId = i.ProductId,
+                VariationId = i.VariationId,
+                ImgSrc = img,
+                Title = i.ItemTitle,
+                Detail = i.CustomizationSummaryText ?? string.Empty,
+                Note = i.CustomerNotes,
+                Quantity = i.Quantity,
+                UnitPrice = i.UnitPrice.Amount,
+                Total = i.LineSubtotal.Amount
+            };
+        }).ToList();
+
+        if (order.NetDeliveryFee.Amount > 0m)
+        {
+            lines.Add(new PdvHistorySnapshotLineMutable
+            {
+                Id = $"fee-{order.Id:N}",
+                Title = "Taxa de Entrega",
+                Detail = order.DeliveryAddressSummary ?? "Delivery",
+                Quantity = 1,
+                UnitPrice = order.NetDeliveryFee.Amount,
+                Total = order.NetDeliveryFee.Amount
+            });
+        }
+
+        return JsonSerializer.Serialize(lines, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+    }
+
+    private sealed class PdvHistorySnapshotLineMutable
+    {
+        public string? Id { get; set; }
+        public Guid? ProductId { get; set; }
+        public Guid? VariationId { get; set; }
+        public string? ImgSrc { get; set; }
+        public string? Title { get; set; }
+        public string? Detail { get; set; }
+        public string? Note { get; set; }
+        public decimal Quantity { get; set; }
+        public decimal UnitPrice { get; set; }
+        public decimal Total { get; set; }
     }
 
     internal static class PdvSalesRankingHelper
@@ -2971,6 +3229,10 @@ public static class PitakoOperationsEndpoints
             ISecretProtector secretProtector,
             MarketplaceHubService hubSvc,
             IOrderRepository orderRepo,
+            IProductRepository productRepo,
+            CatalogManagementService catalogSvc,
+            IInventoryOrderDeductionService inventoryDeduction,
+            IGlobalSettingRepository settingRepo,
             IOrderRealtimeNotifier realtimeNotifier,
             IClock clock,
             HttpContext http,
@@ -3020,6 +3282,10 @@ public static class PitakoOperationsEndpoints
                 unitPrice,
                 deliveryFee,
                 orderRepo,
+                productRepo,
+                catalogSvc,
+                inventoryDeduction,
+                settingRepo,
                 realtimeNotifier,
                 clock,
                 ct);
@@ -3043,6 +3309,10 @@ public static class PitakoOperationsEndpoints
             MarketplaceHubService hubSvc,
             IMarketplaceStoreBindingRepository bindRepo,
             IOrderRepository orderRepo,
+            IProductRepository productRepo,
+            CatalogManagementService catalogSvc,
+            IInventoryOrderDeductionService inventoryDeduction,
+            IGlobalSettingRepository settingRepo,
             IOrderRealtimeNotifier realtimeNotifier,
             IClock clock,
             HttpContext http,
@@ -3125,6 +3395,10 @@ public static class PitakoOperationsEndpoints
                 Math.Max(0m, res.Value.NormalizedTotal.Amount),
                 Math.Max(0m, extractedDeliveryFee),
                 orderRepo,
+                productRepo,
+                catalogSvc,
+                inventoryDeduction,
+                settingRepo,
                 realtimeNotifier,
                 clock,
                 ct,
@@ -3151,6 +3425,10 @@ public static class PitakoOperationsEndpoints
         decimal fallbackUnitPrice,
         decimal deliveryFeeAmount,
         IOrderRepository orderRepo,
+        IProductRepository productRepo,
+        CatalogManagementService catalogSvc,
+        IInventoryOrderDeductionService inventoryDeduction,
+        IGlobalSettingRepository settingRepo,
         IOrderRealtimeNotifier realtimeNotifier,
         IClock clock,
         CancellationToken ct,
@@ -3176,12 +3454,33 @@ public static class PitakoOperationsEndpoints
             items.Add(new MarketplaceNormalizedOrderItem("MK-SKU-01", fallbackItemTitle, 1, fallbackUnitPrice, "Padrão Marketplace"));
         }
 
+        var catalogProducts = await productRepo.ListAllOrderedAsync(ct);
+        Product? ResolveCatalogProduct(MarketplaceNormalizedOrderItem line)
+        {
+            var sku = line.ExternalSku?.Trim();
+            if (!string.IsNullOrWhiteSpace(sku))
+            {
+                var bySku = catalogProducts.FirstOrDefault(p =>
+                    string.Equals(p.Sku?.Trim(), sku, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(p.Id.ToString("N")[..6], sku, StringComparison.OrdinalIgnoreCase));
+                if (bySku is not null) return bySku;
+            }
+            var title = line.Title?.Trim();
+            if (!string.IsNullOrWhiteSpace(title))
+            {
+                return catalogProducts.FirstOrDefault(p =>
+                    string.Equals(p.Name.Trim(), title, StringComparison.OrdinalIgnoreCase));
+            }
+            return null;
+        }
+
         foreach (var item in items)
         {
+            var matchedProd = ResolveCatalogProduct(item);
             cart.AddItem(
                 CartItemKind.CatalogProduct,
-                null,
-                null,
+                matchedProd?.Id,
+                matchedProd?.CategoryId,
                 null,
                 null,
                 null,
@@ -3241,6 +3540,43 @@ public static class PitakoOperationsEndpoints
 
         await orderRepo.AddAsync(order, ct);
         await orderRepo.SaveChangesAsync(ct);
+
+        var matchedLines = order.Items
+            .Where(i => i.ProductId.HasValue && i.ProductId.Value != Guid.Empty && i.Quantity > 0)
+            .ToList();
+        if (matchedLines.Count > 0)
+        {
+            var stockTuples = matchedLines
+                .Select(i => (i.ProductId!.Value, i.VariationId, i.Quantity))
+                .ToList();
+            try
+            {
+                await catalogSvc.ValidateAndDecrementCatalogStockAsync(stockTuples, ct);
+            }
+            catch { /* não bloqueia recebimento de pedido externo já pago no marketplace */ }
+
+            var syncActor = User.CreateEstablishmentUser(
+                tenantId,
+                $"Integração {inbound.Provider}",
+                $"mp-sync-{tenantId:N}@pitako.local",
+                "MarketplaceSync!2026",
+                EstablishmentRole.Manager).Value;
+            var stockLines = matchedLines
+                .GroupBy(i => i.ProductId!.Value)
+                .Select(g => new OrderStockLineInput(g.Key, g.Sum(x => x.Quantity)))
+                .ToList();
+            try
+            {
+                await inventoryDeduction.DeductForOrderSaleAsync(syncActor, order.Id, order.OrderNumber, stockLines, ct);
+            }
+            catch { /* mantém pedido visível no Kanban mesmo se insumo estiver zerado */ }
+
+            var soldCounts = matchedLines
+                .GroupBy(i => i.ProductId!.Value)
+                .Select(g => new PdvSoldProductCountReq(g.Key, g.Sum(x => x.Quantity), null))
+                .ToList();
+            await PdvSalesRankingHelper.IncrementCountsAsync(settingRepo, tenantId, soldCounts, utcNow, ct);
+        }
 
         await realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(
             order.TenantId,

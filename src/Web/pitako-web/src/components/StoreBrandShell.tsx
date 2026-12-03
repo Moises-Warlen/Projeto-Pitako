@@ -177,7 +177,7 @@ export function StoreBrandShell({
   children: React.ReactNode;
 }) {
   const containerWidthClass = wideLayout
-    ? "max-w-7xl 2xl:max-w-[1680px] min-[1920px]:max-w-[96%]"
+    ? "max-w-[1440px] 2xl:max-w-[1680px] min-[1920px]:max-w-[96%]"
     : "max-w-7xl";
   const router = useRouter();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);

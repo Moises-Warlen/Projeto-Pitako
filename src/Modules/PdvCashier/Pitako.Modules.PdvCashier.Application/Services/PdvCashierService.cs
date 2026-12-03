@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Pitako.Modules.PdvCashier.Application.Abstractions;
 using Pitako.Modules.PdvCashier.Domain;
 using Pitako.Modules.Security.Domain;
@@ -32,7 +33,8 @@ public sealed record PdvSalesHistoryQuery(
     string? OperatorName = null,
     string? Status = null,
     int Page = 1,
-    int PageSize = 10);
+    int PageSize = 10,
+    string? Search = null);
 
 public sealed record PdvSalesHistorySummaryDto(
     int TotalSales,
@@ -53,6 +55,12 @@ public sealed record PdvSaleHistoryPaymentDto(
     decimal Tendered,
     decimal Change);
 
+public sealed record PdvDailySalesPointDto(
+    string Date,
+    string Label,
+    decimal Revenue,
+    int SalesCount);
+
 public sealed record PdvSaleHistoryItemDto(
     Guid Id,
     string ReceiptNumber,
@@ -70,7 +78,9 @@ public sealed record PdvSaleHistoryItemDto(
     string OperatorName,
     Guid OperatorUserId,
     string? ItemsSnapshotJson,
-    IReadOnlyList<PdvSaleHistoryPaymentDto> Payments);
+    IReadOnlyList<PdvSaleHistoryPaymentDto> Payments,
+    string? SourceKind = null,
+    string? ChannelLabel = null);
 
 public sealed record PdvSalesHistoryResult(
     PdvSalesHistorySummaryDto Summary,
@@ -79,7 +89,21 @@ public sealed record PdvSalesHistoryResult(
     int Page,
     int PageSize,
     int TotalCount,
-    int TotalPages);
+    int TotalPages,
+    IReadOnlyList<PdvDailySalesPointDto>? DailySeries = null,
+    IReadOnlyList<string>? Customers = null);
+
+public sealed record PdvHistoryWindow(
+    DateOnly StartDate,
+    DateOnly EndDate,
+    DateOnly PrevStartDate,
+    DateOnly PrevEndDate,
+    string PeriodLabel,
+    DateTimeOffset StartUtc,
+    DateTimeOffset EndUtc,
+    DateTimeOffset PrevStartUtc,
+    DateTimeOffset PrevEndUtc,
+    TimeSpan BrOffset);
 
 public sealed record PdvSettlementResult(PdvSale Sale, PdvReceiptSnapshot Receipt);
 
@@ -364,13 +388,51 @@ public sealed class PdvCashierService
         if (guard.IsFailure)
             return Result.Failure<PdvSalesHistoryResult>(guard.Error);
 
-        var brOffset = TimeSpan.FromHours(-3);
-        var nowBr = _clock.UtcNow.ToOffset(brOffset);
-        var todayBr = DateOnly.FromDateTime(nowBr.Date);
+        var window = ResolvePeriodWindow(query.PeriodPreset, query.StartDate, query.EndDate, _clock.UtcNow);
+        var allSales = await _saleRepo.ListAllForCurrentTenantAsync(cancellationToken);
 
-        var preset = string.IsNullOrWhiteSpace(query.PeriodPreset)
+        var items = allSales.Select(s => new PdvSaleHistoryItemDto(
+            s.Id,
+            s.ReceiptNumber,
+            s.CashRegisterSessionId,
+            s.OrderId,
+            s.SettledAtUtc,
+            s.CancelledAtUtc,
+            s.CancellationReason,
+            s.Status.ToString(),
+            s.GrossAmount.Amount,
+            s.DiscountAmount.Amount,
+            s.NetAmount.Amount,
+            string.IsNullOrWhiteSpace(s.CustomerName) ? "Consumidor" : s.CustomerName!,
+            s.CustomerCpf,
+            string.IsNullOrWhiteSpace(s.OperatorName) ? "Caixa" : s.OperatorName!,
+            s.OperatorUserId,
+            s.ItemsSnapshotJson,
+            s.Payments.Select(p => new PdvSaleHistoryPaymentDto(
+                p.Method.ToString(),
+                p.AllocatedAmount.Amount,
+                p.TenderedAmount.Amount,
+                p.ChangeAmount.Amount)).ToList(),
+            "PdvSale",
+            !string.IsNullOrWhiteSpace(s.IdempotencyKey) && s.IdempotencyKey.StartsWith("dining-tab-close:", StringComparison.OrdinalIgnoreCase)
+                ? "Salão"
+                : "PDV Balcão")).ToList();
+
+        return Result.Success(BuildSalesHistoryResult(items, query, window));
+    }
+
+    public static PdvHistoryWindow ResolvePeriodWindow(
+        string? periodPreset,
+        DateOnly? queryStart,
+        DateOnly? queryEnd,
+        DateTimeOffset utcNow)
+    {
+        var brOffset = TimeSpan.FromHours(-3);
+        var nowBr = utcNow.ToOffset(brOffset);
+        var todayBr = DateOnly.FromDateTime(nowBr.Date);
+        var preset = string.IsNullOrWhiteSpace(periodPreset)
             ? "today"
-            : query.PeriodPreset.Trim().ToLowerInvariant();
+            : periodPreset.Trim().ToLowerInvariant();
 
         DateOnly startDate;
         DateOnly endDate;
@@ -380,6 +442,14 @@ public sealed class PdvCashierService
 
         switch (preset)
         {
+            case "this_week":
+            case "week":
+                endDate = todayBr;
+                startDate = todayBr.AddDays(-(int)todayBr.DayOfWeek);
+                prevEndDate = startDate.AddDays(-1);
+                prevStartDate = prevEndDate.AddDays(-6);
+                periodLabel = "Esta semana";
+                break;
             case "last_7_days":
             case "7d":
                 endDate = todayBr;
@@ -397,9 +467,18 @@ public sealed class PdvCashierService
                 prevEndDate = prevMonthLastDay;
                 periodLabel = "Este mês";
                 break;
+            case "previous_month":
+            case "last_month":
+                var firstOfCurrentMonth = new DateOnly(todayBr.Year, todayBr.Month, 1);
+                endDate = firstOfCurrentMonth.AddDays(-1);
+                startDate = new DateOnly(endDate.Year, endDate.Month, 1);
+                prevEndDate = startDate.AddDays(-1);
+                prevStartDate = new DateOnly(prevEndDate.Year, prevEndDate.Month, 1);
+                periodLabel = "Mês anterior";
+                break;
             case "custom":
-                startDate = query.StartDate ?? todayBr;
-                endDate = query.EndDate ?? startDate;
+                startDate = queryStart ?? todayBr;
+                endDate = queryEnd ?? startDate;
                 if (endDate < startDate)
                     (startDate, endDate) = (endDate, startDate);
                 var spanDays = Math.Max(1, endDate.DayNumber - startDate.DayNumber + 1);
@@ -421,15 +500,77 @@ public sealed class PdvCashierService
         var prevStartUtc = new DateTimeOffset(prevStartDate.ToDateTime(TimeOnly.MinValue), brOffset).ToUniversalTime();
         var prevEndUtc = new DateTimeOffset(prevEndDate.ToDateTime(new TimeOnly(23, 59, 59, 999)), brOffset).ToUniversalTime();
 
-        var allSales = await _saleRepo.ListAllForCurrentTenantAsync(cancellationToken);
+        return new PdvHistoryWindow(
+            startDate,
+            endDate,
+            prevStartDate,
+            prevEndDate,
+            periodLabel,
+            startUtc,
+            endUtc,
+            prevStartUtc,
+            prevEndUtc,
+            brOffset);
+    }
 
-        static bool MatchesAttributeFilters(PdvSale s, PdvSalesHistoryQuery q)
+    public static PdvSalesHistoryResult BuildSalesHistoryResult(
+        IReadOnlyList<PdvSaleHistoryItemDto> allItems,
+        PdvSalesHistoryQuery query,
+        PdvHistoryWindow window)
+    {
+        static bool SnapshotContainsTerm(string? snapshotJson, string needle)
         {
-            if (!string.IsNullOrWhiteSpace(q.CustomerName))
+            if (string.IsNullOrWhiteSpace(snapshotJson)) return false;
+            try
             {
-                var customer = s.CustomerName ?? "Consumidor";
+                using var doc = JsonDocument.Parse(snapshotJson);
+                if (doc.RootElement.ValueKind != JsonValueKind.Array) return false;
+                foreach (var el in doc.RootElement.EnumerateArray())
+                {
+                    if (el.TryGetProperty("title", out var tProp) &&
+                        tProp.ValueKind == JsonValueKind.String &&
+                        (tProp.GetString() ?? string.Empty).Contains(needle, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                    if (el.TryGetProperty("detail", out var dProp) &&
+                        dProp.ValueKind == JsonValueKind.String &&
+                        (dProp.GetString() ?? string.Empty).Contains(needle, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return true;
+                    }
+                }
+            }
+            catch
+            {
+                return snapshotJson.Contains(needle, StringComparison.OrdinalIgnoreCase);
+            }
+            return false;
+        }
+
+        static bool MatchesAttributeFilters(PdvSaleHistoryItemDto s, PdvSalesHistoryQuery q)
+        {
+            if (!string.IsNullOrWhiteSpace(q.Search))
+            {
+                var needle = q.Search.Trim();
+                var needleDigits = new string(needle.Where(char.IsDigit).ToArray());
+                var cpfDigits = new string((s.CustomerCpf ?? string.Empty).Where(char.IsDigit).ToArray());
+                var matchedSearch =
+                    s.ReceiptNumber.Contains(needle, StringComparison.OrdinalIgnoreCase) ||
+                    s.CustomerName.Contains(needle, StringComparison.OrdinalIgnoreCase) ||
+                    s.OperatorName.Contains(needle, StringComparison.OrdinalIgnoreCase) ||
+                    (!string.IsNullOrWhiteSpace(s.ChannelLabel) && s.ChannelLabel.Contains(needle, StringComparison.OrdinalIgnoreCase)) ||
+                    (needleDigits.Length >= 3 && cpfDigits.Contains(needleDigits, StringComparison.Ordinal)) ||
+                    SnapshotContainsTerm(s.ItemsSnapshotJson, needle);
+                if (!matchedSearch)
+                    return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(q.CustomerName) &&
+                !q.CustomerName.Equals("all", StringComparison.OrdinalIgnoreCase))
+            {
                 var needle = q.CustomerName.Trim();
-                if (!customer.Contains(needle, StringComparison.OrdinalIgnoreCase) &&
+                if (!s.CustomerName.Contains(needle, StringComparison.OrdinalIgnoreCase) &&
                     !s.ReceiptNumber.Contains(needle, StringComparison.OrdinalIgnoreCase))
                 {
                     return false;
@@ -447,15 +588,14 @@ public sealed class PdvCashierService
             if (!string.IsNullOrWhiteSpace(q.OperatorName) &&
                 !q.OperatorName.Equals("all", StringComparison.OrdinalIgnoreCase))
             {
-                var opName = s.OperatorName ?? "Caixa";
-                if (!opName.Equals(q.OperatorName.Trim(), StringComparison.OrdinalIgnoreCase))
+                if (!s.OperatorName.Equals(q.OperatorName.Trim(), StringComparison.OrdinalIgnoreCase))
                     return false;
             }
 
             if (!string.IsNullOrWhiteSpace(q.Status) &&
                 !q.Status.Equals("all", StringComparison.OrdinalIgnoreCase))
             {
-                if (!s.Status.ToString().Equals(q.Status.Trim(), StringComparison.OrdinalIgnoreCase))
+                if (!s.Status.Equals(q.Status.Trim(), StringComparison.OrdinalIgnoreCase))
                     return false;
             }
 
@@ -466,7 +606,12 @@ public sealed class PdvCashierService
                 {
                     if (s.Payments.Count <= 1) return false;
                 }
-                else if (!s.Payments.Any(p => p.Method.ToString().Equals(q.PaymentMethod.Trim(), StringComparison.OrdinalIgnoreCase)))
+                else if (q.PaymentMethod.Equals("Card", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!s.Payments.Any(p => p.Method is "CreditCard" or "DebitCard"))
+                        return false;
+                }
+                else if (!s.Payments.Any(p => p.Method.Equals(q.PaymentMethod.Trim(), StringComparison.OrdinalIgnoreCase)))
                 {
                     return false;
                 }
@@ -475,12 +620,12 @@ public sealed class PdvCashierService
             return true;
         }
 
-        var inPeriodAll = allSales
-            .Where(s => s.SettledAtUtc >= startUtc && s.SettledAtUtc <= endUtc)
+        var inPeriodAll = allItems
+            .Where(s => s.SettledAtUtc >= window.StartUtc && s.SettledAtUtc <= window.EndUtc)
             .ToList();
 
-        var prevPeriodAll = allSales
-            .Where(s => s.SettledAtUtc >= prevStartUtc && s.SettledAtUtc <= prevEndUtc)
+        var prevPeriodAll = allItems
+            .Where(s => s.SettledAtUtc >= window.PrevStartUtc && s.SettledAtUtc <= window.PrevEndUtc)
             .ToList();
 
         var filteredInPeriod = inPeriodAll
@@ -488,29 +633,75 @@ public sealed class PdvCashierService
             .OrderByDescending(s => s.SettledAtUtc)
             .ToList();
 
-        // KPI metrics reflect the selected period (and attribute filters when applied, keeping total vs cancelled consistent).
-        var settledInPeriod = filteredInPeriod.Where(s => s.Status == PdvSaleStatus.Settled).ToList();
-        var cancelledInPeriod = filteredInPeriod.Where(s => s.Status == PdvSaleStatus.Cancelled).ToList();
+        var filteredPrevPeriod = prevPeriodAll
+            .Where(s => MatchesAttributeFilters(s, query))
+            .ToList();
+
+        var settledInPeriod = filteredInPeriod.Where(s => !s.Status.Equals("Cancelled", StringComparison.OrdinalIgnoreCase)).ToList();
+        var cancelledInPeriod = filteredInPeriod.Where(s => s.Status.Equals("Cancelled", StringComparison.OrdinalIgnoreCase)).ToList();
         var totalSales = settledInPeriod.Count;
-        var totalRevenue = decimal.Round(settledInPeriod.Sum(s => s.NetAmount.Amount), 2, MidpointRounding.ToEven);
+        var totalRevenue = decimal.Round(settledInPeriod.Sum(s => s.NetAmount), 2, MidpointRounding.ToEven);
         var averageTicket = totalSales > 0 ? decimal.Round(totalRevenue / totalSales, 2, MidpointRounding.ToEven) : 0m;
         var cancelledCount = cancelledInPeriod.Count;
 
-        var prevSettled = prevPeriodAll.Where(s => s.Status == PdvSaleStatus.Settled).ToList();
-        var prevCancelled = prevPeriodAll.Where(s => s.Status == PdvSaleStatus.Cancelled).ToList();
-        int? prevTotalSales = prevPeriodAll.Count > 0 ? prevSettled.Count : null;
-        decimal? prevRevenue = prevPeriodAll.Count > 0 ? decimal.Round(prevSettled.Sum(s => s.NetAmount.Amount), 2, MidpointRounding.ToEven) : null;
+        var prevSettled = filteredPrevPeriod.Where(s => !s.Status.Equals("Cancelled", StringComparison.OrdinalIgnoreCase)).ToList();
+        var prevCancelled = filteredPrevPeriod.Where(s => s.Status.Equals("Cancelled", StringComparison.OrdinalIgnoreCase)).ToList();
+        int? prevTotalSales = filteredPrevPeriod.Count > 0 ? prevSettled.Count : null;
+        decimal? prevRevenue = filteredPrevPeriod.Count > 0 ? decimal.Round(prevSettled.Sum(s => s.NetAmount), 2, MidpointRounding.ToEven) : null;
         decimal? prevTicket = prevSettled.Count > 0 && prevRevenue.HasValue
             ? decimal.Round(prevRevenue.Value / prevSettled.Count, 2, MidpointRounding.ToEven)
             : null;
-        int? prevCancelledCount = prevPeriodAll.Count > 0 ? prevCancelled.Count : null;
+        int? prevCancelledCount = filteredPrevPeriod.Count > 0 ? prevCancelled.Count : null;
 
-        var operators = allSales
+        // Build daily dynamic chart series across window (for single-day "Hoje", show trailing 7 real days so trend bar+line renders meaningfully).
+        var chartStart = window.StartDate == window.EndDate
+            ? window.EndDate.AddDays(-6)
+            : window.StartDate;
+        var chartEnd = window.EndDate;
+        if (chartEnd.DayNumber - chartStart.DayNumber > 31)
+            chartStart = chartEnd.AddDays(-30);
+
+        var chartStartUtc = new DateTimeOffset(chartStart.ToDateTime(TimeOnly.MinValue), window.BrOffset).ToUniversalTime();
+        var chartEndUtc = new DateTimeOffset(chartEnd.ToDateTime(new TimeOnly(23, 59, 59, 999)), window.BrOffset).ToUniversalTime();
+        var countCancelledOnly = string.Equals(query.Status, "Cancelled", StringComparison.OrdinalIgnoreCase);
+
+        var chartGrouped = allItems
+            .Where(s => s.SettledAtUtc >= chartStartUtc && s.SettledAtUtc <= chartEndUtc)
+            .Where(s => MatchesAttributeFilters(s, query))
+            .Where(s => countCancelledOnly
+                ? s.Status.Equals("Cancelled", StringComparison.OrdinalIgnoreCase)
+                : !s.Status.Equals("Cancelled", StringComparison.OrdinalIgnoreCase))
+            .GroupBy(s => DateOnly.FromDateTime(s.SettledAtUtc.ToOffset(window.BrOffset).Date))
+            .ToDictionary(
+                g => g.Key,
+                g => (Revenue: decimal.Round(g.Sum(x => x.NetAmount), 2, MidpointRounding.ToEven), Count: g.Count()));
+
+        var dailySeries = new List<PdvDailySalesPointDto>();
+        for (var d = chartStart; d <= chartEnd; d = d.AddDays(1))
+        {
+            var entry = chartGrouped.TryGetValue(d, out var val) ? val : (Revenue: 0m, Count: 0);
+            dailySeries.Add(new PdvDailySalesPointDto(
+                d.ToString("yyyy-MM-dd"),
+                $"{d:dd/MM}",
+                entry.Revenue,
+                entry.Count));
+        }
+
+        var operators = allItems
             .Select(s => s.OperatorName)
             .Where(n => !string.IsNullOrWhiteSpace(n))
-            .Select(n => n!.Trim())
+            .Select(n => n.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var customers = allItems
+            .Select(s => s.CustomerName)
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Select(n => n.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+            .Take(100)
             .ToList();
 
         var pageSize = Math.Clamp(query.PageSize, 1, 50);
@@ -521,31 +712,9 @@ public sealed class PdvCashierService
         var pageItems = filteredInPeriod
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
-            .Select(s => new PdvSaleHistoryItemDto(
-                s.Id,
-                s.ReceiptNumber,
-                s.CashRegisterSessionId,
-                s.OrderId,
-                s.SettledAtUtc,
-                s.CancelledAtUtc,
-                s.CancellationReason,
-                s.Status.ToString(),
-                s.GrossAmount.Amount,
-                s.DiscountAmount.Amount,
-                s.NetAmount.Amount,
-                string.IsNullOrWhiteSpace(s.CustomerName) ? "Consumidor" : s.CustomerName!,
-                s.CustomerCpf,
-                string.IsNullOrWhiteSpace(s.OperatorName) ? "Caixa" : s.OperatorName!,
-                s.OperatorUserId,
-                s.ItemsSnapshotJson,
-                s.Payments.Select(p => new PdvSaleHistoryPaymentDto(
-                    p.Method.ToString(),
-                    p.AllocatedAmount.Amount,
-                    p.TenderedAmount.Amount,
-                    p.ChangeAmount.Amount)).ToList()))
             .ToList();
 
-        return Result.Success(new PdvSalesHistoryResult(
+        return new PdvSalesHistoryResult(
             new PdvSalesHistorySummaryDto(
                 totalSales,
                 totalRevenue,
@@ -555,15 +724,17 @@ public sealed class PdvCashierService
                 prevRevenue,
                 prevTicket,
                 prevCancelledCount,
-                periodLabel,
-                startDate,
-                endDate),
+                window.PeriodLabel,
+                window.StartDate,
+                window.EndDate),
             pageItems,
             operators,
             page,
             pageSize,
             totalCount,
-            totalPages));
+            totalPages,
+            dailySeries,
+            customers);
     }
 
     private Result<Guid> ValidateTenantActor(User actor, PermissionAction action)

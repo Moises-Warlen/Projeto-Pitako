@@ -1,7 +1,9 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.SignalR;
+using Pitako.Api.Endpoints;
 using Pitako.Api.Realtime;
 using Pitako.Modules.Catalog.Application.Abstractions;
+using Pitako.Modules.Catalog.Application.Services;
 using Pitako.Modules.Catalog.Domain;
 using Pitako.Modules.Coupons.Application.Abstractions;
 using Pitako.Modules.DataLifecycle.Application.Abstractions;
@@ -124,12 +126,33 @@ public sealed class TenantStoreBrandingAndPrintAdapter(
 public sealed class SelfServiceOrderDispatcherAdapter(
     IOrderRepository orderRepo,
     IOrderRealtimeNotifier realtimeNotifier,
+    CatalogManagementService catalogSvc,
+    IInventoryOrderDeductionService inventoryDeduction,
+    IGlobalSettingRepository settingRepo,
     IClock clock) : ISelfServiceOrderDispatcher
 {
     public async Task<Result<SelfServiceDispatchedOrder>> DispatchAsync(
         SelfServiceOrderDispatchRequest request,
         CancellationToken cancellationToken = default)
     {
+        var channel = request.ChannelCode.Contains("TOTEM", StringComparison.OrdinalIgnoreCase)
+            ? OrderChannel.SelfServiceTotem
+            : OrderChannel.QrCodeTable;
+
+        var catalogStockItems = (!request.IsTestOrder && channel == OrderChannel.SelfServiceTotem)
+            ? request.Lines
+                .Where(l => l.ProductId.HasValue && l.ProductId.Value != Guid.Empty && l.Quantity > 0)
+                .Select(l => (l.ProductId!.Value, (Guid?)null, l.Quantity))
+                .ToList()
+            : [];
+
+        if (catalogStockItems.Count > 0)
+        {
+            var stockCheck = await catalogSvc.CheckCatalogStockAvailabilityAsync(catalogStockItems, cancellationToken);
+            if (stockCheck.IsFailure)
+                return Result.Failure<SelfServiceDispatchedOrder>(stockCheck.Error);
+        }
+
         var cartRes = ShoppingCart.Create(
             request.TenantId,
             $"selfservice-{Guid.NewGuid():N}",
@@ -162,9 +185,6 @@ public sealed class SelfServiceOrderDispatcherAdapter(
         }
 
         var seq = await orderRepo.CountAllAsync(cancellationToken) + 1;
-        var channel = request.ChannelCode.Contains("TOTEM", StringComparison.OrdinalIgnoreCase)
-            ? OrderChannel.SelfServiceTotem
-            : OrderChannel.QrCodeTable;
         var mode = request.FulfillmentModeCode.Equals("PICKUP", StringComparison.OrdinalIgnoreCase)
             || request.FulfillmentModeCode.Equals("CounterPickup", StringComparison.OrdinalIgnoreCase)
             ? FulfillmentMode.CounterPickup
@@ -200,6 +220,42 @@ public sealed class SelfServiceOrderDispatcherAdapter(
         }
         await orderRepo.AddAsync(order, cancellationToken);
         await orderRepo.SaveChangesAsync(cancellationToken);
+
+        // Para pedidos de Totem (autoatendimento direto), baixa estoque de catálogo e ficha técnica imediatamente.
+        // Mesa QR baixa no fechamento da comanda do Salão evitando dupla dedução.
+        if (!request.IsTestOrder && channel == OrderChannel.SelfServiceTotem && catalogStockItems.Count > 0)
+        {
+            await catalogSvc.ValidateAndDecrementCatalogStockAsync(catalogStockItems, cancellationToken);
+
+            var stockLines = catalogStockItems
+                .GroupBy(x => x.Item1)
+                .Select(g => new OrderStockLineInput(g.Key, g.Sum(x => x.Quantity)))
+                .ToList();
+            var syncActor = User.CreateEstablishmentUser(
+                request.TenantId,
+                "Autoatendimento Totem",
+                $"totem-sync-{request.TenantId:N}@pitako.local",
+                "TotemSync!2026",
+                EstablishmentRole.Manager).Value;
+
+            await inventoryDeduction.DeductForOrderSaleAsync(
+                syncActor,
+                order.Id,
+                order.OrderNumber,
+                stockLines,
+                cancellationToken);
+
+            var soldCounts = catalogStockItems
+                .GroupBy(x => x.Item1)
+                .Select(g => new PitakoOperationsEndpoints.PdvSoldProductCountReq(g.Key, g.Sum(x => x.Quantity), null))
+                .ToList();
+            await PitakoOperationsEndpoints.PdvSalesRankingHelper.IncrementCountsAsync(
+                settingRepo,
+                request.TenantId,
+                soldCounts,
+                clock.UtcNow,
+                cancellationToken);
+        }
 
         await realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(
             order.TenantId,

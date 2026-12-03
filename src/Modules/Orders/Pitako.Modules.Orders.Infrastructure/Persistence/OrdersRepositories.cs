@@ -59,7 +59,7 @@ public sealed class EfOrderRepository(OrdersDbContext db) : IOrderRepository
     public async Task<IReadOnlyList<Order>> ListRecentAllAsync(int limit = 200, CancellationToken cancellationToken = default)
     {
         var list = await FullQuery().AsNoTracking().ToListAsync(cancellationToken);
-        return list.OrderByDescending(o => o.PlacedAtUtc).Take(Math.Clamp(limit, 1, 500)).ToList();
+        return list.OrderByDescending(o => o.PlacedAtUtc).Take(Math.Clamp(limit, 1, 5000)).ToList();
     }
 
     public async Task<IReadOnlyDictionary<Guid, int>> GetProductSalesCountsAsync(CancellationToken cancellationToken = default)

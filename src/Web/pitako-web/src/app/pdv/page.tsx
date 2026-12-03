@@ -3,8 +3,8 @@
 import Link from "next/link";
 import {
   Ban,
+  BarChart3,
   Calendar,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
@@ -14,17 +14,20 @@ import {
   Eye,
   History,
   IdCard,
+  List,
   Monitor,
+  MoreVertical,
   Package,
   Pencil,
   Plus,
   Printer,
   QrCode,
+  ReceiptText,
   RefreshCw,
+  RotateCcw,
   Search,
   Settings,
   ShoppingCart,
-  TrendingUp,
   User as UserIcon,
   Wallet,
   X,
@@ -32,6 +35,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { StoreBrandShell } from "@/components/StoreBrandShell";
 import { StorePageHeader } from "@/components/StorePageHeader";
+import { DailySalesPoint, SalesHistoryChart } from "@/components/pdv/SalesHistoryChart";
 import { apiFetch as rawApiFetch, loadSession, resolveMediaUrl } from "@/lib/api";
 
 async function authedApi<T>(path: string, options: RequestInit = {}): Promise<T> {
@@ -197,12 +201,16 @@ interface PdvHistoryItemDto {
   operatorUserId: string;
   itemsSnapshotJson?: string | null;
   payments: { method: string; amount: number; tendered: number; change: number }[];
+  sourceKind?: string | null;
+  channelLabel?: string | null;
 }
 
 interface PdvHistoryResponseDto {
   summary: PdvHistorySummaryDto;
   items: PdvHistoryItemDto[];
   operators: string[];
+  customers?: string[];
+  dailySeries?: DailySalesPoint[];
   page: number;
   pageSize: number;
   totalCount: number;
@@ -252,6 +260,7 @@ function translatePaymentMethodName(raw: string): string {
   if (n === "creditcard") return "Cartão Crédito";
   if (n === "debitcard") return "Cartão Débito";
   if (n === "mealvoucher") return "Vale Refeição";
+  if (n === "online") return "Online";
   return raw;
 }
 
@@ -299,20 +308,27 @@ function PaymentBadge({ method }: { method: string }) {
   const lower = method.toLowerCase();
   if (lower.includes("pix")) {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-violet-50 px-2.5 py-0.5 text-[11px] font-bold text-violet-700">
+      <span className="inline-flex items-center gap-1 rounded-lg bg-violet-50 px-2 py-0.5 text-[10px] font-bold text-violet-700 ring-1 ring-violet-200/70">
         <QrCode className="h-3 w-3" /> PIX
       </span>
     );
   }
   if (lower.includes("cash") || lower.includes("dinheiro")) {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+      <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-200/70">
         <Wallet className="h-3 w-3" /> Dinheiro
       </span>
     );
   }
+  if (lower.includes("credit") || lower.includes("debit")) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-lg bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-700 ring-1 ring-sky-200/70">
+        <CreditCard className="h-3 w-3" /> Cartão
+      </span>
+    );
+  }
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2.5 py-0.5 text-[11px] font-bold text-sky-700">
+    <span className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700 ring-1 ring-indigo-200/70">
       <CreditCard className="h-3 w-3" /> {translatePaymentMethodName(method)}
     </span>
   );
@@ -364,10 +380,11 @@ export default function PdvPage() {
   } | null>(null);
 
   // Sales History state
-  const [periodPreset, setPeriodPreset] = useState<"today" | "last_7_days" | "this_month" | "custom">("today");
+  const [periodPreset, setPeriodPreset] = useState<"today" | "this_week" | "this_month" | "previous_month" | "custom">("today");
   const [customStartDate, setCustomStartDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [customEndDate, setCustomEndDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [filterCustomer, setFilterCustomer] = useState("");
+  const [historySearch, setHistorySearch] = useState("");
+  const [filterCustomer, setFilterCustomer] = useState("all");
   const [filterCpf, setFilterCpf] = useState("");
   const [filterPayment, setFilterPayment] = useState("all");
   const [filterOperator, setFilterOperator] = useState("all");
@@ -514,31 +531,56 @@ export default function PdvPage() {
   }, []);
 
   const loadHistory = useCallback(
-    async (override?: { preset?: "today" | "last_7_days" | "this_month" | "custom"; page?: number }) => {
+    async (override?: {
+      preset?: "today" | "this_week" | "this_month" | "previous_month" | "custom";
+      page?: number;
+      startDate?: string;
+      endDate?: string;
+      search?: string;
+      customer?: string;
+      cpf?: string;
+      payment?: string;
+      operator?: string;
+      status?: string;
+    }) => {
       const session = loadSession();
       if (!session || session.scope !== "Establishment") return;
 
       const presetToUse = override?.preset ?? periodPreset;
       const pageToUse = override?.page ?? historyPage;
+      const startToUse = override?.startDate ?? customStartDate;
+      const endToUse = override?.endDate ?? customEndDate;
+      const searchToUse = override?.search ?? historySearch;
+      const customerToUse = override?.customer ?? filterCustomer;
+      const cpfToUse = override?.cpf ?? filterCpf;
+      const paymentToUse = override?.payment ?? filterPayment;
+      const operatorToUse = override?.operator ?? filterOperator;
+      const statusToUse = override?.status ?? filterStatus;
+
       const params = new URLSearchParams({
         periodPreset: presetToUse,
         page: String(pageToUse),
         pageSize: "10",
       });
       if (presetToUse === "custom") {
-        if (customStartDate) params.set("startDate", customStartDate);
-        if (customEndDate) params.set("endDate", customEndDate);
+        if (startToUse) params.set("startDate", startToUse);
+        if (endToUse) params.set("endDate", endToUse);
       }
-      if (filterCustomer.trim()) params.set("customerName", filterCustomer.trim());
-      if (filterCpf.replace(/\D/g, "")) params.set("customerCpf", filterCpf.replace(/\D/g, ""));
-      if (filterPayment !== "all") params.set("paymentMethod", filterPayment);
-      if (filterOperator !== "all") params.set("operatorName", filterOperator);
-      if (filterStatus !== "all") params.set("status", filterStatus);
+      if (searchToUse.trim()) params.set("search", searchToUse.trim());
+      if (customerToUse !== "all" && customerToUse.trim()) params.set("customerName", customerToUse.trim());
+      if (cpfToUse.replace(/\D/g, "")) params.set("customerCpf", cpfToUse.replace(/\D/g, ""));
+      if (paymentToUse !== "all") params.set("paymentMethod", paymentToUse);
+      if (operatorToUse !== "all") params.set("operatorName", operatorToUse);
+      if (statusToUse !== "all") params.set("status", statusToUse);
 
       setHistoryLoading(true);
       try {
         const res = await authedApi<PdvHistoryResponseDto>(`/api/v1/pdv/sales/history?${params.toString()}`);
         setHistoryData(res);
+        if (presetToUse !== "custom" && res.summary.resolvedStartDate && res.summary.resolvedEndDate) {
+          setCustomStartDate(res.summary.resolvedStartDate);
+          setCustomEndDate(res.summary.resolvedEndDate);
+        }
         setSelectedSale((prev) => {
           if (res.items.length === 0) return null;
           if (prev) {
@@ -553,8 +595,34 @@ export default function PdvPage() {
         setHistoryLoading(false);
       }
     },
-    [periodPreset, historyPage, customStartDate, customEndDate, filterCustomer, filterCpf, filterPayment, filterOperator, filterStatus]
+    [periodPreset, historyPage, customStartDate, customEndDate, historySearch, filterCustomer, filterCpf, filterPayment, filterOperator, filterStatus]
   );
+
+  function handleResetHistoryFilters() {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    setPeriodPreset("today");
+    setCustomStartDate(todayStr);
+    setCustomEndDate(todayStr);
+    setHistorySearch("");
+    setFilterCustomer("all");
+    setFilterCpf("");
+    setFilterPayment("all");
+    setFilterOperator("all");
+    setFilterStatus("all");
+    setHistoryPage(1);
+    void loadHistory({
+      preset: "today",
+      page: 1,
+      startDate: todayStr,
+      endDate: todayStr,
+      search: "",
+      customer: "all",
+      cpf: "",
+      payment: "all",
+      operator: "all",
+      status: "all",
+    });
+  }
 
   useEffect(() => {
     void loadPdvState();
@@ -1206,7 +1274,7 @@ export default function PdvPage() {
         subtitle={
           activeTab === "pdv"
             ? "Abertura/fechamento de caixa, catálogo ágil, CPF opcional e cupom não fiscal em tempo real."
-            : "Consulte todas as vendas realizadas, filtre por período personalizado e visualize ou cancele os detalhes."
+            : "Consulte todas as vendas realizadas, filtre por período e visualize os detalhes."
         }
         rightSlot={
           !authenticated ? (
@@ -1225,10 +1293,21 @@ export default function PdvPage() {
                 >
                   <span className="h-2 w-2 rounded-full bg-emerald-500" />
                   <span>
-                    Sessão: <strong className="font-extrabold">{activeSession.terminalCode}</strong> | Caixa: Aberto | Saldo Dinheiro:{" "}
-                    <strong className="font-mono font-extrabold text-emerald-800">
-                      {brl(activeSession.expectedCashBalance)}
-                    </strong>
+                    {activeTab === "history" ? (
+                      <>
+                        Caixa Aberto: <strong className="font-extrabold">{activeSession.terminalCode}</strong> - Saldo Dinheiro{" "}
+                        <strong className="font-mono font-extrabold text-emerald-800">
+                          {brl(activeSession.expectedCashBalance)}
+                        </strong>
+                      </>
+                    ) : (
+                      <>
+                        Sessão: <strong className="font-extrabold">{activeSession.terminalCode}</strong> | Caixa: Aberto | Saldo Dinheiro:{" "}
+                        <strong className="font-mono font-extrabold text-emerald-800">
+                          {brl(activeSession.expectedCashBalance)}
+                        </strong>
+                      </>
+                    )}
                   </span>
                 </span>
               ) : (
@@ -1254,47 +1333,49 @@ export default function PdvPage() {
                 </div>
               )}
 
-              <div
-                data-testid="pdv-scale-auto-pill"
-                className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-semibold shadow-xs transition ${
-                  scaleStatus?.connected
-                    ? "border-emerald-200 bg-emerald-50/90 text-emerald-900"
-                    : "border-slate-200 bg-white text-slate-600"
-                }`}
-                title={scaleStatus?.message || "Configurar balança em Integrações"}
-              >
-                <span
-                  className={`h-2 w-2 rounded-full ${scaleStatus?.connected ? "bg-emerald-500" : "bg-slate-400"}`}
-                />
-                <span>
-                  Status Balança:{" "}
-                  <strong className="font-bold">
-                    {scaleStatus?.hasScale
-                      ? scaleStatus.connected
-                        ? `Conectada (${((scaleStatus.weightGrams ?? 0) / 1000).toFixed(3)} kg)`
-                        : "Desconectada"
-                      : "Desconectada"}
-                  </strong>
-                </span>
-                {scaleStatus?.connected && (
-                  <button
-                    type="button"
-                    onClick={() => void handlePullConnectedScaleWeight()}
-                    className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-700"
-                  >
-                    + Puxar
-                  </button>
-                )}
-                <Link
-                  href="/integracoes"
-                  data-testid="pdv-scale-settings-link"
-                  aria-label="Configurar balança em Integrações"
-                  title="Configurar balança em Integrações"
-                  className="inline-flex h-5 w-5 items-center justify-center rounded-full text-slate-500 transition hover:bg-slate-200/80 hover:text-slate-900"
+              {activeTab === "pdv" && (
+                <div
+                  data-testid="pdv-scale-auto-pill"
+                  className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-semibold shadow-xs transition ${
+                    scaleStatus?.connected
+                      ? "border-emerald-200 bg-emerald-50/90 text-emerald-900"
+                      : "border-slate-200 bg-white text-slate-600"
+                  }`}
+                  title={scaleStatus?.message || "Configurar balança em Integrações"}
                 >
-                  <Settings className="h-3.5 w-3.5" />
-                </Link>
-              </div>
+                  <span
+                    className={`h-2 w-2 rounded-full ${scaleStatus?.connected ? "bg-emerald-500" : "bg-slate-400"}`}
+                  />
+                  <span>
+                    Status Balança:{" "}
+                    <strong className="font-bold">
+                      {scaleStatus?.hasScale
+                        ? scaleStatus.connected
+                          ? `Conectada (${((scaleStatus.weightGrams ?? 0) / 1000).toFixed(3)} kg)`
+                          : "Desconectada"
+                        : "Desconectada"}
+                    </strong>
+                  </span>
+                  {scaleStatus?.connected && (
+                    <button
+                      type="button"
+                      onClick={() => void handlePullConnectedScaleWeight()}
+                      className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-700"
+                    >
+                      + Puxar
+                    </button>
+                  )}
+                  <Link
+                    href="/integracoes"
+                    data-testid="pdv-scale-settings-link"
+                    aria-label="Configurar balança em Integrações"
+                    title="Configurar balança em Integrações"
+                    className="inline-flex h-5 w-5 items-center justify-center rounded-full text-slate-500 transition hover:bg-slate-200/80 hover:text-slate-900"
+                  >
+                    <Settings className="h-3.5 w-3.5" />
+                  </Link>
+                </div>
+              )}
             </div>
           )
         }
@@ -1972,22 +2053,252 @@ export default function PdvPage() {
 
       {/* TAB 2: HISTÓRICO DE VENDAS (MATCHING IMAGE 3 + IMAGE 4) */}
       {activeTab === "history" && (
-        <div className="space-y-5 print:hidden">
-          {/* 4 KPI Summary Cards */}
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="space-y-4 print:hidden">
+          {/* Top Unified Filter Card matching screenshot */}
+          <section className="rounded-2xl border border-slate-200/90 bg-white p-3.5 shadow-xs space-y-3">
+            {/* Row 1: Period Presets + Data Inicial + Data Final + Pesquisar + Limpar */}
+            <div className="flex flex-wrap items-end justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                {(
+                  [
+                    { id: "today", label: "Hoje", testId: "pdv-history-period-today" },
+                    { id: "this_week", label: "Esta Semana", testId: "pdv-history-period-week" },
+                    { id: "this_month", label: "Este Mês", testId: "pdv-history-period-month" },
+                    { id: "previous_month", label: "Mês Anterior", testId: "pdv-history-period-prev-month" },
+                    { id: "custom", label: "Personalizado", testId: "pdv-history-period-custom" },
+                  ] as const
+                ).map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    data-testid={p.testId}
+                    onClick={() => {
+                      setPeriodPreset(p.id);
+                      setHistoryPage(1);
+                      void loadHistory({ preset: p.id, page: 1 });
+                    }}
+                    className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+                      periodPreset === p.id
+                        ? "bg-violet-700 text-white shadow-xs"
+                        : "border border-slate-200 bg-slate-50/80 text-slate-700 hover:bg-slate-100"
+                    }`}
+                  >
+                    <Calendar className="h-3.5 w-3.5" />
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-end gap-2 text-xs">
+                <label className="block">
+                  <span className="mb-1 block text-[11px] font-bold text-slate-600">Data Inicial</span>
+                  <input
+                    type="date"
+                    data-testid="pdv-history-start-date"
+                    value={customStartDate}
+                    onChange={(e) => {
+                      setPeriodPreset("custom");
+                      setCustomStartDate(e.target.value);
+                    }}
+                    className="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="mb-1 block text-[11px] font-bold text-slate-600">Data Final</span>
+                  <input
+                    type="date"
+                    data-testid="pdv-history-end-date"
+                    value={customEndDate}
+                    onChange={(e) => {
+                      setPeriodPreset("custom");
+                      setCustomEndDate(e.target.value);
+                    }}
+                    className="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800"
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  data-testid="pdv-history-search-btn"
+                  onClick={() => {
+                    setHistoryPage(1);
+                    void loadHistory({ page: 1 });
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-violet-700 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-violet-800"
+                >
+                  <Search className="h-3.5 w-3.5" />
+                  Pesquisar
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="pdv-history-clear-btn"
+                  onClick={handleResetHistoryFilters}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  Limpar
+                </button>
+              </div>
+            </div>
+
+            {/* Row 2: Unified Search + 5 Inline Dropdown/Filter Controls */}
+            <div className="grid gap-2.5 text-xs lg:grid-cols-12 items-end">
+              <div className="lg:col-span-5">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                  <input
+                    data-testid="pdv-history-search-input"
+                    value={historySearch}
+                    onChange={(e) => setHistorySearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        setHistoryPage(1);
+                        void loadHistory({ page: 1 });
+                      }
+                    }}
+                    placeholder="Pesquisar por Nº da Venda, Cliente, CPF ou Produto..."
+                    className="w-full rounded-xl border border-slate-300 bg-white py-2 pl-9 pr-8 text-xs text-slate-800 focus:border-violet-500 focus:outline-none"
+                  />
+                  {historySearch && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHistorySearch("");
+                        setHistoryPage(1);
+                        void loadHistory({ search: "", page: 1 });
+                      }}
+                      className="absolute right-2.5 top-2 rounded p-0.5 text-slate-400 hover:text-slate-700"
+                      title="Limpar busca"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid gap-2 sm:grid-cols-5 lg:col-span-7">
+                <label className="block">
+                  <span className="mb-1 block text-[11px] font-bold text-slate-600">Cliente</span>
+                  <select
+                    value={filterCustomer}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setFilterCustomer(val);
+                      setHistoryPage(1);
+                      void loadHistory({ customer: val, page: 1 });
+                    }}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-800"
+                  >
+                    <option value="all">Todos</option>
+                    {(historyData?.customers ?? []).map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block">
+                  <span className="mb-1 block text-[11px] font-bold text-slate-600">CPF</span>
+                  <input
+                    value={filterCpf}
+                    onChange={(e) => setFilterCpf(formatCpfMask(e.target.value))}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        setHistoryPage(1);
+                        void loadHistory({ page: 1 });
+                      }
+                    }}
+                    placeholder="Todos"
+                    className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-mono text-xs text-slate-800"
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="mb-1 block text-[11px] font-bold text-slate-600">Pagamento</span>
+                  <select
+                    value={filterPayment}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setFilterPayment(val);
+                      setHistoryPage(1);
+                      void loadHistory({ payment: val, page: 1 });
+                    }}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-800"
+                  >
+                    <option value="all">Todos</option>
+                    <option value="Pix">PIX</option>
+                    <option value="Card">Cartão</option>
+                    <option value="CreditCard">Cartão Crédito</option>
+                    <option value="DebitCard">Cartão Débito</option>
+                    <option value="Cash">Dinheiro</option>
+                    <option value="MealVoucher">Vale Refeição</option>
+                    <option value="Online">Online</option>
+                    <option value="multi">Múltiplos</option>
+                  </select>
+                </label>
+
+                <label className="block">
+                  <span className="mb-1 block text-[11px] font-bold text-slate-600">Operador</span>
+                  <select
+                    value={filterOperator}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setFilterOperator(val);
+                      setHistoryPage(1);
+                      void loadHistory({ operator: val, page: 1 });
+                    }}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-800"
+                  >
+                    <option value="all">Todos</option>
+                    {(historyData?.operators ?? []).map((op) => (
+                      <option key={op} value={op}>
+                        {op}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block">
+                  <span className="mb-1 block text-[11px] font-bold text-slate-600">Status</span>
+                  <select
+                    value={filterStatus}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setFilterStatus(val);
+                      setHistoryPage(1);
+                      void loadHistory({ status: val, page: 1 });
+                    }}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-800"
+                  >
+                    <option value="all">Todos</option>
+                    <option value="Settled">Concluída</option>
+                    <option value="Cancelled">Cancelada</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+          </section>
+
+          {/* 4 KPI Summary Cards matching screenshot */}
+          <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4">
             <div
               data-testid="pdv-history-kpi-sales"
-              className="flex items-center justify-between rounded-2xl border border-violet-200/80 bg-gradient-to-br from-violet-50 to-white p-4 shadow-xs"
+              className="flex items-center justify-between rounded-2xl border border-violet-200/80 bg-gradient-to-br from-violet-50/90 to-white px-4 py-3.5 shadow-xs"
             >
               <div className="flex items-center gap-3">
                 <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-violet-100 text-violet-700">
                   <ShoppingCart className="h-5 w-5" />
                 </div>
                 <div>
-                  <div className="text-2xl font-black text-slate-900">
+                  <div className="text-xs font-semibold text-slate-600">Total de Vendas</div>
+                  <div className="text-2xl font-black tracking-tight text-slate-900">
                     {historyData?.summary.totalSales ?? 0}
                   </div>
-                  <div className="text-xs font-semibold text-slate-600">Total de Vendas</div>
                 </div>
               </div>
               {(() => {
@@ -1996,9 +2307,7 @@ export default function PdvPage() {
                   historyData?.summary.previousTotalSales
                 );
                 return delta ? (
-                  <span
-                    className={`text-xs font-bold ${delta.positive ? "text-emerald-700" : "text-rose-600"}`}
-                  >
+                  <span className={`shrink-0 whitespace-nowrap text-xs font-bold ${delta.positive ? "text-emerald-700" : "text-rose-600"}`}>
                     {delta.text}
                   </span>
                 ) : null;
@@ -2007,18 +2316,16 @@ export default function PdvPage() {
 
             <div
               data-testid="pdv-history-kpi-revenue"
-              className="flex items-center justify-between rounded-2xl border border-emerald-200/80 bg-gradient-to-br from-emerald-50 to-white p-4 shadow-xs"
+              className="flex items-center justify-between gap-2 rounded-2xl border border-emerald-200/80 bg-gradient-to-br from-emerald-50/90 to-white px-4 py-3.5 shadow-xs"
             >
-              <div className="flex items-center gap-3">
-                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-100 text-emerald-700">
                   <DollarSign className="h-5 w-5" />
                 </div>
-                <div>
-                  <div className="text-2xl font-black text-slate-900">
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-semibold text-slate-600">Faturamento do Período</div>
+                  <div className="whitespace-nowrap text-xl font-black tracking-tight text-slate-900 xl:text-2xl">
                     {brl(historyData?.summary.totalRevenue ?? 0)}
-                  </div>
-                  <div className="text-xs font-semibold text-slate-600">
-                    Faturamento ({historyData?.summary.periodLabel ?? "Hoje"})
                   </div>
                 </div>
               </div>
@@ -2028,9 +2335,7 @@ export default function PdvPage() {
                   historyData?.summary.previousTotalRevenue
                 );
                 return delta ? (
-                  <span
-                    className={`text-xs font-bold ${delta.positive ? "text-emerald-700" : "text-rose-600"}`}
-                  >
+                  <span className={`shrink-0 whitespace-nowrap text-xs font-bold ${delta.positive ? "text-emerald-700" : "text-rose-600"}`}>
                     {delta.text}
                   </span>
                 ) : null;
@@ -2039,17 +2344,17 @@ export default function PdvPage() {
 
             <div
               data-testid="pdv-history-kpi-ticket"
-              className="flex items-center justify-between rounded-2xl border border-sky-200/80 bg-gradient-to-br from-sky-50 to-white p-4 shadow-xs"
+              className="flex items-center justify-between gap-2 rounded-2xl border border-sky-200/80 bg-gradient-to-br from-sky-50/90 to-white px-4 py-3.5 shadow-xs"
             >
-              <div className="flex items-center gap-3">
-                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-sky-100 text-sky-700">
-                  <TrendingUp className="h-5 w-5" />
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-sky-100 text-sky-600">
+                  <BarChart3 className="h-5 w-5" />
                 </div>
-                <div>
-                  <div className="text-2xl font-black text-slate-900">
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-semibold text-slate-600">Ticket Médio</div>
+                  <div className="whitespace-nowrap text-xl font-black tracking-tight text-slate-900 xl:text-2xl">
                     {brl(historyData?.summary.averageTicket ?? 0)}
                   </div>
-                  <div className="text-xs font-semibold text-slate-600">Ticket Médio</div>
                 </div>
               </div>
               {(() => {
@@ -2058,9 +2363,7 @@ export default function PdvPage() {
                   historyData?.summary.previousAverageTicket
                 );
                 return delta ? (
-                  <span
-                    className={`text-xs font-bold ${delta.positive ? "text-emerald-700" : "text-rose-600"}`}
-                  >
+                  <span className={`shrink-0 whitespace-nowrap text-xs font-bold ${delta.positive ? "text-emerald-700" : "text-rose-600"}`}>
                     {delta.text}
                   </span>
                 ) : null;
@@ -2069,17 +2372,17 @@ export default function PdvPage() {
 
             <div
               data-testid="pdv-history-kpi-cancelled"
-              className="flex items-center justify-between rounded-2xl border border-rose-200/80 bg-gradient-to-br from-rose-50 to-white p-4 shadow-xs"
+              className="flex items-center justify-between gap-2 rounded-2xl border border-rose-200/80 bg-gradient-to-br from-rose-50/90 to-white px-4 py-3.5 shadow-xs"
             >
-              <div className="flex items-center gap-3">
-                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-rose-100 text-rose-600">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-rose-100 text-rose-600">
                   <Ban className="h-5 w-5" />
                 </div>
-                <div>
-                  <div className="text-2xl font-black text-slate-900">
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-semibold text-slate-600">Vendas Canceladas</div>
+                  <div className="whitespace-nowrap text-xl font-black tracking-tight text-slate-900 xl:text-2xl">
                     {historyData?.summary.cancelledCount ?? 0}
                   </div>
-                  <div className="text-xs font-semibold text-slate-600">Vendas Canceladas</div>
                 </div>
               </div>
               {(() => {
@@ -2088,349 +2391,252 @@ export default function PdvPage() {
                   historyData?.summary.previousCancelledCount
                 );
                 return delta ? (
-                  <span className="text-xs font-bold text-rose-600">{delta.text}</span>
+                  <span className="shrink-0 whitespace-nowrap text-xs font-bold text-rose-600">{delta.text}</span>
                 ) : null;
               })()}
             </div>
           </div>
 
-          {/* Filter Bar + Period Presets (Hoje | Últimos 7 dias | Este mês | Personalizado) */}
-          <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-            <div className="mb-3 flex flex-wrap items-center gap-2 border-b border-slate-100 pb-3 text-xs">
-              <span className="inline-flex items-center gap-1 font-bold text-slate-700">
-                <Calendar className="h-3.5 w-3.5 text-violet-700" /> Filtro de Período:
-              </span>
-              {(
-                [
-                  { id: "today", label: "Hoje", testId: "pdv-history-period-today" },
-                  { id: "last_7_days", label: "Últimos 7 dias", testId: "pdv-history-period-7d" },
-                  { id: "this_month", label: "Este mês", testId: "pdv-history-period-month" },
-                  { id: "custom", label: "Personalizado", testId: "pdv-history-period-custom" },
-                ] as const
-              ).map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  data-testid={p.testId}
-                  onClick={() => {
-                    setPeriodPreset(p.id);
-                    setHistoryPage(1);
-                    void loadHistory({ preset: p.id, page: 1 });
-                  }}
-                  className={`rounded-full px-3 py-1 font-bold transition ${
-                    periodPreset === p.id
-                      ? "bg-violet-700 text-white shadow-xs"
-                      : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
-                  }`}
-                >
-                  {p.label}
-                </button>
-              ))}
-              {periodPreset === "custom" && (
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <input
-                    type="date"
-                    value={customStartDate}
-                    onChange={(e) => setCustomStartDate(e.target.value)}
-                    className="rounded-lg border border-slate-300 px-2.5 py-1 font-mono text-xs"
-                  />
-                  <span className="text-slate-400">~</span>
-                  <input
-                    type="date"
-                    value={customEndDate}
-                    onChange={(e) => setCustomEndDate(e.target.value)}
-                    className="rounded-lg border border-slate-300 px-2.5 py-1 font-mono text-xs"
-                  />
+          {/* Main Workspace: Left (Dynamic Chart + Table) | Right (Detalhes da Venda) */}
+          <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_316px] xl:grid-cols-[minmax(0,1fr)_360px] items-start">
+            {/* Left Column: Chart + Table */}
+            <div className="min-w-0 space-y-4">
+              <SalesHistoryChart
+                points={historyData?.dailySeries ?? []}
+                loading={historyLoading}
+              />
+
+              {/* Vendas Realizadas Card */}
+              <section className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-3">
+                  <div className="flex items-center gap-2">
+                    <List className="h-4 w-4 text-violet-700" />
+                    <h3 className="text-sm font-extrabold text-slate-900">Vendas Realizadas</h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void loadHistory()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${historyLoading ? "animate-spin" : ""}`} />
+                    Atualizar
+                  </button>
                 </div>
-              )}
-            </div>
 
-            <div className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-12">
-              <label className="lg:col-span-3 block">
-                <span className="mb-1 block font-bold text-slate-700">Cliente / Cupom</span>
-                <div className="relative">
-                  <UserIcon className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
-                  <input
-                    value={filterCustomer}
-                    onChange={(e) => setFilterCustomer(e.target.value)}
-                    placeholder="Nome do cliente ou nº venda..."
-                    className="w-full rounded-lg border border-slate-300 py-2 pl-8 pr-2.5"
-                  />
-                </div>
-              </label>
-
-              <label className="lg:col-span-2 block">
-                <span className="mb-1 block font-bold text-slate-700">CPF</span>
-                <input
-                  value={filterCpf}
-                  onChange={(e) => setFilterCpf(formatCpfMask(e.target.value))}
-                  placeholder="000.000.000-00"
-                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-mono"
-                />
-              </label>
-
-              <label className="lg:col-span-2 block">
-                <span className="mb-1 block font-bold text-slate-700">Forma de Pagamento</span>
-                <select
-                  value={filterPayment}
-                  onChange={(e) => setFilterPayment(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2"
-                >
-                  <option value="all">Todas</option>
-                  <option value="Pix">PIX</option>
-                  <option value="Cash">Dinheiro</option>
-                  <option value="CreditCard">Cartão Crédito</option>
-                  <option value="DebitCard">Cartão Débito</option>
-                  <option value="MealVoucher">Vale Refeição</option>
-                  <option value="multi">Múltiplos</option>
-                </select>
-              </label>
-
-              <label className="lg:col-span-2 block">
-                <span className="mb-1 block font-bold text-slate-700">Operador</span>
-                <select
-                  value={filterOperator}
-                  onChange={(e) => setFilterOperator(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2"
-                >
-                  <option value="all">Todos</option>
-                  {(historyData?.operators ?? []).map((op) => (
-                    <option key={op} value={op}>
-                      {op}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="lg:col-span-1 block">
-                <span className="mb-1 block font-bold text-slate-700">Status</span>
-                <select
-                  value={filterStatus}
-                  onChange={(e) => setFilterStatus(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2"
-                >
-                  <option value="all">Todos</option>
-                  <option value="Settled">Concluída</option>
-                  <option value="Cancelled">Cancelada</option>
-                </select>
-              </label>
-
-              <div className="flex items-end gap-2 lg:col-span-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHistoryPage(1);
-                    void loadHistory({ page: 1 });
-                  }}
-                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-violet-700 px-3 py-2 font-bold text-white hover:bg-violet-800"
-                >
-                  <Search className="h-3.5 w-3.5" /> Buscar
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void loadHistory()}
-                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-semibold text-slate-700 hover:bg-slate-50"
-                >
-                  <RefreshCw className={`h-3.5 w-3.5 ${historyLoading ? "animate-spin" : ""}`} /> Atualizar
-                </button>
-              </div>
-            </div>
-          </section>
-
-          {/* Split Master Table + Sale Details Panel */}
-          <div className="grid gap-5 lg:grid-cols-12">
-            {/* Sales History Paginated Table */}
-            <section className="rounded-2xl border border-slate-200 bg-white shadow-sm lg:col-span-8">
-              <div className="overflow-x-auto">
-                <table data-testid="pdv-history-table" className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-bold text-slate-600">
-                      <th className="px-4 py-3">Venda Nº</th>
-                      <th className="px-3 py-3">Data/Hora</th>
-                      <th className="px-3 py-3">Cliente</th>
-                      <th className="px-3 py-3">CPF</th>
-                      <th className="px-3 py-3">Pagamento</th>
-                      <th className="px-3 py-3 text-right">Valor</th>
-                      <th className="px-3 py-3">Status</th>
-                      <th className="px-3 py-3">Operador</th>
-                      <th className="px-4 py-3 text-right">Ações</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {(historyData?.items ?? []).length === 0 ? (
-                      <tr>
-                        <td colSpan={9} className="px-4 py-10 text-center text-slate-500">
-                          {historyLoading
-                            ? "Carregando vendas do período..."
-                            : "Nenhuma venda encontrada para os filtros selecionados."}
-                        </td>
+                <div className="overflow-x-auto">
+                  <table data-testid="pdv-history-table" className="w-full text-left text-[11px]">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50/70 text-[10px] font-bold text-slate-600">
+                        <th className="px-2 py-2.5 whitespace-nowrap">Venda Nº</th>
+                        <th className="px-1 py-2.5 whitespace-nowrap">Data/Hora</th>
+                        <th className="px-1.5 py-2.5">Cliente</th>
+                        <th className="px-1 py-2.5 whitespace-nowrap">CPF</th>
+                        <th className="px-1 py-2.5 whitespace-nowrap">Pagamento</th>
+                        <th className="px-1 py-2.5 text-right whitespace-nowrap">Valor</th>
+                        <th className="px-1 py-2.5 whitespace-nowrap">Status</th>
+                        <th className="px-1 py-2.5 whitespace-nowrap">Operador</th>
+                        <th className="px-2 py-2.5 text-right whitespace-nowrap">Ações</th>
                       </tr>
-                    ) : (
-                      (historyData?.items ?? []).map((sale) => {
-                        const isSelected = selectedSale?.id === sale.id;
-                        const isCancelled = sale.status === "Cancelled";
-                        return (
-                          <tr
-                            key={sale.id}
-                            onClick={() => setSelectedSale(sale)}
-                            className={`cursor-pointer transition ${
-                              isSelected ? "bg-violet-50/70" : "hover:bg-slate-50"
-                            }`}
-                          >
-                            <td className="px-4 py-3 whitespace-nowrap font-mono font-bold text-slate-900">
-                              #{sale.receiptNumber}
-                            </td>
-                            <td className="px-3 py-3 whitespace-nowrap text-slate-600">
-                              {new Date(sale.settledAtUtc).toLocaleString("pt-BR", {
-                                dateStyle: "short",
-                                timeStyle: "short",
-                              })}
-                            </td>
-                            <td className="px-3 py-3 font-semibold text-slate-800">{sale.customerName}</td>
-                            <td className="px-3 py-3 whitespace-nowrap font-mono text-slate-500">{sale.customerCpf || "-"}</td>
-                            <td className="px-3 py-3 whitespace-nowrap">
-                              {sale.payments.length > 1 ? (
-                                <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-bold text-indigo-700">
-                                  Múltiplos ({sale.payments.length})
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(historyData?.items ?? []).length === 0 ? (
+                        <tr>
+                          <td colSpan={9} className="px-4 py-10 text-center text-slate-500">
+                            {historyLoading
+                              ? "Carregando vendas do período..."
+                              : "Nenhuma venda encontrada para os filtros selecionados."}
+                          </td>
+                        </tr>
+                      ) : (
+                        (historyData?.items ?? []).map((sale) => {
+                          const isSelected = selectedSale?.id === sale.id;
+                          const isCancelled = sale.status === "Cancelled";
+                          const cleanReceipt = sale.receiptNumber.replace(/^#+/, "");
+                          return (
+                            <tr
+                              key={sale.id}
+                              onClick={() => setSelectedSale(sale)}
+                              className={`cursor-pointer transition ${
+                                isSelected ? "bg-violet-50/75" : "hover:bg-slate-50/90"
+                              }`}
+                            >
+                              <td className="px-2 py-2.5 whitespace-nowrap font-mono font-extrabold text-slate-900">
+                                #{cleanReceipt}
+                              </td>
+                              <td className="px-1 py-2.5 whitespace-nowrap text-slate-600">
+                                {new Date(sale.settledAtUtc).toLocaleDateString("pt-BR", {
+                                  day: "2-digit",
+                                  month: "2-digit",
+                                })}{" "}
+                                {new Date(sale.settledAtUtc).toLocaleTimeString("pt-BR", {
+                                  hour: "2-digit",
+                                  minute: "2-digit",
+                                })}
+                              </td>
+                              <td className="max-w-[100px] truncate px-1.5 py-2.5 font-semibold text-slate-800" title={sale.customerName}>
+                                {sale.customerName}
+                              </td>
+                              <td className="max-w-[68px] truncate px-1 py-2.5 whitespace-nowrap font-mono text-[10px] text-slate-500" title={sale.customerCpf || "-"}>
+                                {sale.customerCpf || "-"}
+                              </td>
+                              <td className="px-1 py-2.5 whitespace-nowrap">
+                                {sale.payments.length > 1 ? (
+                                  <span className="rounded-lg bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 ring-1 ring-indigo-200/70">
+                                    Múltiplos ({sale.payments.length})
+                                  </span>
+                                ) : sale.payments[0] ? (
+                                  <PaymentBadge method={sale.payments[0].method} />
+                                ) : (
+                                  "-"
+                                )}
+                              </td>
+                              <td className="px-1 py-2.5 whitespace-nowrap text-right font-mono font-extrabold text-slate-900">
+                                {brl(sale.netAmount)}
+                              </td>
+                              <td className="px-1 py-2.5 whitespace-nowrap">
+                                {isCancelled ? (
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                                    <span className="h-1.5 w-1.5 rounded-full bg-rose-600" />
+                                    Cancelada
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
+                                    Concluída
+                                  </span>
+                                )}
+                              </td>
+                              <td className="max-w-[84px] truncate px-1 py-2.5 whitespace-nowrap" title={sale.operatorName}>
+                                <span className="inline-flex items-center gap-1 font-semibold text-slate-700">
+                                  <UserIcon className="h-3 w-3 shrink-0 text-violet-700" />
+                                  <span className="truncate">{sale.operatorName}</span>
                                 </span>
-                              ) : sale.payments[0] ? (
-                                <PaymentBadge method={sale.payments[0].method} />
-                              ) : (
-                                "-"
-                              )}
-                            </td>
-                            <td className="px-3 py-3 whitespace-nowrap text-right font-mono font-bold text-slate-900">
-                              {brl(sale.netAmount)}
-                            </td>
-                            <td className="px-3 py-3">
-                              {isCancelled ? (
-                                <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-bold text-rose-700">
-                                  <span className="h-1.5 w-1.5 rounded-full bg-rose-600" />
-                                  Cancelada
-                                </span>
-                              ) : (
-                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
-                                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-600" />
-                                  Concluída
-                                </span>
-                              )}
-                            </td>
-                            <td className="px-3 py-3 text-slate-700">{sale.operatorName}</td>
-                            <td className="px-4 py-3 text-right">
-                              <div className="inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedSale(sale)}
-                                  className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-violet-700"
-                                  title="Ver detalhes"
-                                >
-                                  <Eye className="h-3.5 w-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setReceiptModalSale(buildReceiptFromHistory(sale))}
-                                  className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-violet-700"
-                                  title="Visualizar comprovante"
-                                >
-                                  <Printer className="h-3.5 w-3.5" />
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Pagination Footer */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 text-xs text-slate-600">
-                <div>
-                  Mostrando{" "}
-                  <span className="font-bold text-slate-900">
-                    {historyData && historyData.totalCount > 0
-                      ? (historyData.page - 1) * historyData.pageSize + 1
-                      : 0}
-                  </span>{" "}
-                  a{" "}
-                  <span className="font-bold text-slate-900">
-                    {historyData
-                      ? Math.min(historyData.page * historyData.pageSize, historyData.totalCount)
-                      : 0}
-                  </span>{" "}
-                  de <span className="font-bold text-slate-900">{historyData?.totalCount ?? 0}</span> vendas
+                              </td>
+                              <td className="px-2 py-2.5 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedSale(sale)}
+                                    className="rounded-lg p-1 text-violet-700 hover:bg-violet-50"
+                                    title="Ver detalhes"
+                                  >
+                                    <Eye className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setReceiptModalSale(buildReceiptFromHistory(sale))}
+                                    className="rounded-lg p-1 text-violet-700 hover:bg-violet-50"
+                                    title="Visualizar comprovante"
+                                  >
+                                    <Printer className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isCancelled}
+                                    onClick={() => setCancelTargetSale(sale)}
+                                    className="rounded-lg p-1 text-slate-500 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-35"
+                                    title={isCancelled ? "Venda cancelada" : "Cancelar venda"}
+                                  >
+                                    <MoreVertical className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
                 </div>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    disabled={(historyData?.page ?? 1) <= 1}
-                    onClick={() => setHistoryPage(1)}
-                    className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-100 disabled:opacity-40"
-                  >
-                    <ChevronsLeft className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={(historyData?.page ?? 1) <= 1}
-                    onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
-                    className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-100 disabled:opacity-40"
-                  >
-                    <ChevronLeft className="h-3.5 w-3.5" />
-                  </button>
-                  {Array.from({ length: Math.min(5, historyData?.totalPages ?? 1) }, (_, idx) => {
-                    const pNum = idx + 1;
-                    const active = (historyData?.page ?? 1) === pNum;
-                    return (
-                      <button
-                        key={pNum}
-                        type="button"
-                        onClick={() => setHistoryPage(pNum)}
-                        className={`h-7 min-w-[28px] rounded-lg px-2 font-bold ${
-                          active
-                            ? "bg-violet-700 text-white"
-                            : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
-                        }`}
-                      >
-                        {pNum}
-                      </button>
-                    );
-                  })}
-                  <button
-                    type="button"
-                    disabled={(historyData?.page ?? 1) >= (historyData?.totalPages ?? 1)}
-                    onClick={() => setHistoryPage((p) => Math.min(historyData?.totalPages ?? 1, p + 1))}
-                    className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-100 disabled:opacity-40"
-                  >
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={(historyData?.page ?? 1) >= (historyData?.totalPages ?? 1)}
-                    onClick={() => setHistoryPage(historyData?.totalPages ?? 1)}
-                    className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-100 disabled:opacity-40"
-                  >
-                    <ChevronsRight className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </div>
-            </section>
 
-            {/* Right Column: Detalhes da Venda Panel */}
+                {/* Pagination Footer */}
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 px-4 py-3 text-xs text-slate-600">
+                  <div>
+                    Mostrando{" "}
+                    <span className="font-bold text-slate-900">
+                      {historyData && historyData.totalCount > 0
+                        ? (historyData.page - 1) * historyData.pageSize + 1
+                        : 0}
+                    </span>{" "}
+                    a{" "}
+                    <span className="font-bold text-slate-900">
+                      {historyData
+                        ? Math.min(historyData.page * historyData.pageSize, historyData.totalCount)
+                        : 0}
+                    </span>{" "}
+                    de <span className="font-bold text-slate-900">{historyData?.totalCount ?? 0}</span> vendas
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={(historyData?.page ?? 1) <= 1}
+                      onClick={() => setHistoryPage(1)}
+                      className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-100 disabled:opacity-40"
+                    >
+                      <ChevronsLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={(historyData?.page ?? 1) <= 1}
+                      onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
+                      className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-100 disabled:opacity-40"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </button>
+                    {Array.from({ length: Math.min(5, historyData?.totalPages ?? 1) }, (_, idx) => {
+                      const pNum = idx + 1;
+                      const active = (historyData?.page ?? 1) === pNum;
+                      return (
+                        <button
+                          key={pNum}
+                          type="button"
+                          onClick={() => setHistoryPage(pNum)}
+                          className={`h-7 min-w-[28px] rounded-lg px-2 font-bold ${
+                            active
+                              ? "bg-violet-700 text-white"
+                              : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                          }`}
+                        >
+                          {pNum}
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      disabled={(historyData?.page ?? 1) >= (historyData?.totalPages ?? 1)}
+                      onClick={() => setHistoryPage((p) => Math.min(historyData?.totalPages ?? 1, p + 1))}
+                      className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-100 disabled:opacity-40"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={(historyData?.page ?? 1) >= (historyData?.totalPages ?? 1)}
+                      onClick={() => setHistoryPage(historyData?.totalPages ?? 1)}
+                      className="rounded-lg border border-slate-200 p-1.5 hover:bg-slate-100 disabled:opacity-40"
+                    >
+                      <ChevronsRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </section>
+            </div>
+
+            {/* Right Column: Detalhes da Venda Panel matching screenshot */}
             <aside
               data-testid="pdv-history-details"
-              className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm lg:col-span-4"
+              className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-sm"
             >
-              <div className="flex items-center justify-between bg-violet-900 px-4 py-3 text-white">
-                <div className="flex items-center gap-2 font-extrabold text-sm">
-                  <ShoppingCart className="h-4 w-4" />
+              <div className="flex items-center justify-between bg-gradient-to-r from-violet-800 to-purple-800 px-4 py-3 text-white">
+                <div className="flex items-center gap-2 text-sm font-extrabold">
+                  <ReceiptText className="h-4 w-4" />
                   Detalhes da Venda
                 </div>
                 {selectedSale && (
                   <button
                     type="button"
                     onClick={() => setSelectedSale(null)}
-                    className="rounded p-0.5 text-violet-200 hover:bg-violet-800 hover:text-white"
+                    className="rounded p-0.5 text-violet-200 hover:bg-violet-700 hover:text-white"
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -2442,83 +2648,127 @@ export default function PdvPage() {
                   Clique em uma venda na tabela ao lado para visualizar os itens, pagamento e comprovante.
                 </div>
               ) : (
-                <div className="space-y-4 p-4 text-xs">
-                  <div className="grid grid-cols-3 gap-2 border-b border-slate-100 pb-3">
-                    <div>
+                <div className="space-y-3.5 p-4 text-xs">
+                  {/* Meta Header */}
+                  <div className="grid grid-cols-12 gap-2 border-b border-slate-100 pb-3">
+                    <div className="col-span-3">
                       <div className="text-[11px] text-slate-500">Venda Nº</div>
                       <div className="font-mono text-sm font-extrabold text-slate-900">
-                        #{selectedSale.receiptNumber}
+                        #{selectedSale.receiptNumber.replace(/^#+/, "")}
                       </div>
                     </div>
-                    <div>
+                    <div className="col-span-5">
                       <div className="text-[11px] text-slate-500">Data/Hora</div>
-                      <div className="font-semibold text-slate-800">
-                        {new Date(selectedSale.settledAtUtc).toLocaleString("pt-BR", {
-                          dateStyle: "short",
-                          timeStyle: "short",
+                      <div className="whitespace-nowrap font-semibold text-slate-800">
+                        {new Date(selectedSale.settledAtUtc).toLocaleDateString("pt-BR")} -{" "}
+                        {new Date(selectedSale.settledAtUtc).toLocaleTimeString("pt-BR", {
+                          hour: "2-digit",
+                          minute: "2-digit",
                         })}
                       </div>
                     </div>
-                    <div>
+                    <div className="col-span-4 min-w-0">
                       <div className="text-[11px] text-slate-500">Operador</div>
-                      <div className="font-semibold text-slate-800">{selectedSale.operatorName}</div>
+                      <div className="flex items-center gap-1 font-semibold text-slate-800">
+                        <UserIcon className="h-3 w-3 shrink-0 text-violet-700" />
+                        <span className="truncate">{selectedSale.operatorName}</span>
+                      </div>
                     </div>
                   </div>
 
-                  {/* Customer & CPF Block */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                  {/* Customer, CPF & Paid Badge Row */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-slate-50/80 px-3 py-2.5">
                     <div>
                       <div className="text-[11px] text-slate-500">Cliente</div>
-                      <div className="font-bold text-slate-900">{selectedSale.customerName}</div>
+                      <div className="inline-flex items-center gap-1 font-bold text-slate-900">
+                        <UserIcon className="h-3 w-3 text-violet-700" />
+                        {selectedSale.customerName}
+                      </div>
                     </div>
                     <div>
                       <div className="text-[11px] text-slate-500">CPF</div>
                       <div className="font-mono font-semibold text-slate-800">
-                        {selectedSale.customerCpf || "Não informado"}
+                        {selectedSale.customerCpf || "-"}
                       </div>
                     </div>
-                    {selectedSale.customerCpf && (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[10px] font-bold text-emerald-800">
-                        <CheckCircle2 className="h-3 w-3" /> Informado
-                      </span>
-                    )}
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                        selectedSale.status === "Cancelled"
+                          ? "bg-rose-100 text-rose-700"
+                          : "bg-emerald-100 text-emerald-700"
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          selectedSale.status === "Cancelled" ? "bg-rose-600" : "bg-emerald-600"
+                        }`}
+                      />
+                      {selectedSale.status === "Cancelled" ? "Cancelada" : "Pago"}
+                    </span>
                   </div>
 
-                  {/* Products Snapshot Table */}
+                  {/* Products Table with Thumbnails, Unit Price, Total */}
                   <div>
-                    <div className="mb-2 font-extrabold text-slate-800">Produtos</div>
+                    <div className="mb-2 flex items-center gap-1.5 font-extrabold text-slate-800">
+                      <ShoppingCart className="h-3.5 w-3.5 text-violet-700" />
+                      Produtos
+                    </div>
                     {(() => {
                       const items = parseSnapshotItems(selectedSale.itemsSnapshotJson);
                       if (items.length === 0) {
                         return (
-                          <div className="rounded-lg border border-dashed border-slate-200 p-3 text-center text-[11px] text-slate-500">
-                            Venda registrada via pedido ou sem detalhamento de itens armazenado.
+                          <div className="rounded-xl border border-dashed border-slate-200 p-3 text-center text-[11px] text-slate-500">
+                            Venda sem detalhamento de itens armazenado.
                           </div>
                         );
                       }
                       return (
-                        <div className="space-y-2 rounded-xl border border-slate-100 bg-slate-50/50 p-2.5">
+                        <div className="space-y-2 rounded-xl border border-slate-200/80 bg-white p-2.5">
                           <div className="grid grid-cols-12 text-[10px] font-bold text-slate-500">
                             <span className="col-span-6">Produto</span>
-                            <span className="col-span-2 text-center">Qtd.</span>
-                            <span className="col-span-4 text-right">Valor Total</span>
+                            <span className="col-span-1 text-center">Qtd.</span>
+                            <span className="col-span-2 text-right">Valor Unit.</span>
+                            <span className="col-span-3 text-right">Valor Total</span>
                           </div>
-                          {items.map((it) => (
-                            <div
-                              key={it.id}
-                              className="grid grid-cols-12 items-center border-t border-slate-100 pt-2"
-                            >
-                              <div className="col-span-6 truncate pr-2 font-semibold text-slate-900">
-                                {it.title}
+                          {items.map((it) => {
+                            const thumbUrl = resolveMediaUrl(it.imgSrc);
+                            const unitVal = it.unitPrice > 0 ? it.unitPrice : it.quantity > 0 ? it.total / it.quantity : 0;
+                            return (
+                              <div
+                                key={it.id}
+                                className="grid grid-cols-12 items-center gap-1 border-t border-slate-100 pt-2"
+                              >
+                                <div className="col-span-6 flex items-center gap-2 min-w-0 pr-1">
+                                  {thumbUrl ? (
+                                    <img
+                                      src={thumbUrl}
+                                      alt={it.title}
+                                      className="h-7 w-7 shrink-0 rounded-lg border border-slate-200 object-cover"
+                                    />
+                                  ) : (
+                                    <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-violet-100 text-violet-700">
+                                      <Package className="h-3.5 w-3.5" />
+                                    </div>
+                                  )}
+                                  <div className="min-w-0">
+                                    <div className="truncate font-semibold text-slate-900">{it.title}</div>
+                                    {it.detail && (
+                                      <div className="truncate text-[10px] text-slate-500">{it.detail}</div>
+                                    )}
+                                  </div>
+                                </div>
+                                <div className="col-span-1 text-center font-mono text-slate-700">
+                                  {it.quantity}
+                                </div>
+                                <div className="col-span-2 text-right font-mono text-[11px] text-slate-600">
+                                  {brl(unitVal)}
+                                </div>
+                                <div className="col-span-3 text-right font-mono font-bold text-slate-900">
+                                  {brl(it.total)}
+                                </div>
                               </div>
-                              <div className="col-span-2 text-center font-mono text-slate-700">
-                                {it.quantity}
-                              </div>
-                              <div className="col-span-4 text-right font-mono font-bold text-slate-900">
-                                {brl(it.total)}
-                              </div>
-                            </div>
-                          ))}
+                            );
+                          })}
                         </div>
                       );
                     })()}
@@ -2536,66 +2786,74 @@ export default function PdvPage() {
                         {brl(selectedSale.discountAmount)}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between rounded-xl bg-emerald-50 px-3 py-2">
-                      <span className="font-extrabold text-emerald-950">Total da Venda</span>
-                      <span className="font-mono text-base font-black text-emerald-700">
+                    <div className="flex items-center justify-between rounded-xl bg-emerald-50/90 px-3 py-2.5">
+                      <span className="text-sm font-extrabold text-emerald-950">Total da Venda</span>
+                      <span className="font-mono text-xl font-black text-emerald-700">
                         {brl(selectedSale.netAmount)}
                       </span>
                     </div>
                   </div>
 
-                  {/* Payments */}
-                  <div className="space-y-1.5 border-t border-slate-100 pt-3">
-                    <div className="font-extrabold text-slate-800">Pagamento</div>
+                  {/* Pagamento Section */}
+                  <div className="space-y-2 border-t border-slate-100 pt-3">
+                    <div className="flex items-center gap-1.5 font-extrabold text-slate-800">
+                      <ShoppingCart className="h-3.5 w-3.5 text-violet-700" />
+                      Pagamento
+                    </div>
                     {selectedSale.payments.map((p, idx) => (
-                      <div key={idx} className="flex items-center justify-between rounded-lg bg-slate-50 px-2.5 py-2">
+                      <div key={idx} className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2">
                         <PaymentBadge method={p.method} />
-                        <span className="font-mono font-bold text-slate-900">{brl(p.amount)}</span>
+                        <span className="font-mono font-extrabold text-slate-900">{brl(p.amount)}</span>
                         <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
                             selectedSale.status === "Cancelled"
                               ? "bg-rose-100 text-rose-700"
                               : "bg-emerald-100 text-emerald-700"
                           }`}
                         >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              selectedSale.status === "Cancelled" ? "bg-rose-600" : "bg-emerald-600"
+                            }`}
+                          />
                           {selectedSale.status === "Cancelled" ? "Estornado" : "Pago"}
                         </span>
                       </div>
                     ))}
                     {selectedSale.cancellationReason && (
-                      <p className="rounded-lg bg-rose-50 px-2.5 py-1.5 text-[11px] text-rose-700">
+                      <p className="rounded-xl bg-rose-50 px-3 py-2 text-[11px] text-rose-700">
                         Motivo do cancelamento: {selectedSale.cancellationReason}
                       </p>
                     )}
                   </div>
 
                   {/* Action Buttons */}
-                  <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-3 text-[11px]">
+                  <div className="flex flex-wrap xl:flex-nowrap gap-1.5 border-t border-slate-100 pt-3 text-[11px]">
                     <button
                       type="button"
                       onClick={() => {
                         setLastReceipt(buildReceiptFromHistory(selectedSale));
                         setTimeout(() => window.print(), 120);
                       }}
-                      className="inline-flex flex-1 whitespace-nowrap items-center justify-center gap-1 rounded-lg bg-violet-700 px-3 py-2 font-bold text-white hover:bg-violet-800"
+                      className="inline-flex flex-1 whitespace-nowrap items-center justify-center gap-1 rounded-xl bg-violet-700 px-2.5 py-2 font-bold text-white shadow-xs hover:bg-violet-800"
                     >
-                      <Printer className="h-3.5 w-3.5" /> Reimprimir
+                      <Printer className="h-3.5 w-3.5 shrink-0" /> Reimprimir
                     </button>
                     <button
                       type="button"
                       onClick={() => setReceiptModalSale(buildReceiptFromHistory(selectedSale))}
-                      className="inline-flex flex-1 whitespace-nowrap items-center justify-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-2 font-bold text-slate-700 hover:bg-slate-50"
+                      className="inline-flex flex-1 whitespace-nowrap items-center justify-center gap-1 rounded-xl border border-slate-300 bg-white px-2.5 py-2 font-bold text-slate-700 hover:bg-slate-50"
                     >
-                      <Eye className="h-3.5 w-3.5" /> Comprovante
+                      <Eye className="h-3.5 w-3.5 shrink-0" /> Comprovante
                     </button>
                     <button
                       type="button"
                       data-testid="pdv-history-cancel-btn"
                       disabled={selectedSale.status === "Cancelled"}
                       onClick={() => setCancelTargetSale(selectedSale)}
-                      className="inline-flex flex-1 whitespace-nowrap items-center justify-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-40"
+                      className="inline-flex flex-1 whitespace-nowrap items-center justify-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-2.5 py-2 font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-40"
                     >
-                      <X className="h-3.5 w-3.5" /> Cancelar Venda
+                      <Ban className="h-3.5 w-3.5 shrink-0" /> Cancelar Venda
                     </button>
                   </div>
                 </div>
