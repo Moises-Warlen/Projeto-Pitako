@@ -14,6 +14,8 @@ using Pitako.Modules.MasterPanel.Application.Abstractions;
 using Pitako.Modules.MasterPanel.Domain;
 using Pitako.Modules.Orders.Application.Abstractions;
 using Pitako.Modules.Orders.Domain;
+using Pitako.Modules.PdvCashier.Application.Abstractions;
+using Pitako.Modules.PdvCashier.Application.Services;
 using Pitako.Modules.Security.Domain;
 using Pitako.Modules.Tenants.Application.Abstractions;
 using Pitako.Modules.Tenants.Application.Services;
@@ -518,7 +520,16 @@ public static partial class PitakoStoreSuiteEndpoints
             ITenantContextSetter setter,
             QrTableSelfServiceService qrSvc,
             DiningHallManagementService diningSvc,
+            IDiningTableRepository tableRepo,
+            ICashRegisterRepository regRepo,
+            PdvCashierService pdvSvc,
+            CatalogManagementService catalogSvc,
+            IInventoryOrderDeductionService inventoryDeduction,
+            IOrderRepository orderRepo,
+            IOrderRealtimeNotifier orderRealtimeNotifier,
+            IWaiterCallRepository callRepo,
             IGlobalSettingRepository settingRepo,
+            IClock clock,
             HttpContext http,
             CancellationToken ct) =>
         {
@@ -527,7 +538,11 @@ public static partial class PitakoStoreSuiteEndpoints
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
 
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
-            var sessRes = await qrSvc.StartOrResumeByQrTokenAsync(token, cancellationToken: ct);
+            var serviceChargeCfg = await PitakoOperationsEndpoints.DiningServiceChargeConfigHelper.LoadAsync(settingRepo, tenant.Id, ct);
+            var sessRes = await qrSvc.StartOrResumeByQrTokenAsync(
+                token,
+                defaultServiceChargePercent: serviceChargeCfg.Enabled ? serviceChargeCfg.Percent : 0m,
+                cancellationToken: ct);
             if (sessRes.IsFailure)
                 return ApiSecurityGuard.ProblemFromError(sessRes.Error);
 
@@ -579,6 +594,33 @@ public static partial class PitakoStoreSuiteEndpoints
             var payRes = await diningSvc.RegisterTabPaymentAsync(operatorUser!, tab.Id, amountToPay, ct);
             if (payRes.IsFailure)
                 return ApiSecurityGuard.ProblemFromError(payRes.Error);
+
+            int qrPayMethod = (req.PaymentMethod ?? "").Trim().ToLowerInvariant() switch
+            {
+                var m when m.Contains("dinheiro") || m == "cash" => 1,
+                var m when m.Contains("debito") || m.Contains("débito") => 3,
+                var m when m.Contains("cartao") || m.Contains("cartão") || m.Contains("credito") || m.Contains("crédito") => 4,
+                _ => 2
+            };
+
+            await PitakoOperationsEndpoints.SettleDiningTabEffectsAsync(
+                payRes.Value,
+                operatorUser!,
+                amountToPay,
+                qrPayMethod,
+                tenderedAmount: null,
+                cashRegisterSessionId: null,
+                tableRepo,
+                regRepo,
+                pdvSvc,
+                catalogSvc,
+                inventoryDeduction,
+                orderRepo,
+                orderRealtimeNotifier,
+                callRepo,
+                settingRepo,
+                clock,
+                ct);
 
             return Results.Ok(new
             {

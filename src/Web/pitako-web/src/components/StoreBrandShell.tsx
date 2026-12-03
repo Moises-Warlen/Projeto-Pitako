@@ -478,8 +478,15 @@ export function StoreBrandShell({
       setChatInboxOpen(true);
       void pollLiveAlerts();
     };
+    const onRefreshAlerts = () => {
+      void pollLiveAlerts();
+    };
     window.addEventListener("pitako:open-chat-inbox", onOpenInbox);
-    return () => window.removeEventListener("pitako:open-chat-inbox", onOpenInbox);
+    window.addEventListener("pitako:refresh-alerts", onRefreshAlerts);
+    return () => {
+      window.removeEventListener("pitako:open-chat-inbox", onOpenInbox);
+      window.removeEventListener("pitako:refresh-alerts", onRefreshAlerts);
+    };
   }, [hideOpsNav, pollLiveAlerts]);
 
   useEffect(() => {
@@ -1184,19 +1191,34 @@ export function StoreBrandShell({
               </button>
 
               <nav className="hidden flex-wrap items-center gap-1 text-xs font-semibold lg:flex">
-                {navItems.map((item) => (
-                  <Link
-                    key={item.href}
-                    href={item.href}
-                    className={`rounded-full px-3.5 py-1.5 transition ${
-                      activeSection === item.href
-                        ? "bg-white/25 font-bold text-white shadow-sm"
-                        : "text-white/85 hover:bg-white/15 hover:text-white"
-                    }`}
-                  >
-                    {item.label}
-                  </Link>
-                ))}
+                {navItems.map((item) => {
+                  const isSalaoAlert = item.href === "/salao" && pendingWaiterCalls.length > 0;
+                  return (
+                    <Link
+                      key={item.href}
+                      href={item.href}
+                      data-testid={item.href === "/salao" ? "nav-salao-link" : undefined}
+                      className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 transition ${
+                        isSalaoAlert
+                          ? "animate-pulse bg-amber-400 font-extrabold text-slate-950 shadow-md ring-2 ring-amber-200 hover:bg-amber-300"
+                          : activeSection === item.href
+                            ? "bg-white/25 font-bold text-white shadow-sm"
+                            : "text-white/85 hover:bg-white/15 hover:text-white"
+                      }`}
+                    >
+                      {isSalaoAlert && <Bell className="h-3.5 w-3.5 shrink-0" />}
+                      <span>{item.label}</span>
+                      {isSalaoAlert && (
+                        <span
+                          data-testid="nav-salao-alert-badge"
+                          className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-600 px-1 text-[10px] font-black text-white"
+                        >
+                          {pendingWaiterCalls.length}
+                        </span>
+                      )}
+                    </Link>
+                  );
+                })}
                 <button
                   type="button"
                   onClick={async () => {
@@ -1219,20 +1241,30 @@ export function StoreBrandShell({
         {!hideOpsNav && mobileNavOpen && (
           <div className="border-t border-white/15 bg-black/15 px-3 py-3 lg:hidden">
             <nav className="flex flex-col gap-1.5 text-sm">
-              {navItems.map((item) => (
-                <Link
-                  key={item.href}
-                  href={item.href}
-                  onClick={() => setMobileNavOpen(false)}
-                  className={`rounded-lg px-3 py-2 transition ${
-                    activeSection === item.href
-                      ? "bg-white/25 font-semibold text-white"
-                      : "text-white/90 hover:bg-white/15"
-                  }`}
-                >
-                  {item.label}
-                </Link>
-              ))}
+              {navItems.map((item) => {
+                const isSalaoAlert = item.href === "/salao" && pendingWaiterCalls.length > 0;
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    onClick={() => setMobileNavOpen(false)}
+                    className={`flex items-center justify-between rounded-lg px-3 py-2 transition ${
+                      isSalaoAlert
+                        ? "animate-pulse bg-amber-400 font-extrabold text-slate-950"
+                        : activeSection === item.href
+                          ? "bg-white/25 font-semibold text-white"
+                          : "text-white/90 hover:bg-white/15"
+                    }`}
+                  >
+                    <span>{item.label}</span>
+                    {isSalaoAlert && (
+                      <span className="rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-black text-white">
+                        {pendingWaiterCalls.length} chamado(s)
+                      </span>
+                    )}
+                  </Link>
+                );
+              })}
               <button
                 type="button"
                 onClick={async () => {
@@ -1259,8 +1291,9 @@ export function StoreBrandShell({
               <UtensilsCrossed className="h-4 w-4 text-amber-700" />
               <span>Chamados de Mesa Pendentes ({pendingWaiterCalls.length}):</span>
               {pendingWaiterCalls.map((wc) => (
-                <span key={wc.id} className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-white px-2.5 py-1 text-[11px]">
+                <span key={wc.id} className="inline-flex flex-wrap items-center gap-1.5 rounded-full border border-amber-300 bg-white px-2.5 py-1 text-[11px]">
                   <strong>Mesa {wc.tableCode}</strong> · {wc.callType === "RequestBill" ? "Pedir Conta" : `Chamar ${waiterCallStaffLabel}`}
+                  {wc.customerNotes && <span className="text-slate-600">({wc.customerNotes})</span>}
                   <button
                     type="button"
                     onClick={() => void resolveWaiterCallFromBanner(wc.id)}

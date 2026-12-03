@@ -17,6 +17,7 @@ using Pitako.Modules.DiningHall.Domain;
 using Pitako.Modules.Finance.Application.Abstractions;
 using Pitako.Modules.Finance.Domain;
 using Pitako.Modules.Inventory.Application.Abstractions;
+using Pitako.Modules.Inventory.Application.Services;
 using Pitako.Modules.Marketplaces.Application.Abstractions;
 using Pitako.Modules.Marketplaces.Application.Services;
 using Pitako.Modules.Marketplaces.Domain;
@@ -269,6 +270,7 @@ public static class PitakoOperationsEndpoints
             }
             var openTabs = await tabRepo.ListOpenTabsAsync(ct);
             var waiterCalls = await callRepo.ListPendingAsync(ct);
+            var serviceChargeConfig = await DiningServiceChargeConfigHelper.LoadAsync(settingRepo, tenantId, ct);
 
             return Results.Ok(new
             {
@@ -301,8 +303,86 @@ public static class PitakoOperationsEndpoints
                 {
                     enabled = waiterCallConfig.Enabled,
                     staffLabel = waiterCallConfig.StaffLabel
+                },
+                serviceChargeConfig = new
+                {
+                    enabled = serviceChargeConfig.Enabled,
+                    percent = serviceChargeConfig.Percent
                 }
             });
+        });
+
+        dining.MapPut("/tables/{id:guid}", async (
+            Guid id,
+            UpdateTableReq req,
+            ApiSecurityGuard guard,
+            DiningHallManagementService svc,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.DiningHall, PermissionAction.Edit, ct);
+            if (err is not null) return err;
+
+            var res = await svc.UpdateTableAsync(user!, id, req.SectorId, req.TableCode, req.Capacity, req.IsActive, ct);
+            if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
+            var t = res.Value;
+            return Results.Ok(new { t.Id, t.SectorId, t.TableCode, t.Capacity, t.QrCodeToken, status = t.Status.ToString(), t.CurrentTabId });
+        });
+
+        dining.MapDelete("/tables/{id:guid}", async (
+            Guid id,
+            ApiSecurityGuard guard,
+            DiningHallManagementService svc,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.DiningHall, PermissionAction.Edit, ct);
+            if (err is not null) return err;
+
+            return ToHttp(await svc.DeleteTableAsync(user!, id, ct));
+        });
+
+        dining.MapPut("/service-charge-config", async (
+            UpdateDiningServiceChargeConfigReq req,
+            ApiSecurityGuard guard,
+            IGlobalSettingRepository settingRepo,
+            IDiningTabRepository tabRepo,
+            IClock clock,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.DiningHall, PermissionAction.Edit, ct);
+            if (err is not null) return err;
+
+            var saved = await DiningServiceChargeConfigHelper.SaveAsync(
+                settingRepo,
+                user!.TenantId!.Value,
+                req.Enabled,
+                req.Percent,
+                clock.UtcNow,
+                ct);
+
+            var effectivePct = saved.Enabled ? saved.Percent : 0m;
+            var openTabs = await tabRepo.ListOpenTabsAsync(ct);
+            var updatedAny = false;
+            foreach (var openTab in openTabs)
+            {
+                if (openTab.PaidAmount.Amount > 0m) continue;
+                var tracked = await tabRepo.FindByIdAsync(openTab.Id, ct);
+                if (tracked is not null)
+                {
+                    tracked.UpdateServiceCharge(
+                        effectivePct,
+                        saved.Enabled ? $"Taxa de serviço/gorjeta ativada ({saved.Percent:0.##}%)" : "Taxa de serviço/gorjeta desabilitada no salão",
+                        user.Id,
+                        clock.UtcNow);
+                    updatedAny = true;
+                }
+            }
+            if (updatedAny)
+                await tabRepo.SaveChangesAsync(ct);
+
+            return Results.Ok(new { enabled = saved.Enabled, percent = saved.Percent });
         });
 
         dining.MapPut("/waiter-call-config", async (
@@ -334,11 +414,21 @@ public static class PitakoOperationsEndpoints
             return ToHttp(await svc.CreateReservationAsync(user!, req.TableId, req.CustomerName, req.CustomerPhone, req.PartySize, req.ReservedForUtc, req.DurationMinutes, req.Notes, ct), StatusCodes.Status201Created);
         });
 
-        dining.MapPost("/tabs", async (OpenTabReq req, ApiSecurityGuard guard, DiningHallManagementService svc, HttpContext http, CancellationToken ct) =>
+        dining.MapPost("/tabs", async (OpenTabReq req, ApiSecurityGuard guard, DiningHallManagementService svc, IGlobalSettingRepository settingRepo, HttpContext http, CancellationToken ct) =>
         {
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.DiningHall, ct);
             if (err is not null) return err;
-            var res = await svc.OpenTabAsync(user!, req.CustomerName, req.GuestCount, req.DiningTableId, req.ServiceChargePercent, ct);
+            decimal effectiveServicePct;
+            if (req.ServiceChargePercent.HasValue)
+            {
+                effectiveServicePct = req.ServiceChargePercent.Value;
+            }
+            else
+            {
+                var scCfg = await DiningServiceChargeConfigHelper.LoadAsync(settingRepo, user!.TenantId!.Value, ct);
+                effectiveServicePct = scCfg.Enabled ? scCfg.Percent : 0m;
+            }
+            var res = await svc.OpenTabAsync(user!, req.CustomerName, req.GuestCount, req.DiningTableId, effectiveServicePct, ct);
             return res.IsFailure ? ApiSecurityGuard.ProblemFromError(res.Error) : Results.Json(ToTabDto(res.Value), statusCode: StatusCodes.Status201Created);
         });
 
@@ -375,12 +465,79 @@ public static class PitakoOperationsEndpoints
             return Results.Ok(res.Value.Select(s => new { s.PayerIndex, amount = s.Amount.Amount }));
         });
 
-        dining.MapPost("/tabs/{id:guid}/pay", async (Guid id, PayTabReq req, ApiSecurityGuard guard, DiningHallManagementService svc, HttpContext http, CancellationToken ct) =>
+        dining.MapPost("/tabs/{id:guid}/pay", async (
+            Guid id,
+            PayTabReq req,
+            ApiSecurityGuard guard,
+            DiningHallManagementService svc,
+            IDiningTabRepository tabRepo,
+            IDiningTableRepository tableRepo,
+            ICashRegisterRepository regRepo,
+            PdvCashierService pdvSvc,
+            CatalogManagementService catalogSvc,
+            IInventoryOrderDeductionService inventoryDeduction,
+            IOrderRepository orderRepo,
+            IOrderRealtimeNotifier orderRealtimeNotifier,
+            IWaiterCallRepository callRepo,
+            IGlobalSettingRepository settingRepo,
+            IClock clock,
+            HttpContext http,
+            CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.DiningHall, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.DiningHall, PermissionAction.Edit, ct);
             if (err is not null) return err;
-            var res = await svc.RegisterTabPaymentAsync(user!, id, req.Amount, ct);
-            return res.IsFailure ? ApiSecurityGuard.ProblemFromError(res.Error) : Results.Ok(ToTabDto(res.Value));
+
+            if (req.ApplyServiceCharge.HasValue || req.CustomServiceChargePercent.HasValue)
+            {
+                var preTab = await tabRepo.FindByIdAsync(id, ct);
+                if (preTab is not null && preTab.PaidAmount.Amount == 0m)
+                {
+                    var targetPct = req.ApplyServiceCharge == false
+                        ? 0m
+                        : (req.CustomServiceChargePercent ?? (preTab.ServiceChargePercent > 0m ? preTab.ServiceChargePercent : 10m));
+                    if (Math.Abs(targetPct - preTab.ServiceChargePercent) > 0.001m)
+                    {
+                        var scRes = await svc.UpdateTabServiceChargeAsync(
+                            user!,
+                            id,
+                            Math.Clamp(targetPct, 0m, 30m),
+                            req.ApplyServiceCharge == false ? "Gorjeta removida no recebimento" : "Gorjeta ajustada no recebimento",
+                            ct);
+                        if (scRes.IsFailure)
+                            return ApiSecurityGuard.ProblemFromError(scRes.Error);
+                    }
+                }
+            }
+
+            var currentBeforePay = await tabRepo.FindByIdAsync(id, ct);
+            if (currentBeforePay is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Tab.NotFound", "Comanda não encontrada."));
+
+            var payAmount = req.Amount > 0m ? req.Amount : currentBeforePay.RemainingBalance.Amount;
+            var res = await svc.RegisterTabPaymentAsync(user!, id, payAmount, ct);
+            if (res.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            await SettleDiningTabEffectsAsync(
+                res.Value,
+                user!,
+                payAmount,
+                req.PaymentMethod,
+                req.TenderedAmount,
+                req.CashRegisterSessionId,
+                tableRepo,
+                regRepo,
+                pdvSvc,
+                catalogSvc,
+                inventoryDeduction,
+                orderRepo,
+                orderRealtimeNotifier,
+                callRepo,
+                settingRepo,
+                clock,
+                ct);
+
+            return Results.Ok(ToTabDto(res.Value));
         });
 
         dining.MapPost("/waiter-calls/{id:guid}/acknowledge", async (Guid id, ApiSecurityGuard guard, QrTableSelfServiceService qrSvc, HttpContext http, CancellationToken ct) =>
@@ -411,7 +568,9 @@ public static class PitakoOperationsEndpoints
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
 
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
-            var res = await qrSvc.StartOrResumeByQrTokenAsync(token, cancellationToken: ct);
+            var serviceChargeCfg = await DiningServiceChargeConfigHelper.LoadAsync(settingRepo, tenant.Id, ct);
+            var defaultPct = serviceChargeCfg.Enabled ? serviceChargeCfg.Percent : 0m;
+            var res = await qrSvc.StartOrResumeByQrTokenAsync(token, defaultServiceChargePercent: defaultPct, cancellationToken: ct);
             if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
 
             var waiterCfg = await DiningWaiterCallConfigHelper.LoadAsync(settingRepo, tenant.Id, ct);
@@ -426,18 +585,27 @@ public static class PitakoOperationsEndpoints
                 {
                     enabled = waiterCfg.Enabled,
                     staffLabel = waiterCfg.StaffLabel
+                },
+                serviceChargeConfig = new
+                {
+                    enabled = serviceChargeCfg.Enabled,
+                    percent = serviceChargeCfg.Percent
                 }
             });
         });
 
-        v1.MapPost("/public/qr/{slug}/{token}/items", async (string slug, string token, PublicAddCartItemReq req, ITenantRepository tenantRepo, ITenantContextSetter setter, QrTableSelfServiceService qrSvc, CancellationToken ct) =>
+        v1.MapPost("/public/qr/{slug}/{token}/items", async (string slug, string token, PublicAddCartItemReq req, ITenantRepository tenantRepo, ITenantContextSetter setter, QrTableSelfServiceService qrSvc, IGlobalSettingRepository settingRepo, CancellationToken ct) =>
         {
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
             if (tenant is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
 
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
-            var sessRes = await qrSvc.StartOrResumeByQrTokenAsync(token, cancellationToken: ct);
+            var serviceChargeCfg = await DiningServiceChargeConfigHelper.LoadAsync(settingRepo, tenant.Id, ct);
+            var sessRes = await qrSvc.StartOrResumeByQrTokenAsync(
+                token,
+                defaultServiceChargePercent: serviceChargeCfg.Enabled ? serviceChargeCfg.Percent : 0m,
+                cancellationToken: ct);
             if (sessRes.IsFailure) return ApiSecurityGuard.ProblemFromError(sessRes.Error);
 
             if (!req.ProductId.HasValue)
@@ -973,6 +1141,361 @@ public static class PitakoOperationsEndpoints
             }
             await repo.SaveChangesAsync(ct);
             return normalized;
+        }
+    }
+
+    public sealed record UpdateDiningServiceChargeConfigReq(bool Enabled, decimal Percent);
+    public sealed record DiningServiceChargeConfigDto(bool Enabled, decimal Percent);
+
+    internal static class DiningServiceChargeConfigHelper
+    {
+        private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
+
+        public static async Task<DiningServiceChargeConfigDto> LoadAsync(
+            IGlobalSettingRepository repo,
+            Guid tenantId,
+            CancellationToken ct)
+        {
+            if (tenantId == Guid.Empty)
+                return new DiningServiceChargeConfigDto(false, 10m);
+
+            var row = await repo.FindByKeyAsync($"dining_service_charge_config:{tenantId:N}", ct);
+            if (row is null || string.IsNullOrWhiteSpace(row.Value))
+                return new DiningServiceChargeConfigDto(false, 10m);
+
+            try
+            {
+                var parsed = JsonSerializer.Deserialize<DiningServiceChargeConfigDto>(row.Value, JsonOpts);
+                if (parsed is not null)
+                    return new DiningServiceChargeConfigDto(parsed.Enabled, Math.Clamp(parsed.Percent, 0m, 30m));
+            }
+            catch
+            {
+            }
+
+            return new DiningServiceChargeConfigDto(false, 10m);
+        }
+
+        public static async Task<DiningServiceChargeConfigDto> SaveAsync(
+            IGlobalSettingRepository repo,
+            Guid tenantId,
+            bool enabled,
+            decimal percent,
+            DateTimeOffset utcNow,
+            CancellationToken ct)
+        {
+            var clamped = decimal.Round(Math.Clamp(percent, 0m, 30m), 2, MidpointRounding.ToEven);
+            var normalized = new DiningServiceChargeConfigDto(enabled, clamped);
+            var json = JsonSerializer.Serialize(normalized, JsonOpts);
+            var key = $"dining_service_charge_config:{tenantId:N}";
+            var existing = await repo.FindByKeyAsync(key, ct);
+            if (existing is null)
+            {
+                var created = new GlobalPlatformSetting(Guid.NewGuid(), key, json, $"Taxa de serviço/gorjeta salão {tenantId:N}", false);
+                created.SetCreatedAudit(utcNow);
+                await repo.AddAsync(created, ct);
+            }
+            else
+            {
+                existing.UpdateValue(json);
+                existing.SetUpdatedAudit(utcNow);
+            }
+            await repo.SaveChangesAsync(ct);
+            return normalized;
+        }
+    }
+
+    private sealed record RecordedTabPaymentDto(int Method, decimal Amount, decimal Tendered, decimal Change);
+
+    internal static async Task SettleDiningTabEffectsAsync(
+        DiningTab tab,
+        User operatorUser,
+        decimal recordedAmount,
+        int? paymentMethodCode,
+        decimal? tenderedAmount,
+        Guid? cashRegisterSessionId,
+        IDiningTableRepository tableRepo,
+        ICashRegisterRepository regRepo,
+        PdvCashierService pdvSvc,
+        CatalogManagementService catalogSvc,
+        IInventoryOrderDeductionService inventoryDeduction,
+        IOrderRepository orderRepo,
+        IOrderRealtimeNotifier orderRealtimeNotifier,
+        IWaiterCallRepository callRepo,
+        IGlobalSettingRepository settingRepo,
+        IClock clock,
+        CancellationToken ct)
+    {
+        var tenantId = operatorUser.TenantId ?? tab.TenantId;
+        if (tenantId == Guid.Empty) return;
+
+        var utcNow = clock.UtcNow;
+        var methodInt = paymentMethodCode is 1 or 2 or 3 or 4 or 5 or 9 ? paymentMethodCode.Value : (int)PaymentMethod.Pix;
+        var effectiveTendered = methodInt == (int)PaymentMethod.Cash && tenderedAmount.HasValue && tenderedAmount.Value >= recordedAmount
+            ? decimal.Round(tenderedAmount.Value, 2, MidpointRounding.ToEven)
+            : decimal.Round(recordedAmount, 2, MidpointRounding.ToEven);
+        var changeGiven = methodInt == (int)PaymentMethod.Cash
+            ? Math.Max(0m, decimal.Round(effectiveTendered - recordedAmount, 2, MidpointRounding.ToEven))
+            : 0m;
+
+        var jsonOpts = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var payKey = $"tab_payments:{tab.Id:N}";
+        var paySetting = await settingRepo.FindByKeyAsync(payKey, ct);
+        var paymentList = new List<RecordedTabPaymentDto>();
+        if (paySetting is not null && !string.IsNullOrWhiteSpace(paySetting.Value))
+        {
+            try
+            {
+                paymentList = JsonSerializer.Deserialize<List<RecordedTabPaymentDto>>(paySetting.Value, jsonOpts) ?? [];
+            }
+            catch
+            {
+                paymentList = [];
+            }
+        }
+        paymentList.Add(new RecordedTabPaymentDto(methodInt, decimal.Round(recordedAmount, 2, MidpointRounding.ToEven), effectiveTendered, changeGiven));
+        var updatedJson = JsonSerializer.Serialize(paymentList, jsonOpts);
+        if (paySetting is null)
+        {
+            var created = new GlobalPlatformSetting(Guid.NewGuid(), payKey, updatedJson, $"Pagamentos comanda {tab.TabCode}", false);
+            created.SetCreatedAudit(utcNow);
+            await settingRepo.AddAsync(created, ct);
+        }
+        else
+        {
+            paySetting.UpdateValue(updatedJson);
+            paySetting.SetUpdatedAudit(utcNow);
+        }
+        await settingRepo.SaveChangesAsync(ct);
+
+        if (tab.Status != DiningTabStatus.Closed)
+            return;
+
+        DiningTable? linkedTable = tab.DiningTableId.HasValue
+            ? await tableRepo.FindByIdAsync(tab.DiningTableId.Value, ct)
+            : null;
+
+        var needsElevatedSyncActor =
+            !operatorUser.HasPermission(SystemModules.Pdv, PermissionAction.Create) ||
+            !operatorUser.HasPermission(SystemModules.Catalog, PermissionAction.Edit) ||
+            !operatorUser.HasPermission(SystemModules.Inventory, PermissionAction.Edit) ||
+            !operatorUser.HasPermission(SystemModules.Orders, PermissionAction.Edit);
+
+        var syncActor = needsElevatedSyncActor
+            ? User.CreateEstablishmentUser(
+                tenantId,
+                operatorUser.FullName,
+                $"salao-sync-{operatorUser.Id:N}@pitako.local",
+                "SalaoSync!2026",
+                EstablishmentRole.Manager).Value
+            : operatorUser;
+
+        // 1. Baixa automática no catálogo, fichas técnicas/estoque e ranking de vendas
+        var activeProductItems = tab.Items
+            .Where(i => i.Status != DiningTabItemStatus.Cancelled && i.ProductId.HasValue && i.ProductId.Value != Guid.Empty && i.Quantity > 0)
+            .ToList();
+
+        if (activeProductItems.Count > 0)
+        {
+            var stockTuples = activeProductItems
+                .Select(i => (i.ProductId!.Value, (Guid?)null, i.Quantity))
+                .ToList();
+            await catalogSvc.ValidateAndDecrementCatalogStockAsync(stockTuples, ct);
+
+            var stockLines = activeProductItems
+                .GroupBy(i => i.ProductId!.Value)
+                .Select(g => new OrderStockLineInput(g.Key, g.Sum(x => x.Quantity)))
+                .ToList();
+            await inventoryDeduction.DeductForOrderSaleAsync(
+                syncActor,
+                tab.Id,
+                tab.TabCode,
+                stockLines,
+                ct);
+
+            var soldCounts = activeProductItems
+                .GroupBy(i => i.ProductId!.Value)
+                .Select(g => new PdvSoldProductCountReq(g.Key, g.Sum(x => x.Quantity), null))
+                .ToList();
+            await PdvSalesRankingHelper.IncrementCountsAsync(settingRepo, tenantId, soldCounts, utcNow, ct);
+        }
+
+        // 2. Tradução da(s) forma(s) de pagamento e confirmação no Kanban (/pedidos)
+        static string LabelForMethod(int m) => m switch
+        {
+            1 => "Dinheiro",
+            2 => "PIX",
+            3 => "Cartão Débito",
+            4 => "Cartão Crédito",
+            5 => "Vale Refeição",
+            _ => "Outros"
+        };
+        var paymentLabel = string.Join(" + ", paymentList.Select(p => LabelForMethod(p.Method)).Distinct());
+        if (string.IsNullOrWhiteSpace(paymentLabel))
+            paymentLabel = LabelForMethod(methodInt);
+
+        var recentOrders = await orderRepo.ListRecentAllAsync(250, ct);
+        var matchedOrders = recentOrders
+            .Where(o =>
+                o.Status != OrderStatus.Cancelled &&
+                ((o.IdempotencyKey != null &&
+                  (string.Equals(o.IdempotencyKey, $"ss-QrCodeTable-{tab.TabCode}", StringComparison.OrdinalIgnoreCase) ||
+                   o.IdempotencyKey.StartsWith($"ss-QrCodeTable-{tab.TabCode}-", StringComparison.OrdinalIgnoreCase))) ||
+                 (linkedTable is not null &&
+                  o.Channel is OrderChannel.QrCodeTable or OrderChannel.TableWaiter &&
+                  string.Equals(o.DeliveryAddressSummary, $"Mesa {linkedTable.TableCode}", StringComparison.OrdinalIgnoreCase) &&
+                  o.PlacedAtUtc >= tab.OpenedAtUtc.AddMinutes(-2))))
+            .ToList();
+
+        Guid? primaryOrderId = matchedOrders.FirstOrDefault()?.Id;
+        if (matchedOrders.Count > 0)
+        {
+            var updatedOrders = new List<Order>(matchedOrders.Count);
+            foreach (var match in matchedOrders)
+            {
+                var trackedOrder = await orderRepo.FindByIdAsync(match.Id, ct);
+                if (trackedOrder is null) continue;
+                trackedOrder.ConfirmPayment(
+                    operatorUser.Id,
+                    $"Pago no Salão ({paymentLabel}) · Comanda {tab.TabCode}",
+                    utcNow,
+                    paymentLabel);
+                updatedOrders.Add(trackedOrder);
+            }
+            if (updatedOrders.Count > 0)
+            {
+                await orderRepo.SaveChangesAsync(ct);
+                foreach (var ord in updatedOrders)
+                {
+                    await orderRealtimeNotifier.NotifyAsync(
+                        new OrderRealtimeEvent(ord.TenantId, ord.Id, ord.OrderNumber, "OrderPaymentConfirmed", ord.Status, utcNow),
+                        ct);
+                }
+            }
+        }
+
+        // 3. Registro automático no Histórico de Vendas (PDV)
+        Guid? resolvedSessionId = null;
+        if (cashRegisterSessionId.HasValue && cashRegisterSessionId.Value != Guid.Empty)
+        {
+            var requestedSession = await regRepo.FindByIdAsync(cashRegisterSessionId.Value, ct);
+            if (requestedSession is not null && requestedSession.Status == CashRegisterStatus.Open)
+                resolvedSessionId = requestedSession.Id;
+        }
+        if (!resolvedSessionId.HasValue)
+        {
+            var openSessions = await regRepo.ListOpenAsync(ct);
+            resolvedSessionId = openSessions.FirstOrDefault()?.Id;
+        }
+        if (!resolvedSessionId.HasValue)
+        {
+            var openRes = await pdvSvc.OpenSessionAsync(syncActor, "SALAO-01", 0m, null, ct);
+            if (openRes.IsSuccess)
+            {
+                resolvedSessionId = openRes.Value.Id;
+            }
+            else
+            {
+                var fallbackOpen = await regRepo.ListOpenAsync(ct);
+                resolvedSessionId = fallbackOpen.FirstOrDefault()?.Id;
+            }
+        }
+
+        if (resolvedSessionId.HasValue)
+        {
+            var snapshotLines = tab.Items
+                .Where(i => i.Status != DiningTabItemStatus.Cancelled)
+                .Select(i => new
+                {
+                    id = i.Id.ToString(),
+                    productId = i.ProductId,
+                    variationId = (Guid?)null,
+                    imgSrc = (string?)null,
+                    title = i.ItemTitle,
+                    detail = string.IsNullOrWhiteSpace(i.CustomizationSummary) ? $"Mesa {linkedTable?.TableCode ?? tab.TabCode}" : i.CustomizationSummary,
+                    note = (string?)null,
+                    quantity = i.Quantity,
+                    unitPrice = i.UnitPrice.Amount,
+                    total = i.LineSubtotal.Amount
+                })
+                .ToList();
+
+            if (tab.ServiceChargeAmount.Amount > 0m)
+            {
+                snapshotLines.Add(new
+                {
+                    id = $"tip-{tab.Id:N}",
+                    productId = (Guid?)null,
+                    variationId = (Guid?)null,
+                    imgSrc = (string?)null,
+                    title = $"Taxa de Serviço / Gorjeta ({tab.ServiceChargePercent:0.##}%)",
+                    detail = $"Comanda {tab.TabCode}",
+                    note = (string?)null,
+                    quantity = 1,
+                    unitPrice = tab.ServiceChargeAmount.Amount,
+                    total = tab.ServiceChargeAmount.Amount
+                });
+            }
+
+            var targetTotal = tab.TotalAmount.Amount;
+            var allocInputs = paymentList
+                .Where(p => p.Amount > 0m)
+                .Select(p => new PdvPaymentAllocationInput((PaymentMethod)p.Method, p.Amount, Math.Max(p.Amount, p.Tendered)))
+                .ToList();
+
+            if (allocInputs.Count == 0 && targetTotal > 0m)
+            {
+                allocInputs.Add(new PdvPaymentAllocationInput((PaymentMethod)methodInt, targetTotal, Math.Max(targetTotal, effectiveTendered)));
+            }
+            else if (allocInputs.Count > 0)
+            {
+                var diff = decimal.Round(targetTotal - allocInputs.Sum(x => x.AllocatedAmount), 2, MidpointRounding.ToEven);
+                if (diff != 0m)
+                {
+                    var last = allocInputs[^1];
+                    var adjustedAlloc = Math.Max(0.01m, last.AllocatedAmount + diff);
+                    allocInputs[^1] = new PdvPaymentAllocationInput(last.Method, adjustedAlloc, Math.Max(adjustedAlloc, last.TenderedAmount ?? adjustedAlloc));
+                }
+            }
+
+            if (targetTotal > 0m && allocInputs.Count > 0)
+            {
+                var customerTitle = linkedTable is not null
+                    ? $"Mesa {linkedTable.TableCode} · {tab.CustomerName}"
+                    : $"{tab.TabCode} · {tab.CustomerName}";
+
+                await pdvSvc.SettleSaleAsync(
+                    syncActor,
+                    new SettlePdvSaleRequest(
+                        resolvedSessionId.Value,
+                        targetTotal,
+                        allocInputs,
+                        OrderId: primaryOrderId,
+                        DiscountAmount: 0m,
+                        DiscountReason: null,
+                        DiscountApprover: null,
+                        IdempotencyKey: $"dining-tab-close:{tab.Id:N}",
+                        CustomerName: customerTitle,
+                        CustomerCpf: null,
+                        OperatorName: operatorUser.FullName,
+                        ItemsSnapshotJson: JsonSerializer.Serialize(snapshotLines, jsonOpts)),
+                    ct);
+            }
+        }
+
+        // 4. Conclui notificações de pedido de conta dessa comanda
+        var pendingCalls = await callRepo.ListPendingAsync(ct);
+        var callsToResolve = pendingCalls
+            .Where(w => w.DiningTabId == tab.Id)
+            .ToList();
+        if (callsToResolve.Count > 0)
+        {
+            foreach (var wc in callsToResolve)
+            {
+                var trackedCall = await callRepo.FindByIdAsync(wc.Id, ct);
+                trackedCall?.Complete(operatorUser.Id, utcNow);
+            }
+            await callRepo.SaveChangesAsync(ct);
         }
     }
 
@@ -2853,6 +3376,9 @@ public static class PitakoOperationsEndpoints
 
     private static IResult ToHttp<T>(Result<T> result, int successCode = StatusCodes.Status200OK) =>
         result.IsFailure ? ApiSecurityGuard.ProblemFromError(result.Error) : Results.Json(result.Value, statusCode: successCode);
+
+    private static IResult ToHttp(Result result) =>
+        result.IsFailure ? ApiSecurityGuard.ProblemFromError(result.Error) : Results.Ok(new { success = true });
 }
 
 internal static class PitakoPixPayloadGenerator
@@ -3015,10 +3541,11 @@ internal static class PitakoTestModeHelper
 }
 
 public sealed record CreateReservationReq(Guid TableId, string CustomerName, string CustomerPhone, int PartySize, DateTimeOffset ReservedForUtc, int DurationMinutes = 90, string? Notes = null);
-public sealed record OpenTabReq(string CustomerName, int GuestCount = 1, Guid? DiningTableId = null, decimal ServiceChargePercent = 10m);
+public sealed record UpdateTableReq(Guid SectorId, string TableCode, int Capacity, bool IsActive = true);
+public sealed record OpenTabReq(string CustomerName, int GuestCount = 1, Guid? DiningTableId = null, decimal? ServiceChargePercent = null);
 public sealed record AddTabItemReq(Guid? ProductId, string ItemTitle, string? CustomizationSummary, decimal UnitPrice, int Quantity = 1);
 public sealed record TransferTabReq(Guid TargetTableId);
-public sealed record PayTabReq(decimal Amount);
+public sealed record PayTabReq(decimal Amount, int? PaymentMethod = null, decimal? TenderedAmount = null, Guid? CashRegisterSessionId = null, bool? ApplyServiceCharge = null, decimal? CustomServiceChargePercent = null);
 public sealed record CashMovementReq(decimal Amount, string Reason);
 public sealed record ConfirmOrderPaymentReq(string? Notes = null);
 public sealed record RegisterCourierReq(string FullName, string Phone, CourierVehicleType VehicleType = CourierVehicleType.Motorcycle, CourierCommissionMode CommissionMode = CourierCommissionMode.FixedPerDelivery, decimal FixedCommissionAmount = 6m, decimal FreightCommissionPercentage = 0m, string? LicensePlate = null, Guid? LinkedUserId = null, string? DocumentNumber = null, string? PhotoUrl = null, decimal DailyRateAmount = 0m, decimal PerKmRateAmount = 0m, string? LoginEmail = null, string? LoginPassword = null);

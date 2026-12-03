@@ -181,7 +181,7 @@ public sealed class SelfServiceOrderDispatcherAdapter(
             null,
             request.StoreUnitId,
             null,
-            $"ss-{request.ChannelCode}-{request.PickupCallCode ?? Guid.NewGuid().ToString("N")}",
+            $"ss-{request.ChannelCode}-{request.PickupCallCode ?? "SS"}-{Guid.NewGuid():N}",
             clock.UtcNow,
             request.PaymentMethodLabel);
         if (orderRes.IsFailure)

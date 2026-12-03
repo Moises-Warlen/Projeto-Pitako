@@ -426,10 +426,12 @@ public sealed class Order : TenantScopedAggregateRoot
         Status == OrderStatus.Completed ||
         _statusHistory.Any(h => h.Reason.StartsWith("[PAYMENT_CONFIRMED]", StringComparison.Ordinal));
 
-    public Result ConfirmPayment(Guid? actorUserId, string? notes, DateTimeOffset utcNow)
+    public Result ConfirmPayment(Guid? actorUserId, string? notes, DateTimeOffset utcNow, string? settledPaymentMethod = null)
     {
         if (Status == OrderStatus.Cancelled)
             return Result.Failure(Error.Conflict("Order.Cancelled", "Não é possível confirmar pagamento de pedido cancelado."));
+        if (!string.IsNullOrWhiteSpace(settledPaymentMethod))
+            PaymentMethod = settledPaymentMethod.Trim();
         if (IsPaymentConfirmed)
             return Result.Success();
 

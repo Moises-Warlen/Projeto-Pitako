@@ -3603,6 +3603,7 @@ public static class PitakoV1Endpoints
             ITenantRepository tenantRepo,
             ITenantContextSetter setter,
             QrTableSelfServiceService qrSvc,
+            IGlobalSettingRepository settingRepo,
             CancellationToken ct) =>
         {
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
@@ -3612,7 +3613,11 @@ public static class PitakoV1Endpoints
                 return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Store.Suspended", "Esta loja encontra-se suspensa e não pode receber novos pedidos."));
 
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
-            return ToHttp(await qrSvc.StartOrResumeByQrTokenAsync(token, cancellationToken: ct));
+            var serviceChargeCfg = await PitakoOperationsEndpoints.DiningServiceChargeConfigHelper.LoadAsync(settingRepo, tenant.Id, ct);
+            return ToHttp(await qrSvc.StartOrResumeByQrTokenAsync(
+                token,
+                defaultServiceChargePercent: serviceChargeCfg.Enabled ? serviceChargeCfg.Percent : 0m,
+                cancellationToken: ct));
         });
 
         v1.MapPost("/public/qr/{slug}/{token}/waiter-call", async (
@@ -3643,7 +3648,11 @@ public static class PitakoV1Endpoints
             var callRes = await qrSvc.CallWaiterAsync(token, req.CallType, req.Notes, ct);
             if (callRes.IsFailure && callRes.Error.Code is "QrSession.NotFound" or "QrSession.Inactive" or "QrSession.Expired" or "Tab.AlreadyClosed")
             {
-                var resumed = await qrSvc.StartOrResumeByQrTokenAsync(token, cancellationToken: ct);
+                var scCfg = await PitakoOperationsEndpoints.DiningServiceChargeConfigHelper.LoadAsync(settingRepo, tenant.Id, ct);
+                var resumed = await qrSvc.StartOrResumeByQrTokenAsync(
+                    token,
+                    defaultServiceChargePercent: scCfg.Enabled ? scCfg.Percent : 0m,
+                    cancellationToken: ct);
                 if (resumed.IsSuccess)
                     callRes = await qrSvc.CallWaiterAsync(resumed.Value.Session.SessionToken, req.CallType, req.Notes, ct);
             }

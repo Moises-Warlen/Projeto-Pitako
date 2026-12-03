@@ -17,6 +17,7 @@ public interface IDiningTableRepository
     Task<DiningTable?> FindByQrTokenAsync(string qrCodeToken, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<DiningTable>> ListBySectorAsync(Guid sectorId, CancellationToken cancellationToken = default);
     Task AddAsync(DiningTable table, CancellationToken cancellationToken = default);
+    void Remove(DiningTable table);
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
 }
 

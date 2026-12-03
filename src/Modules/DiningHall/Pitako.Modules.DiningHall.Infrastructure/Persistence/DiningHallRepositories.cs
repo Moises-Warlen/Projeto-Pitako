@@ -33,6 +33,9 @@ public sealed class EfDiningTableRepository(DiningHallDbContext db) : IDiningTab
     public async Task AddAsync(DiningTable table, CancellationToken cancellationToken = default) =>
         await db.Tables.AddAsync(table, cancellationToken);
 
+    public void Remove(DiningTable table) =>
+        db.Tables.Remove(table);
+
     public Task SaveChangesAsync(CancellationToken cancellationToken = default) =>
         db.SaveChangesAsync(cancellationToken);
 }

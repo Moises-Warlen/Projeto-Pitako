@@ -160,6 +160,28 @@ public sealed class DiningTable : TenantScopedAggregateRoot
         if (Status == DiningTableStatus.Available)
             Status = DiningTableStatus.Reserved;
     }
+
+    public Result UpdateDetails(Guid sectorId, string tableCode, int capacity, bool isActive)
+    {
+        if (sectorId == Guid.Empty)
+            return Result.Failure(Error.Validation("Dining.SectorRequired", "Setor da mesa é obrigatório."));
+        if (string.IsNullOrWhiteSpace(tableCode))
+            return Result.Failure(Error.Validation("Dining.TableCodeRequired", "Código/número da mesa é obrigatório."));
+        if (capacity <= 0)
+            return Result.Failure(Error.Validation("Dining.InvalidCapacity", "Capacidade da mesa deve ser positiva."));
+        if (!isActive && (CurrentTabId.HasValue || Status is DiningTableStatus.Occupied or DiningTableStatus.AwaitingPayment))
+            return Result.Failure(Error.Conflict("Dining.TableOccupied", "Feche ou transfira a comanda antes de desativar esta mesa."));
+
+        SectorId = sectorId;
+        TableCode = tableCode.Trim().ToUpperInvariant();
+        Capacity = capacity;
+        if (!isActive)
+            Status = DiningTableStatus.Inactive;
+        else if (Status == DiningTableStatus.Inactive)
+            Status = DiningTableStatus.Available;
+
+        return Result.Success();
+    }
 }
 
 /// <summary>

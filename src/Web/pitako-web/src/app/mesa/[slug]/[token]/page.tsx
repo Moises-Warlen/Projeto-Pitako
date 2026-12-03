@@ -16,9 +16,14 @@ interface QrSummaryDto {
     enabled: boolean;
     staffLabel: string;
   };
+  serviceChargeConfig?: {
+    enabled: boolean;
+    percent: number;
+  };
   tab: {
     id: string;
     tabCode: string;
+    serviceChargePercent?: number;
     itemsSubtotal: number;
     serviceChargeAmount: number;
     totalAmount: number;
@@ -45,6 +50,10 @@ export default function QrTableSelfServicePage({ params }: { params: { slug: str
   const [feedback, setFeedback] = useState<string | null>(null);
   const [splitCount, setSplitCount] = useState(1);
   const [pixData, setPixData] = useState<{ pixBrCode?: string | null; amountToPay?: number; pixKeyDisplay?: string; alreadyPaid?: boolean } | null>(null);
+  const [requestBillOpen, setRequestBillOpen] = useState(false);
+  const [billPayMethod, setBillPayMethod] = useState<"PIX" | "Cartão Crédito" | "Cartão Débito" | "Dinheiro">("PIX");
+  const [billNeedChange, setBillNeedChange] = useState(false);
+  const [billChangeFor, setBillChangeFor] = useState("");
 
   const loadTableData = useCallback(async () => {
     const [storeRes, sumRes, menuRes] = await Promise.all([
@@ -169,7 +178,8 @@ export default function QrTableSelfServicePage({ params }: { params: { slug: str
               )}
               <button
                 type="button"
-                onClick={() => callWaiter(2, "Pedir a Conta")}
+                data-testid="mesa-request-bill-btn"
+                onClick={() => setRequestBillOpen(true)}
                 style={{ backgroundColor: "var(--store-accent)" }}
                 className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-bold text-white sm:px-4 ${(summary?.waiterCallConfig?.enabled ?? true) ? "" : "col-span-2"}`}
               >
@@ -314,7 +324,12 @@ export default function QrTableSelfServicePage({ params }: { params: { slug: str
             {summary && (
               <div className="space-y-1.5 border-t pt-3 text-xs">
                 <div className="flex justify-between text-slate-600"><span>Consumo</span><span className="font-mono">{formatBrl(summary.tab.itemsSubtotal)}</span></div>
-                <div className="flex justify-between text-slate-600"><span>Serviço (10%)</span><span className="font-mono">{formatBrl(summary.tab.serviceChargeAmount)}</span></div>
+                {((summary.tab.serviceChargePercent ?? 0) > 0 || summary.tab.serviceChargeAmount > 0) && (
+                  <div className="flex justify-between text-slate-600">
+                    <span>Gorjeta / Serviço ({summary.tab.serviceChargePercent ?? summary.serviceChargeConfig?.percent ?? 10}%)</span>
+                    <span className="font-mono">{formatBrl(summary.tab.serviceChargeAmount)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between text-base font-extrabold text-slate-900"><span>Saldo Atual</span><span className="font-mono">{formatBrl(summary.tab.remainingBalance)}</span></div>
               </div>
             )}
@@ -381,6 +396,164 @@ export default function QrTableSelfServicePage({ params }: { params: { slug: str
         onClose={() => setModalProduct(null)}
         onConfirm={addProductToTable}
       />
+
+      {requestBillOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="mesa-request-bill-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-md rounded-3xl bg-white p-5 shadow-2xl">
+            <div className="mb-3 flex items-center justify-between">
+              <h3 className="text-base font-extrabold text-slate-900">
+                Pedir a Conta · Mesa {summary?.tableCode || params.token}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setRequestBillOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {summary && (
+              <div className="mb-4 rounded-2xl border border-slate-200 bg-slate-50 p-3 text-xs">
+                <div className="flex justify-between text-slate-600">
+                  <span>Consumo</span>
+                  <span className="font-mono font-bold">{formatBrl(summary.tab.itemsSubtotal)}</span>
+                </div>
+                {((summary.tab.serviceChargePercent ?? 0) > 0 || summary.tab.serviceChargeAmount > 0) && (
+                  <div className="mt-1 flex justify-between text-slate-600">
+                    <span>Gorjeta / Serviço ({summary.tab.serviceChargePercent ?? 0}%)</span>
+                    <span className="font-mono font-bold">{formatBrl(summary.tab.serviceChargeAmount)}</span>
+                  </div>
+                )}
+                <div className="mt-1.5 flex justify-between border-t border-slate-200 pt-1.5 text-sm font-extrabold text-slate-900">
+                  <span>Total a Pagar</span>
+                  <span className="font-mono text-emerald-700">{formatBrl(summary.tab.remainingBalance)}</span>
+                </div>
+              </div>
+            )}
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <p className="mb-1.5 font-bold text-slate-800">Como deseja pagar na mesa?</p>
+                <div className="grid grid-cols-2 gap-2">
+                  {(["PIX", "Cartão Crédito", "Cartão Débito", "Dinheiro"] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      data-testid={`mesa-bill-method-${m.toLowerCase().replace(/[^a-z]/g, "")}`}
+                      onClick={() => {
+                        setBillPayMethod(m);
+                        if (m !== "Dinheiro") {
+                          setBillNeedChange(false);
+                          setBillChangeFor("");
+                        }
+                      }}
+                      className={`rounded-xl border px-3 py-2.5 font-bold transition ${
+                        billPayMethod === m
+                          ? "border-violet-600 bg-violet-50 text-violet-950 shadow-xs"
+                          : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {billPayMethod === "Dinheiro" && (
+                <div className="space-y-2 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-3">
+                  <p className="font-bold text-emerald-950">Vai precisar de troco?</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBillNeedChange(false);
+                        setBillChangeFor("");
+                      }}
+                      className={`rounded-xl border px-2.5 py-2 font-bold ${
+                        !billNeedChange ? "border-emerald-600 bg-white text-emerald-900" : "border-slate-200 bg-white/70 text-slate-600"
+                      }`}
+                    >
+                      Não (Valor exato)
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="mesa-bill-need-change-btn"
+                      onClick={() => setBillNeedChange(true)}
+                      className={`rounded-xl border px-2.5 py-2 font-bold ${
+                        billNeedChange ? "border-emerald-600 bg-white text-emerald-900" : "border-slate-200 bg-white/70 text-slate-600"
+                      }`}
+                    >
+                      Sim, preciso de troco
+                    </button>
+                  </div>
+
+                  {billNeedChange && (
+                    <div className="space-y-2 pt-1">
+                      <div className="flex flex-wrap gap-1.5">
+                        {["20", "50", "100", "200"].map((val) => (
+                          <button
+                            key={val}
+                            type="button"
+                            onClick={() => setBillChangeFor(`${val}.00`)}
+                            className="rounded-lg border border-emerald-300 bg-white px-2.5 py-1 font-mono font-bold text-emerald-800 hover:bg-emerald-100"
+                          >
+                            R$ {val}
+                          </button>
+                        ))}
+                      </div>
+                      <label className="block">
+                        <span className="mb-1 block font-semibold text-emerald-950">Troco para quanto? (R$)</span>
+                        <input
+                          data-testid="mesa-bill-change-input"
+                          value={billChangeFor}
+                          onChange={(e) => setBillChangeFor(e.target.value)}
+                          placeholder="Ex: 100.00"
+                          className="w-full rounded-xl border border-emerald-300 bg-white px-3 py-2 font-mono text-xs font-bold"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setRequestBillOpen(false)}
+                className="rounded-xl border border-slate-300 px-4 py-2.5 text-xs font-bold text-slate-700"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                data-testid="mesa-confirm-bill-btn"
+                onClick={async () => {
+                  const changeVal = Number(billChangeFor.replace(",", "."));
+                  const changeNote =
+                    billPayMethod === "Dinheiro"
+                      ? billNeedChange && Number.isFinite(changeVal) && changeVal > 0
+                        ? ` · Troco para R$ ${changeVal.toFixed(2)}`
+                        : " · Sem troco"
+                      : "";
+                  await callWaiter(2, `Pedir a Conta · Pagamento: ${billPayMethod}${changeNote}`);
+                  setRequestBillOpen(false);
+                }}
+                style={{ backgroundColor: "var(--store-primary)" }}
+                className="flex-1 rounded-xl py-2.5 text-xs font-extrabold text-white shadow-sm"
+              >
+                Enviar Pedido de Conta ao {summary?.waiterCallConfig?.staffLabel || "Garçom"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </StoreBrandShell>
   );
 }

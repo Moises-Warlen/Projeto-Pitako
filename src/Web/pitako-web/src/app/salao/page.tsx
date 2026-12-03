@@ -1,6 +1,25 @@
 "use client";
 
-import { ArrowRightLeft, Bell, CalendarClock, Check, Minimize2, Monitor, Plus, QrCode, RefreshCw, Split, Trash2, UtensilsCrossed } from "lucide-react";
+import {
+  ArrowRightLeft,
+  Banknote,
+  Bell,
+  CalendarClock,
+  Check,
+  CreditCard,
+  Minimize2,
+  Monitor,
+  Pencil,
+  Percent,
+  Plus,
+  QrCode,
+  RefreshCw,
+  Split,
+  Trash2,
+  UtensilsCrossed,
+  Wallet,
+  X
+} from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { QrCodeMatrix } from "@/components/QrCodeMatrix";
@@ -71,7 +90,14 @@ export default function DiningHallPage() {
   const [msg, setMsg] = useState<string | null>(null);
 
   const [selectedTabId, setSelectedTabId] = useState<string>("");
+  const [comandaModalOpen, setComandaModalOpen] = useState<boolean>(false);
   const [qrPreviewTable, setQrPreviewTable] = useState<TableDto | null>(null);
+  const [editingTable, setEditingTable] = useState<TableDto | null>(null);
+  const [editTableCode, setEditTableCode] = useState("");
+  const [editTableCap, setEditTableCap] = useState("4");
+  const [editTableSectorId, setEditTableSectorId] = useState("");
+  const [editTableActive, setEditTableActive] = useState(true);
+  const [deleteConfirmTable, setDeleteConfirmTable] = useState<TableDto | null>(null);
   const [tvMode, setTvMode] = useState(false);
 
   // Waiter call config (enable/disable & custom label per store)
@@ -79,6 +105,12 @@ export default function DiningHallPage() {
   const [waiterCallStaffLabel, setWaiterCallStaffLabel] = useState("Garçom");
   const [savingWaiterCfg, setSavingWaiterCfg] = useState(false);
   const waiterCfgInitializedRef = useRef(false);
+
+  // Service charge / tip ("gorjeta") optional config per store
+  const [serviceChargeEnabled, setServiceChargeEnabled] = useState(false);
+  const [serviceChargePercent, setServiceChargePercent] = useState("10");
+  const [savingServiceCfg, setSavingServiceCfg] = useState(false);
+  const serviceCfgInitializedRef = useRef(false);
 
   // Forms
   const [newSectorName, setNewSectorName] = useState("");
@@ -97,6 +129,10 @@ export default function DiningHallPage() {
   const [splitPayers, setSplitPayers] = useState("2");
   const [splitShares, setSplitShares] = useState<Array<{ payerIndex: number; amount: number }>>([]);
   const [payAmount, setPayAmount] = useState("");
+  const [payMethod, setPayMethod] = useState<number>(2); // 2=PIX, 1=Dinheiro, 4=Crédito, 3=Débito, 5=Vale
+  const [payCashTendered, setPayCashTendered] = useState("");
+  const [payApplyTip, setPayApplyTip] = useState<boolean | null>(null);
+  const [payingTab, setPayingTab] = useState(false);
 
   const [resTableId, setResTableId] = useState("");
   const [resName, setResName] = useState("");
@@ -119,6 +155,7 @@ export default function DiningHallPage() {
         openTabs: TabDto[];
         waiterCalls: WaiterCallDto[];
         waiterCallConfig?: { enabled: boolean; staffLabel: string };
+        serviceChargeConfig?: { enabled: boolean; percent: number };
       }>("/api/v1/dining/overview", {}, session.accessToken);
       const [ovRes, catRes] = await Promise.all([
         ovResPromise,
@@ -134,6 +171,11 @@ export default function DiningHallPage() {
           waiterCfgInitializedRef.current = true;
           setWaiterCallEnabled(ovRes.data.waiterCallConfig.enabled);
           setWaiterCallStaffLabel(ovRes.data.waiterCallConfig.staffLabel || "Garçom");
+        }
+        if (ovRes.data.serviceChargeConfig && !serviceCfgInitializedRef.current) {
+          serviceCfgInitializedRef.current = true;
+          setServiceChargeEnabled(ovRes.data.serviceChargeConfig.enabled);
+          setServiceChargePercent(String(ovRes.data.serviceChargeConfig.percent ?? 10));
         }
       if (ovRes.data.sectors[0]) setNewTableSectorId((p) => p || ovRes.data!.sectors[0].id);
       if (ovRes.data.tables[0]) {
@@ -199,6 +241,108 @@ export default function DiningHallPage() {
     }
   }
 
+  function openComandaModal(tabId: string) {
+    setSelectedTabId(tabId);
+    setSplitShares([]);
+    setPayAmount("");
+    setPayCashTendered("");
+    setPayApplyTip(null);
+    setComandaModalOpen(true);
+  }
+
+  async function handleSaveServiceChargeConfig(e: React.FormEvent) {
+    e.preventDefault();
+    if (!token) return;
+    setSavingServiceCfg(true);
+    try {
+      const pct = Math.max(0, Math.min(30, Number(serviceChargePercent.replace(",", ".")) || 0));
+      const res = await apiFetch<{ enabled: boolean; percent: number }>(
+        "/api/v1/dining/service-charge-config",
+        {
+          method: "PUT",
+          body: JSON.stringify({ enabled: serviceChargeEnabled, percent: pct })
+        },
+        token
+      );
+      if (res.ok && res.data) {
+        setServiceChargeEnabled(res.data.enabled);
+        setServiceChargePercent(String(res.data.percent));
+        serviceCfgInitializedRef.current = true;
+        setMsg(
+          res.data.enabled
+            ? `Gorjeta / Taxa de Serviço ativada em ${res.data.percent}% para as mesas!`
+            : "Cobrança automática de gorjeta desabilitada."
+        );
+        await reloadAll();
+      } else {
+        setMsg(res.errorMessage || "Erro ao salvar taxa de serviço.");
+      }
+    } finally {
+      setSavingServiceCfg(false);
+    }
+  }
+
+  async function handleUpdateTable(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingTable) return;
+    const res = await apiFetch(
+      `/api/v1/dining/tables/${editingTable.id}`,
+      {
+        method: "PUT",
+        body: JSON.stringify({
+          sectorId: editTableSectorId || editingTable.sectorId,
+          tableCode: editTableCode.trim(),
+          capacity: Number(editTableCap) || 4,
+          isActive: editTableActive
+        })
+      },
+      token
+    );
+    if (res.ok) {
+      setEditingTable(null);
+      setMsg("Mesa atualizada com sucesso!");
+      await reloadAll();
+    } else {
+      setMsg(res.errorMessage || "Não foi possível atualizar a mesa.");
+    }
+  }
+
+  async function handleDeleteTable(table: TableDto) {
+    const res = await apiFetch(`/api/v1/dining/tables/${table.id}`, { method: "DELETE" }, token);
+    if (res.ok) {
+      setDeleteConfirmTable(null);
+      setMsg(`Mesa ${table.tableCode} excluída!`);
+      await reloadAll();
+    } else {
+      setMsg(res.errorMessage || "Não foi possível excluir a mesa.");
+    }
+  }
+
+  async function handleQuickOpenTableTab(table: TableDto) {
+    if (!token) return;
+    const pct = serviceChargeEnabled ? Math.max(0, Math.min(30, Number(serviceChargePercent.replace(",", ".")) || 0)) : 0;
+    const res = await apiFetch<TabDto>(
+      "/api/v1/dining/tabs",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          customerName: `Mesa ${table.tableCode}`,
+          guestCount: Math.max(1, table.capacity),
+          diningTableId: table.id,
+          serviceChargePercent: pct
+        })
+      },
+      token
+    );
+    if (res.ok && res.data) {
+      setMsg(`Comanda ${res.data.tabCode} aberta na Mesa ${table.tableCode}!`);
+      await reloadAll();
+      openComandaModal(res.data.id);
+    } else {
+      setMsg(res.errorMessage || "Erro ao abrir comanda da mesa.");
+    }
+  }
+
   async function handleCreateSector(e: React.FormEvent) {
     e.preventDefault();
     const res = await apiFetch("/api/v1/dining/sectors", { method: "POST", body: JSON.stringify({ name: newSectorName, displayOrder: sectors.length + 1 }) }, token);
@@ -223,16 +367,25 @@ export default function DiningHallPage() {
 
   async function handleOpenTab(e: React.FormEvent) {
     e.preventDefault();
+    const pct = serviceChargeEnabled ? Math.max(0, Math.min(30, Number(serviceChargePercent.replace(",", ".")) || 0)) : 0;
     const res = await apiFetch<TabDto>(
       "/api/v1/dining/tabs",
-      { method: "POST", body: JSON.stringify({ customerName: openTabCustomer, guestCount: 2, diningTableId: openTabTableId || null, serviceChargePercent: 10 }) },
+      {
+        method: "POST",
+        body: JSON.stringify({
+          customerName: openTabCustomer,
+          guestCount: 2,
+          diningTableId: openTabTableId || null,
+          serviceChargePercent: pct
+        })
+      },
       token
     );
     if (res.ok && res.data) {
       setOpenTabCustomer("");
-      setSelectedTabId(res.data.id);
       setMsg(`Comanda ${res.data.tabCode} aberta!`);
       await reloadAll();
+      openComandaModal(res.data.id);
     } else setMsg(res.errorMessage || "Erro ao abrir comanda.");
   }
 
@@ -280,17 +433,88 @@ export default function DiningHallPage() {
     if (res.ok && res.data) setSplitShares(res.data);
   }
 
+  const storeTipPctNum = serviceChargeEnabled ? Math.max(0, Math.min(30, Number(serviceChargePercent.replace(",", ".")) || 0)) : 0;
+  const activeTabEffectiveTipEnabled = activeTab
+    ? payApplyTip !== null
+      ? payApplyTip
+      : activeTab.serviceChargePercent > 0
+    : false;
+  const activeTabEffectiveTipPct = activeTab
+    ? activeTab.paidAmount > 0
+      ? activeTab.serviceChargePercent
+      : activeTabEffectiveTipEnabled
+        ? activeTab.serviceChargePercent > 0
+          ? activeTab.serviceChargePercent
+          : storeTipPctNum > 0
+            ? storeTipPctNum
+            : 10
+        : 0
+    : 0;
+  const activeTabPreviewTipAmount = activeTab
+    ? Number(((activeTab.itemsSubtotal * activeTabEffectiveTipPct) / 100).toFixed(2))
+    : 0;
+  const activeTabPreviewTotal = activeTab
+    ? activeTab.paidAmount > 0
+      ? activeTab.totalAmount
+      : Number((activeTab.itemsSubtotal + activeTabPreviewTipAmount).toFixed(2))
+    : 0;
+  const activeTabPreviewRemaining = activeTab
+    ? Math.max(0, Number((activeTabPreviewTotal - activeTab.paidAmount).toFixed(2)))
+    : 0;
+
   async function handlePayTab(e: React.FormEvent) {
     e.preventDefault();
-    if (!activeTab) return;
-    const amt = Number(payAmount) || activeTab.remainingBalance;
-    const res = await apiFetch(`/api/v1/dining/tabs/${activeTab.id}/pay`, { method: "POST", body: JSON.stringify({ amount: amt }) }, token);
-    if (res.ok) {
-      setPayAmount("");
-      setSplitShares([]);
-      setMsg("Pagamento lançado na comanda!");
-      await reloadAll();
-    } else setMsg(res.errorMessage || "Erro ao registrar pagamento.");
+    if (!activeTab || payingTab) return;
+    const rawPay = Number(payAmount.replace(",", "."));
+    const amt = payAmount.trim() && Number.isFinite(rawPay) && rawPay > 0 ? rawPay : activeTabPreviewRemaining;
+    if (amt <= 0) {
+      setMsg("Informe um valor válido maior que R$ 0,00 para receber.");
+      return;
+    }
+    const rawTendered = Number(payCashTendered.replace(",", "."));
+    const hasTendered = payMethod === 1 && payCashTendered.trim().length > 0 && Number.isFinite(rawTendered);
+    if (hasTendered && rawTendered < amt) {
+      setMsg("O valor em dinheiro entregue pelo cliente está menor que o valor a receber.");
+      return;
+    }
+
+    setPayingTab(true);
+    try {
+      const payload: Record<string, unknown> = {
+        amount: Number(amt.toFixed(2)),
+        paymentMethod: payMethod,
+        tenderedAmount: hasTendered ? Number(rawTendered.toFixed(2)) : undefined
+      };
+      if (activeTab.paidAmount === 0 && payApplyTip !== null) {
+        payload.applyServiceCharge = payApplyTip;
+        if (payApplyTip) {
+          payload.customServiceChargePercent = activeTabEffectiveTipPct;
+        }
+      }
+      const res = await apiFetch<TabDto>(
+        `/api/v1/dining/tabs/${activeTab.id}/pay`,
+        { method: "POST", body: JSON.stringify(payload) },
+        token
+      );
+      if (res.ok && res.data) {
+        setPayAmount("");
+        setPayCashTendered("");
+        setPayApplyTip(null);
+        setSplitShares([]);
+        if (res.data.status === "Closed" || res.data.remainingBalance <= 0) {
+          setComandaModalOpen(false);
+          setMsg("Conta quitada! Baixa de estoque, Histórico de Vendas e Kanban atualizados.");
+        } else {
+          setMsg(`Recebimento de R$ ${amt.toFixed(2)} registrado! Restante: R$ ${res.data.remainingBalance.toFixed(2)}.`);
+        }
+        if (typeof window !== "undefined") window.dispatchEvent(new Event("pitako:refresh-alerts"));
+        await reloadAll();
+      } else {
+        setMsg(res.errorMessage || "Erro ao registrar pagamento.");
+      }
+    } finally {
+      setPayingTab(false);
+    }
   }
 
   async function handleReservation(e: React.FormEvent) {
@@ -320,6 +544,7 @@ export default function DiningHallPage() {
 
   async function handleWaiterCall(id: string, action: "acknowledge" | "complete") {
     await apiFetch(`/api/v1/dining/waiter-calls/${id}/${action}`, { method: "POST" }, token);
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("pitako:refresh-alerts"));
     await reloadAll();
   }
 
@@ -376,33 +601,66 @@ export default function DiningHallPage() {
         </div>
       )}
 
-      {/* Chamados de Garçom */}
+      {/* Chamados de Mesas Pendentes (Destacado até resolver) */}
       {waiterCalls.length > 0 && (
-        <section className="mb-6 rounded-2xl border border-amber-300 bg-amber-50 p-4">
-          <h2 className="mb-2 flex items-center gap-2 text-sm font-extrabold text-amber-900">
-            <Bell className="h-4 w-4" /> Chamados de Mesas ({waiterCalls.length})
+        <section
+          data-testid="salao-pending-calls-banner"
+          className="mb-6 rounded-2xl border-2 border-amber-400 bg-amber-50 p-4 shadow-md"
+        >
+          <h2 className="mb-2.5 flex items-center gap-2 text-sm font-extrabold text-amber-950">
+            <Bell className="h-4 w-4 animate-bounce text-amber-700" />
+            Notificações Pendentes nas Mesas ({waiterCalls.length})
           </h2>
-          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 text-xs">
-            {waiterCalls.map((wc) => (
-              <div key={wc.id} className="flex items-center justify-between rounded-xl bg-white p-3 shadow-sm">
-                <div>
-                  <p className="font-extrabold text-slate-900">
-                    Mesa {wc.tableCode} · {wc.callType === "RequestBill" ? "Pedir a Conta" : `Chamar ${waiterCallStaffLabel}`}
-                  </p>
-                  {wc.customerNotes && <p className="text-slate-500">{wc.customerNotes}</p>}
-                </div>
-                <div className="flex gap-1">
-                  {wc.status === "Pending" && (
-                    <button type="button" onClick={() => handleWaiterCall(wc.id, "acknowledge")} className="rounded-lg bg-amber-500 px-2.5 py-1 font-bold text-white">
-                      Atender
+          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3 text-xs">
+            {waiterCalls.map((wc) => {
+              const linkedTab = openTabs.find((x) => x.diningTableId === wc.diningTableId);
+              return (
+                <div key={wc.id} className="flex flex-col justify-between gap-2 rounded-xl border border-amber-200 bg-white p-3.5 shadow-sm">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="font-extrabold text-slate-900">
+                        Mesa {wc.tableCode} · {wc.callType === "RequestBill" ? "Pedir a Conta" : `Chamar ${waiterCallStaffLabel}`}
+                      </p>
+                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${wc.status === "Pending" ? "bg-rose-100 text-rose-700" : "bg-amber-100 text-amber-800"}`}>
+                        {wc.status === "Pending" ? "Novo" : "Em atendimento"}
+                      </span>
+                    </div>
+                    {wc.customerNotes && (
+                      <p className="mt-1 rounded-lg bg-slate-50 px-2 py-1 font-medium text-slate-700">
+                        {wc.customerNotes}
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    {linkedTab && (
+                      <button
+                        type="button"
+                        onClick={() => openComandaModal(linkedTab.id)}
+                        className="rounded-lg border border-violet-300 bg-violet-50 px-2.5 py-1 font-bold text-violet-900 hover:bg-violet-100"
+                      >
+                        Abrir Comanda
+                      </button>
+                    )}
+                    {wc.status === "Pending" && (
+                      <button
+                        type="button"
+                        onClick={() => handleWaiterCall(wc.id, "acknowledge")}
+                        className="rounded-lg bg-amber-500 px-2.5 py-1 font-bold text-white hover:bg-amber-600"
+                      >
+                        Atender
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleWaiterCall(wc.id, "complete")}
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 font-bold text-white hover:bg-emerald-700"
+                    >
+                      <Check className="h-3.5 w-3.5" /> Concluir
                     </button>
-                  )}
-                  <button type="button" onClick={() => handleWaiterCall(wc.id, "complete")} className="rounded-lg bg-emerald-600 px-2.5 py-1 font-bold text-white">
-                    <Check className="inline h-3.5 w-3.5" /> Concluir
-                  </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}
@@ -427,38 +685,101 @@ export default function DiningHallPage() {
               {tables.map((t) => {
                 const tab = openTabs.find((x) => x.id === t.currentTabId || x.diningTableId === t.id);
                 const occupied = Boolean(tab);
+                const tableCalls = waiterCalls.filter((w) => w.diningTableId === t.id);
+                const hasCall = tableCalls.length > 0;
+                const isInactive = t.status === "Inactive";
                 return (
-                  <div key={t.id} className={`rounded-2xl border p-4 ${occupied ? "border-amber-300 bg-amber-50/50" : "border-slate-200 bg-slate-50/60"}`}>
-                    <div className="flex items-center justify-between">
-                      <span className="text-base font-extrabold text-slate-900">Mesa {t.tableCode}</span>
-                      <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${occupied ? "bg-amber-200 text-amber-900" : "bg-emerald-100 text-emerald-800"}`}>
-                        {occupied ? "Ocupada" : t.status}
-                      </span>
+                  <div
+                    key={t.id}
+                    data-testid={`salao-table-card-${t.tableCode}`}
+                    className={`rounded-2xl border p-4 transition ${
+                      hasCall
+                        ? "border-2 border-amber-400 bg-amber-50 shadow-md"
+                        : occupied
+                          ? "border-amber-300 bg-amber-50/50"
+                          : isInactive
+                            ? "border-slate-200 bg-slate-100/80 opacity-75"
+                            : "border-slate-200 bg-slate-50/60"
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <span className="text-base font-extrabold text-slate-900">Mesa {t.tableCode}</span>
+                        <p className="text-[11px] text-slate-500">{t.capacity} lugares</p>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            hasCall
+                              ? "animate-pulse bg-amber-500 text-white"
+                              : occupied
+                                ? "bg-amber-200 text-amber-900"
+                                : isInactive
+                                  ? "bg-slate-300 text-slate-700"
+                                  : "bg-emerald-100 text-emerald-800"
+                          }`}
+                        >
+                          {hasCall ? "Chamado!" : occupied ? "Ocupada" : isInactive ? "Inativa" : "Livre"}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid={`salao-edit-table-${t.tableCode}`}
+                          onClick={() => {
+                            setEditingTable(t);
+                            setEditTableCode(t.tableCode);
+                            setEditTableCap(String(t.capacity));
+                            setEditTableSectorId(t.sectorId);
+                            setEditTableActive(t.status !== "Inactive");
+                          }}
+                          title={`Editar Mesa ${t.tableCode}`}
+                          className="rounded-lg p-1 text-slate-500 hover:bg-white hover:text-slate-900"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`salao-delete-table-${t.tableCode}`}
+                          onClick={() => setDeleteConfirmTable(t)}
+                          title={`Excluir Mesa ${t.tableCode}`}
+                          className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
-                    <p className="mt-1 text-xs text-slate-500">{t.capacity} lugares</p>
+
                     {tab && (
-                      <p className="mt-1 text-xs font-bold text-slate-800">
-                        {tab.tabCode} · R$ {tab.remainingBalance.toFixed(2)}
+                      <p className="mt-1.5 text-xs font-bold text-slate-800">
+                        {tab.tabCode} · <span className="font-mono text-emerald-800">R$ {tab.remainingBalance.toFixed(2)}</span>
                       </p>
                     )}
+
                     <div className="mt-3 flex flex-wrap gap-1.5 text-xs">
                       {tab ? (
-                        <button type="button" onClick={() => setSelectedTabId(tab.id)} className="rounded-lg bg-slate-900 px-2.5 py-1 font-bold text-white">
+                        <button
+                          type="button"
+                          data-testid={`salao-manage-tab-${t.tableCode}`}
+                          onClick={() => openComandaModal(tab.id)}
+                          className="rounded-lg bg-slate-900 px-2.5 py-1.5 font-bold text-white shadow-xs transition hover:bg-violet-800"
+                        >
                           Gerenciar Comanda
                         </button>
                       ) : (
                         <button
                           type="button"
-                          onClick={() => {
-                            setOpenTabTableId(t.id);
-                            setOpenTabCustomer(`Mesa ${t.tableCode}`);
-                          }}
-                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 font-semibold text-slate-700"
+                          data-testid={`salao-open-table-tab-${t.tableCode}`}
+                          disabled={isInactive}
+                          onClick={() => void handleQuickOpenTableTab(t)}
+                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-800 hover:border-violet-400 hover:bg-violet-50 disabled:opacity-50"
                         >
-                          Selecionar p/ Abrir
+                          + Abrir Comanda
                         </button>
                       )}
-                      <button type="button" onClick={() => setQrPreviewTable(t)} className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2 py-1 font-semibold text-indigo-700">
+                      <button
+                        type="button"
+                        onClick={() => setQrPreviewTable(t)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-white px-2 py-1.5 font-semibold text-indigo-700 hover:bg-indigo-50"
+                      >
                         <QrCode className="h-3.5 w-3.5" /> QR
                       </button>
                     </div>
@@ -468,90 +789,54 @@ export default function DiningHallPage() {
             </div>
           </section>
 
-          {/* Comanda Selecionada */}
+          {/* Comanda Selecionada (Resumo Inline + Botão Abrir Modal Completo) */}
           {activeTab && (
             <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3">
                 <div>
                   <h2 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
-                    <UtensilsCrossed className="h-4 w-4" /> Comanda {activeTab.tabCode} · {activeTab.customerName}
+                    <UtensilsCrossed className="h-4 w-4 text-violet-700" /> Comanda {activeTab.tabCode} · {activeTab.customerName}
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Subtotal: R$ {activeTab.itemsSubtotal.toFixed(2)} · Serviço ({activeTab.serviceChargePercent}%): R$ {activeTab.serviceChargeAmount.toFixed(2)} · Total:{" "}
+                    Consumo: R$ {activeTab.itemsSubtotal.toFixed(2)} · Gorjeta ({activeTab.serviceChargePercent}%): R$ {activeTab.serviceChargeAmount.toFixed(2)} · Total:{" "}
                     <strong>R$ {activeTab.totalAmount.toFixed(2)}</strong> · Pago: R$ {activeTab.paidAmount.toFixed(2)} ·{" "}
                     <strong className="text-rose-700">Restante: R$ {activeTab.remainingBalance.toFixed(2)}</strong>
                   </p>
                 </div>
-                <select value={selectedTabId} onChange={(e) => setSelectedTabId(e.target.value)} className="rounded-xl border px-3 py-1.5 text-xs font-bold">
-                  {openTabs.map((t) => <option key={t.id} value={t.id}>{t.tabCode} ({t.customerName})</option>)}
-                </select>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select value={selectedTabId} onChange={(e) => setSelectedTabId(e.target.value)} className="rounded-xl border px-3 py-1.5 text-xs font-bold">
+                    {openTabs.map((t) => <option key={t.id} value={t.id}>{t.tabCode} ({t.customerName})</option>)}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => openComandaModal(activeTab.id)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-emerald-700"
+                  >
+                    <Wallet className="h-3.5 w-3.5" /> Receber / Gerenciar
+                  </button>
+                </div>
               </div>
 
               <div className="space-y-1.5 text-xs">
-                {activeTab.items.map((it) => (
-                  <div key={it.id} className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2">
-                    <span><strong>{it.quantity}x {it.itemTitle}</strong></span>
-                    <div className="flex items-center gap-3">
-                      <span className="font-mono font-bold">R$ {it.lineSubtotal.toFixed(2)}</span>
-                      <button type="button" onClick={() => handleCancelItem(it.id)} className="text-rose-600"><Trash2 className="h-3.5 w-3.5" /></button>
+                {activeTab.items.length === 0 ? (
+                  <p className="text-slate-500">Nenhum item lançado ainda nesta comanda. Clique em &quot;Receber / Gerenciar&quot; para lançar produtos.</p>
+                ) : (
+                  activeTab.items.map((it) => (
+                    <div key={it.id} className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2">
+                      <span><strong>{it.quantity}x {it.itemTitle}</strong></span>
+                      <div className="flex items-center gap-3">
+                        <span className="font-mono font-bold">R$ {it.lineSubtotal.toFixed(2)}</span>
+                        <button type="button" onClick={() => handleCancelItem(it.id)} className="text-rose-600"><Trash2 className="h-3.5 w-3.5" /></button>
+                      </div>
                     </div>
-                  </div>
-                ))}
-              </div>
-
-              {/* Lançar item */}
-              <form onSubmit={handleAddTabItem} className="grid gap-2 border-t pt-3 text-xs sm:grid-cols-4">
-                <select value={addProdId} onChange={(e) => setAddProdId(e.target.value)} className="rounded-xl border px-2.5 py-2 sm:col-span-2">
-                  <option value="">-- Item avulso / digitar abaixo --</option>
-                  {catalogProds.map((p) => <option key={p.id} value={p.id}>{p.name} (R$ {p.basePrice.toFixed(2)})</option>)}
-                </select>
-                {!addProdId && (
-                  <>
-                    <input value={addCustomTitle} onChange={(e) => setAddCustomTitle(e.target.value)} required placeholder="Nome do item" className="rounded-xl border px-2.5 py-2" />
-                    <input type="number" step="0.01" value={addCustomPrice} onChange={(e) => setAddCustomPrice(e.target.value)} className="rounded-xl border px-2.5 py-2" />
-                  </>
+                  ))
                 )}
-                <input type="number" min="1" value={addQty} onChange={(e) => setAddQty(e.target.value)} className="rounded-xl border px-2.5 py-2" />
-                <button type="submit" style={{ backgroundColor: "var(--store-primary)" }} className="rounded-xl px-3 py-2 font-bold text-white">
-                  + Lançar
-                </button>
-              </form>
-
-              {/* Transferência, Divisão em Centavos e Pagamento */}
-              <div className="grid gap-3 border-t pt-3 text-xs sm:grid-cols-3">
-                <div className="space-y-1.5 rounded-xl bg-slate-50 p-3">
-                  <p className="font-bold text-slate-800"><ArrowRightLeft className="mr-1 inline h-3.5 w-3.5" /> Transferir Mesa</p>
-                  <select value={transferTargetTableId} onChange={(e) => setTransferTargetTableId(e.target.value)} className="w-full rounded-lg border bg-white px-2 py-1.5">
-                    <option value="">Escolher mesa destino...</option>
-                    {tables.filter((t) => t.id !== activeTab.diningTableId).map((t) => <option key={t.id} value={t.id}>Mesa {t.tableCode}</option>)}
-                  </select>
-                  <button type="button" onClick={handleTransferTab} className="w-full rounded-lg bg-slate-900 py-1.5 font-bold text-white">Transferir</button>
-                </div>
-
-                <div className="space-y-1.5 rounded-xl bg-slate-50 p-3">
-                  <p className="font-bold text-slate-800"><Split className="mr-1 inline h-3.5 w-3.5" /> Dividir em Centavos</p>
-                  <div className="flex gap-1.5">
-                    <input type="number" min="2" value={splitPayers} onChange={(e) => setSplitPayers(e.target.value)} className="w-16 rounded-lg border bg-white px-2 py-1.5" />
-                    <button type="button" onClick={handleSplitBill} className="flex-1 rounded-lg bg-indigo-700 py-1.5 font-bold text-white">Calcular</button>
-                  </div>
-                  {splitShares.length > 0 && (
-                    <div className="space-y-0.5 text-[11px] font-mono">
-                      {splitShares.map((s) => <div key={s.payerIndex}>Pessoa {s.payerIndex}: R$ {s.amount.toFixed(2)}</div>)}
-                    </div>
-                  )}
-                </div>
-
-                <form onSubmit={handlePayTab} className="space-y-1.5 rounded-xl bg-emerald-50 p-3">
-                  <p className="font-bold text-emerald-900">Receber / Fechar Conta</p>
-                  <input type="number" step="0.01" value={payAmount} onChange={(e) => setPayAmount(e.target.value)} placeholder={`Restante R$ ${activeTab.remainingBalance.toFixed(2)}`} className="w-full rounded-lg border bg-white px-2 py-1.5" />
-                  <button type="submit" className="w-full rounded-lg bg-emerald-600 py-1.5 font-bold text-white">Registrar Pagamento</button>
-                </form>
               </div>
             </section>
           )}
         </div>
 
-        {/* Coluna Lateral: Config Chamado Mesa, Abrir Comanda, Setor, Mesa, Reserva */}
+        {/* Coluna Lateral: Chamado Mesa, Gorjeta Opcional, Abrir Comanda, Setor, Mesa, Reserva */}
         <div className="space-y-5 text-xs">
           <form onSubmit={handleSaveWaiterCallConfig} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
             <div className="flex items-center justify-between gap-2">
@@ -603,6 +888,53 @@ export default function DiningHallPage() {
             </button>
           </form>
 
+          {/* Gorjeta / Taxa de Serviço Opcional */}
+          <form onSubmit={handleSaveServiceChargeConfig} data-testid="salao-tip-config-card" className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
+                <Percent className="h-4 w-4 text-emerald-600" /> Gorjeta / Taxa de Serviço
+              </h3>
+              <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${serviceChargeEnabled ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"}`}>
+                {serviceChargeEnabled ? `${serviceChargePercent}% Ativo` : "Opcional (Desativado)"}
+              </span>
+            </div>
+
+            <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+              <span className="font-semibold text-slate-800">Cobrar gorjeta nas mesas</span>
+              <input
+                type="checkbox"
+                data-testid="salao-tip-toggle"
+                checked={serviceChargeEnabled}
+                onChange={(e) => setServiceChargeEnabled(e.target.checked)}
+                className="h-4 w-4 accent-emerald-600"
+              />
+            </label>
+
+            <label className="block">
+              <span className="mb-1 block font-semibold text-slate-700">Percentual da gorjeta (%)</span>
+              <input
+                type="number"
+                min="0"
+                max="30"
+                step="0.5"
+                data-testid="salao-tip-percent-input"
+                value={serviceChargePercent}
+                onChange={(e) => setServiceChargePercent(e.target.value)}
+                disabled={!serviceChargeEnabled}
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm font-mono font-bold disabled:bg-slate-100 disabled:text-slate-400"
+              />
+            </label>
+
+            <button
+              type="submit"
+              data-testid="salao-tip-save-btn"
+              disabled={savingServiceCfg}
+              className="w-full rounded-xl bg-emerald-700 py-2 font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+            >
+              {savingServiceCfg ? "Salvando..." : "Salvar Regra de Gorjeta"}
+            </button>
+          </form>
+
           <form onSubmit={handleOpenTab} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-2.5">
             <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900"><Plus className="h-4 w-4" /> Abrir Nova Comanda</h3>
             <select value={openTabTableId} onChange={(e) => setOpenTabTableId(e.target.value)} className="w-full rounded-xl border px-3 py-2">
@@ -633,14 +965,373 @@ export default function DiningHallPage() {
               <input value={newSectorName} onChange={(e) => setNewSectorName(e.target.value)} required placeholder="Novo setor (ex: Varanda)" className="flex-1 rounded-xl border px-3 py-1.5" />
               <button type="submit" className="rounded-xl bg-slate-800 px-3 py-1.5 font-bold text-white">+</button>
             </form>
-            <form onSubmit={handleCreateTable} className="grid grid-cols-3 gap-2">
-              <input value={newTableCode} onChange={(e) => setNewTableCode(e.target.value)} required placeholder="M03" className="rounded-xl border px-2.5 py-1.5" />
-              <input type="number" min="1" value={newTableCap} onChange={(e) => setNewTableCap(e.target.value)} placeholder="Lug." className="rounded-xl border px-2.5 py-1.5" />
-              <button type="submit" style={{ backgroundColor: "var(--store-accent)" }} className="rounded-xl font-bold text-white">+ Mesa</button>
+            <form onSubmit={handleCreateTable} className="space-y-2">
+              {sectors.length > 0 && (
+                <select value={newTableSectorId} onChange={(e) => setNewTableSectorId(e.target.value)} className="w-full rounded-xl border px-2.5 py-1.5">
+                  {sectors.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </select>
+              )}
+              <div className="grid grid-cols-3 gap-2">
+                <input value={newTableCode} onChange={(e) => setNewTableCode(e.target.value)} required placeholder="M03" className="rounded-xl border px-2.5 py-1.5" />
+                <input type="number" min="1" value={newTableCap} onChange={(e) => setNewTableCap(e.target.value)} placeholder="Lug." className="rounded-xl border px-2.5 py-1.5" />
+                <button type="submit" style={{ backgroundColor: "var(--store-accent)" }} className="rounded-xl font-bold text-white">+ Mesa</button>
+              </div>
             </form>
           </div>
         </div>
       </div>
+
+      {/* Modal Gerenciar Comanda & Recebimento Claro */}
+      {comandaModalOpen && activeTab && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="salao-comanda-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs"
+        >
+          <div className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-3xl bg-white shadow-2xl">
+            <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-200 bg-slate-50 px-6 py-4">
+              <div>
+                <h3 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
+                  <UtensilsCrossed className="h-4 w-4 text-violet-700" />
+                  Comanda {activeTab.tabCode} · {activeTab.customerName}
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Lance produtos, divida a conta ou finalize o pagamento com baixa automática no estoque e Kanban.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Fechar comanda"
+                onClick={() => setComandaModalOpen(false)}
+                className="rounded-xl p-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-900"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="space-y-5 p-6 text-xs">
+              {/* Itens da Comanda */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-extrabold text-slate-800">Itens Consumidos ({activeTab.items.length})</span>
+                  <span className="font-mono font-bold text-slate-700">Subtotal: R$ {activeTab.itemsSubtotal.toFixed(2)}</span>
+                </div>
+                {activeTab.items.length === 0 ? (
+                  <p className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-4 text-center text-slate-500">
+                    Nenhum item lançado ainda nesta comanda. Adicione produtos abaixo.
+                  </p>
+                ) : (
+                  <div className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+                    {activeTab.items.map((it) => (
+                      <div key={it.id} className="flex items-center justify-between rounded-xl border border-slate-200/70 bg-slate-50 px-3 py-2">
+                        <div>
+                          <span className="font-bold text-slate-900">{it.quantity}x {it.itemTitle}</span>
+                          {it.customizationSummary && it.customizationSummary !== "Padrão" && (
+                            <p className="text-[11px] text-slate-500">{it.customizationSummary}</p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <span className="font-mono font-extrabold text-slate-900">R$ {it.lineSubtotal.toFixed(2)}</span>
+                          <button type="button" onClick={() => handleCancelItem(it.id)} className="rounded p-1 text-rose-600 hover:bg-rose-50" title="Cancelar item">
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Lançar produto rápido */}
+                <form onSubmit={handleAddTabItem} className="grid gap-2 pt-2 sm:grid-cols-5">
+                  <select value={addProdId} onChange={(e) => setAddProdId(e.target.value)} className="rounded-xl border border-slate-300 px-2.5 py-2 sm:col-span-2">
+                    <option value="">-- Item avulso / digitar --</option>
+                    {catalogProds.map((p) => <option key={p.id} value={p.id}>{p.name} (R$ {p.basePrice.toFixed(2)})</option>)}
+                  </select>
+                  {!addProdId && (
+                    <>
+                      <input value={addCustomTitle} onChange={(e) => setAddCustomTitle(e.target.value)} required placeholder="Nome do item" className="rounded-xl border border-slate-300 px-2.5 py-2" />
+                      <input type="number" step="0.01" value={addCustomPrice} onChange={(e) => setAddCustomPrice(e.target.value)} className="rounded-xl border border-slate-300 px-2.5 py-2 font-mono" />
+                    </>
+                  )}
+                  <input type="number" min="1" value={addQty} onChange={(e) => setAddQty(e.target.value)} className="rounded-xl border border-slate-300 px-2.5 py-2 font-mono" />
+                  <button type="submit" style={{ backgroundColor: "var(--store-primary)" }} className="rounded-xl px-3 py-2 font-bold text-white">
+                    + Lançar
+                  </button>
+                </form>
+              </div>
+
+              {/* Transferir + Dividir Conta */}
+              <div className="grid gap-3 border-t border-slate-200 pt-4 sm:grid-cols-2">
+                <div className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50 p-3.5">
+                  <p className="font-extrabold text-slate-800"><ArrowRightLeft className="mr-1 inline h-3.5 w-3.5" /> Transferir Mesa</p>
+                  <div className="flex gap-2">
+                    <select value={transferTargetTableId} onChange={(e) => setTransferTargetTableId(e.target.value)} className="flex-1 rounded-xl border bg-white px-2.5 py-2">
+                      <option value="">Escolher mesa destino...</option>
+                      {tables.filter((t) => t.id !== activeTab.diningTableId && t.status !== "Inactive").map((t) => (
+                        <option key={t.id} value={t.id}>Mesa {t.tableCode}</option>
+                      ))}
+                    </select>
+                    <button type="button" onClick={handleTransferTab} className="rounded-xl bg-slate-900 px-3.5 py-2 font-bold text-white">Transferir</button>
+                  </div>
+                </div>
+
+                <div className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50 p-3.5">
+                  <p className="font-extrabold text-slate-800"><Split className="mr-1 inline h-3.5 w-3.5" /> Dividir Conta (clique para usar valor)</p>
+                  <div className="flex gap-2">
+                    <input type="number" min="2" value={splitPayers} onChange={(e) => setSplitPayers(e.target.value)} className="w-16 rounded-xl border bg-white px-2.5 py-2 text-center font-mono font-bold" />
+                    <button type="button" onClick={handleSplitBill} className="flex-1 rounded-xl bg-indigo-700 py-2 font-bold text-white hover:bg-indigo-800">Calcular Divisão</button>
+                  </div>
+                  {splitShares.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {splitShares.map((s) => (
+                        <button
+                          key={s.payerIndex}
+                          type="button"
+                          onClick={() => setPayAmount(s.amount.toFixed(2))}
+                          className="rounded-lg border border-indigo-200 bg-white px-2 py-1 font-mono text-[11px] font-bold text-indigo-800 hover:bg-indigo-50"
+                        >
+                          P{s.payerIndex}: R$ {s.amount.toFixed(2)}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Receber / Fechar Conta (Redesenhado e Claro) */}
+              <form onSubmit={handlePayTab} data-testid="salao-checkout-form" className="rounded-2xl border-2 border-emerald-200 bg-emerald-50/60 p-4 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="flex items-center gap-2 text-sm font-extrabold text-emerald-950">
+                    <Wallet className="h-4 w-4 text-emerald-700" /> Receber / Fechar Conta da Mesa
+                  </h4>
+                  {activeTab.paidAmount === 0 && (
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-emerald-300 bg-white px-3 py-1 text-[11px] font-bold text-emerald-900">
+                      <input
+                        type="checkbox"
+                        data-testid="salao-checkout-tip-checkbox"
+                        checked={activeTabEffectiveTipEnabled}
+                        onChange={(e) => setPayApplyTip(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-emerald-600"
+                      />
+                      <span>
+                        Incluir Gorjeta ({activeTabEffectiveTipEnabled ? `${activeTabEffectiveTipPct}%` : "0%"})
+                      </span>
+                    </label>
+                  )}
+                </div>
+
+                {/* Resumo Financeiro da Conta */}
+                <div className="grid grid-cols-2 gap-2 rounded-xl border border-emerald-200 bg-white p-3 sm:grid-cols-4">
+                  <div>
+                    <div className="text-[10px] font-semibold text-slate-500">Consumo</div>
+                    <div className="font-mono text-sm font-bold text-slate-900">R$ {activeTab.itemsSubtotal.toFixed(2)}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-semibold text-slate-500">Gorjeta ({activeTabEffectiveTipPct}%)</div>
+                    <div className="font-mono text-sm font-bold text-slate-900">R$ {activeTabPreviewTipAmount.toFixed(2)}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-semibold text-slate-500">Já Pago</div>
+                    <div className="font-mono text-sm font-bold text-emerald-700">R$ {activeTab.paidAmount.toFixed(2)}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-semibold text-emerald-800">Restante a Receber</div>
+                    <div data-testid="salao-checkout-remaining" className="font-mono text-base font-black text-emerald-700">
+                      R$ {activeTabPreviewRemaining.toFixed(2)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Forma de Pagamento */}
+                <div>
+                  <span className="mb-1.5 block font-bold text-slate-800">Forma de Pagamento</span>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                    {[
+                      { id: 2, label: "PIX", icon: <QrCode className="h-3.5 w-3.5" /> },
+                      { id: 1, label: "Dinheiro", icon: <Banknote className="h-3.5 w-3.5" /> },
+                      { id: 4, label: "Crédito", icon: <CreditCard className="h-3.5 w-3.5" /> },
+                      { id: 3, label: "Débito", icon: <CreditCard className="h-3.5 w-3.5" /> },
+                      { id: 5, label: "Vale Ref.", icon: <Wallet className="h-3.5 w-3.5" /> }
+                    ].map((pm) => (
+                      <button
+                        key={pm.id}
+                        type="button"
+                        data-testid={`salao-pay-method-${pm.id}`}
+                        onClick={() => {
+                          setPayMethod(pm.id);
+                          if (pm.id !== 1) setPayCashTendered("");
+                        }}
+                        className={`inline-flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2.5 font-bold transition ${
+                          payMethod === pm.id
+                            ? "border-emerald-700 bg-emerald-700 text-white shadow-xs"
+                            : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                        }`}
+                      >
+                        {pm.icon}
+                        <span>{pm.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="block">
+                    <span className="mb-1 block font-bold text-slate-800">Valor a Receber Agora (R$)</span>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="number"
+                        step="0.01"
+                        data-testid="salao-pay-amount-input"
+                        value={payAmount}
+                        onChange={(e) => setPayAmount(e.target.value)}
+                        placeholder={activeTabPreviewRemaining.toFixed(2)}
+                        className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-sm font-bold"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setPayAmount(activeTabPreviewRemaining.toFixed(2))}
+                        className="rounded-xl border border-emerald-300 bg-white px-3 py-2 text-[11px] font-bold text-emerald-800 hover:bg-emerald-50"
+                      >
+                        Total
+                      </button>
+                    </div>
+                  </label>
+
+                  {payMethod === 1 && (
+                    <div className="space-y-1.5">
+                      <label className="block">
+                        <span className="mb-1 block font-bold text-slate-800">Valor Entregue em Dinheiro (Troco para R$)</span>
+                        <input
+                          type="number"
+                          step="0.01"
+                          data-testid="salao-cash-tendered-input"
+                          value={payCashTendered}
+                          onChange={(e) => setPayCashTendered(e.target.value)}
+                          placeholder={`R$ ${(Number(payAmount.replace(",", ".")) || activeTabPreviewRemaining).toFixed(2)}`}
+                          className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-sm font-bold"
+                        />
+                      </label>
+                      {(() => {
+                        const effectiveAmt = Number(payAmount.replace(",", ".")) || activeTabPreviewRemaining;
+                        const tenderedNum = Number(payCashTendered.replace(",", "."));
+                        const hasInput = payCashTendered.trim().length > 0 && Number.isFinite(tenderedNum);
+                        const troco = hasInput ? Number((tenderedNum - effectiveAmt).toFixed(2)) : 0;
+                        const insufficient = hasInput && tenderedNum < effectiveAmt;
+                        return (
+                          <div
+                            data-testid="salao-cash-change-display"
+                            className={`rounded-lg px-2.5 py-1 font-mono text-[11px] font-extrabold ${
+                              insufficient
+                                ? "bg-rose-100 text-rose-700"
+                                : troco > 0
+                                  ? "bg-emerald-100 text-emerald-900"
+                                  : "bg-white text-slate-600"
+                            }`}
+                          >
+                            {insufficient ? "Valor entregue menor que o valor cobrado" : `Troco a devolver: R$ ${Math.max(0, troco).toFixed(2)}`}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
+                </div>
+
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <p className="text-[11px] font-medium text-emerald-900">
+                    Ao quitar: baixa automática de estoque, registro no Histórico de Vendas e status Pago no Kanban.
+                  </p>
+                  <button
+                    type="submit"
+                    data-testid="salao-confirm-pay-btn"
+                    disabled={payingTab || activeTabPreviewRemaining <= 0}
+                    className="rounded-xl bg-emerald-700 px-6 py-3 text-xs font-extrabold text-white shadow-sm transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {payingTab ? "Recebendo..." : "Confirmar Recebimento"}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Editar Mesa */}
+      {editingTable && (
+        <div role="dialog" aria-modal="true" data-testid="salao-edit-table-modal" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+          <form onSubmit={handleUpdateTable} className="w-full max-w-md space-y-4 rounded-3xl bg-white p-6 shadow-2xl text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold text-slate-900">Editar Mesa {editingTable.tableCode}</h3>
+              <button type="button" onClick={() => setEditingTable(null)} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-3">
+              <label className="block">
+                <span className="mb-1 block font-bold text-slate-700">Setor</span>
+                <select value={editTableSectorId} onChange={(e) => setEditTableSectorId(e.target.value)} className="w-full rounded-xl border border-slate-300 px-3 py-2">
+                  {sectors.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                </select>
+              </label>
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block">
+                  <span className="mb-1 block font-bold text-slate-700">Número / Código</span>
+                  <input
+                    data-testid="salao-edit-table-code-input"
+                    value={editTableCode}
+                    onChange={(e) => setEditTableCode(e.target.value)}
+                    required
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 font-bold"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block font-bold text-slate-700">Lugares (Capacidade)</span>
+                  <input
+                    type="number"
+                    min="1"
+                    data-testid="salao-edit-table-cap-input"
+                    value={editTableCap}
+                    onChange={(e) => setEditTableCap(e.target.value)}
+                    required
+                    className="w-full rounded-xl border border-slate-300 px-3 py-2 font-mono font-bold"
+                  />
+                </label>
+              </div>
+              <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+                <span className="font-semibold text-slate-800">Mesa Ativa para Atendimento</span>
+                <input type="checkbox" checked={editTableActive} onChange={(e) => setEditTableActive(e.target.checked)} className="h-4 w-4 accent-violet-700" />
+              </label>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setEditingTable(null)} className="rounded-xl border px-4 py-2 font-bold text-slate-700">Cancelar</button>
+              <button type="submit" data-testid="salao-edit-table-save-btn" className="rounded-xl bg-slate-900 px-5 py-2 font-bold text-white hover:bg-violet-800">Salvar Alterações</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Excluir Mesa */}
+      {deleteConfirmTable && (
+        <div role="dialog" aria-modal="true" data-testid="salao-delete-table-modal" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-sm space-y-4 rounded-3xl bg-white p-6 shadow-2xl text-xs">
+            <h3 className="text-base font-extrabold text-slate-900">Excluir Mesa {deleteConfirmTable.tableCode}?</h3>
+            <p className="text-slate-600">
+              Esta ação remove a mesa do mapa do salão. Mesas com comanda aberta precisam ser fechadas antes.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setDeleteConfirmTable(null)} className="rounded-xl border px-4 py-2 font-bold text-slate-700">Cancelar</button>
+              <button
+                type="button"
+                data-testid="salao-delete-table-confirm-btn"
+                onClick={() => void handleDeleteTable(deleteConfirmTable)}
+                className="rounded-xl bg-rose-600 px-4 py-2 font-bold text-white hover:bg-rose-700"
+              >
+                Excluir Mesa
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal QR Code da Mesa */}
       {qrPreviewTable && (

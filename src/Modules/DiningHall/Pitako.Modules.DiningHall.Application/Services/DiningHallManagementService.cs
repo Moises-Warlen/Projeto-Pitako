@@ -84,6 +84,108 @@ public sealed class DiningHallManagementService : IQrTableLookupService
         return res;
     }
 
+    public async Task<Result<DiningTable>> UpdateTableAsync(
+        User actor,
+        Guid tableId,
+        Guid sectorId,
+        string tableCode,
+        int capacity,
+        bool isActive = true,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = ValidateTenantActor(actor, PermissionAction.Edit);
+        if (guard.IsFailure)
+            return Result.Failure<DiningTable>(guard.Error);
+
+        var table = await _tableRepo.FindByIdAsync(tableId, cancellationToken);
+        if (table is null)
+            return Result.Failure<DiningTable>(Error.NotFound("Dining.TableNotFound", "Mesa não encontrada."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, table);
+
+        var sector = await _sectorRepo.FindByIdAsync(sectorId, cancellationToken);
+        if (sector is null)
+            return Result.Failure<DiningTable>(Error.NotFound("Dining.SectorNotFound", "Setor não encontrado."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, sector);
+
+        var normalizedCode = (tableCode ?? string.Empty).Trim().ToUpperInvariant();
+        if (string.IsNullOrWhiteSpace(normalizedCode))
+            return Result.Failure<DiningTable>(Error.Validation("Dining.TableCodeRequired", "Código/número da mesa é obrigatório."));
+
+        var allSectors = await _sectorRepo.ListOrderedAsync(cancellationToken);
+        foreach (var sec in allSectors)
+        {
+            var secTables = await _tableRepo.ListBySectorAsync(sec.Id, cancellationToken);
+            if (secTables.Any(t => t.Id != table.Id && string.Equals(t.TableCode, normalizedCode, StringComparison.OrdinalIgnoreCase)))
+            {
+                return Result.Failure<DiningTable>(Error.Conflict("Dining.DuplicateTableCode", $"Já existe outra mesa com o código '{normalizedCode}'."));
+            }
+        }
+
+        var updRes = table.UpdateDetails(sector.Id, normalizedCode, capacity, isActive);
+        if (updRes.IsFailure)
+            return Result.Failure<DiningTable>(updRes.Error);
+
+        await _tableRepo.SaveChangesAsync(cancellationToken);
+        return Result.Success(table);
+    }
+
+    public async Task<Result> DeleteTableAsync(
+        User actor,
+        Guid tableId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(actor);
+        var currentTenantId = TenantGuard.EnsureResolved(_tenantContext);
+        if (actor.Scope == UserScope.Establishment && actor.TenantId != currentTenantId)
+            throw new CrossTenantAccessException(actor.TenantId, currentTenantId, "Tentativa de excluir mesa de outro estabelecimento.");
+
+        if (!actor.HasPermission(SystemModules.DiningHall, PermissionAction.Delete) &&
+            !actor.HasPermission(SystemModules.DiningHall, PermissionAction.Edit))
+        {
+            return Result.Failure(Error.Forbidden("Dining.Forbidden", "Permissão insuficiente para excluir mesas do salão."));
+        }
+
+        var table = await _tableRepo.FindByIdAsync(tableId, cancellationToken);
+        if (table is null)
+            return Result.Failure(Error.NotFound("Dining.TableNotFound", "Mesa não encontrada."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, table);
+
+        if (table.CurrentTabId.HasValue || table.Status is DiningTableStatus.Occupied or DiningTableStatus.AwaitingPayment)
+            return Result.Failure(Error.Conflict("Dining.TableHasOpenTab", "Feche ou transfira a comanda ativa antes de excluir esta mesa."));
+
+        _tableRepo.Remove(table);
+        await _tableRepo.SaveChangesAsync(cancellationToken);
+        return Result.Success();
+    }
+
+    public async Task<Result<DiningTab>> UpdateTabServiceChargeAsync(
+        User actor,
+        Guid tabId,
+        decimal newPercent,
+        string reason,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = ValidateTenantActor(actor, PermissionAction.Edit);
+        if (guard.IsFailure)
+            return Result.Failure<DiningTab>(guard.Error);
+
+        var tab = await _tabRepo.FindByIdAsync(tabId, cancellationToken);
+        if (tab is null)
+            return Result.Failure<DiningTab>(Error.NotFound("Tab.NotFound", "Comanda não encontrada."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, tab);
+
+        var res = tab.UpdateServiceCharge(newPercent, reason, actor.Id, _clock.UtcNow);
+        if (res.IsFailure)
+            return Result.Failure<DiningTab>(res.Error);
+
+        await _tabRepo.SaveChangesAsync(cancellationToken);
+        return Result.Success(tab);
+    }
+
     public async Task<Result<TableReservation>> CreateReservationAsync(
         User actor,
         Guid tableId,

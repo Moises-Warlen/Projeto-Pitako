@@ -1501,4 +1501,190 @@ public sealed class PitakoApiSecurityHardeningTests : IAsyncLifetime
             Assert.Contains(movements, m => m.GetProperty("typeLabel").GetString() == "Sangria" && !string.IsNullOrWhiteSpace(m.GetProperty("actorName").GetString()));
         }
     }
+
+    [Fact]
+    public async Task DiningHall_EditDeleteTable_OptionalTip_CheckoutStockPdvAndKanbanPaid_ShouldWorkEndToEnd()
+    {
+        var loginA = await _client!.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "acai-demo",
+            email = "admin@tropicalexpress.com.br",
+            password = "Store@12345"
+        });
+        Assert.Equal(HttpStatusCode.OK, loginA.StatusCode);
+        var tokenA = (await loginA.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        // 1. Overview & create temp table -> edit -> delete
+        Guid sectorId;
+        Guid firstCatId;
+        using (var ovReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/dining/overview"))
+        {
+            ovReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            var ovJson = await (await _client.SendAsync(ovReq)).Content.ReadFromJsonAsync<JsonElement>();
+            sectorId = ovJson.GetProperty("sectors")[0].GetProperty("id").GetGuid();
+            Assert.False(ovJson.GetProperty("serviceChargeConfig").GetProperty("enabled").GetBoolean());
+        }
+
+        Guid tempTableId;
+        using (var createTblReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/dining/tables"))
+        {
+            createTblReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            createTblReq.Content = JsonContent.Create(new { sectorId, tableCode = "T-TMP-99", capacity = 4 });
+            var res = await _client.SendAsync(createTblReq);
+            Assert.Equal(HttpStatusCode.Created, res.StatusCode);
+            tempTableId = (await res.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        }
+
+        using (var editTblReq = new HttpRequestMessage(HttpMethod.Put, $"/api/v1/dining/tables/{tempTableId}"))
+        {
+            editTblReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            editTblReq.Content = JsonContent.Create(new { sectorId, tableCode = "T-VIP-88", capacity = 8, isActive = true });
+            var editRes = await _client.SendAsync(editTblReq);
+            Assert.Equal(HttpStatusCode.OK, editRes.StatusCode);
+            var editJson = await editRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("T-VIP-88", editJson.GetProperty("tableCode").GetString());
+            Assert.Equal(8, editJson.GetProperty("capacity").GetInt32());
+        }
+
+        using (var delTblReq = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/dining/tables/{tempTableId}"))
+        {
+            delTblReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(delTblReq)).StatusCode);
+        }
+
+        // 2. Create permanent table M-E2E + enable optional tip 12%
+        Guid tableId;
+        string tableQrToken;
+        using (var createPermReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/dining/tables"))
+        {
+            createPermReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            createPermReq.Content = JsonContent.Create(new { sectorId, tableCode = "M-E2E", capacity = 4 });
+            var res = await _client.SendAsync(createPermReq);
+            Assert.Equal(HttpStatusCode.Created, res.StatusCode);
+            var j = await res.Content.ReadFromJsonAsync<JsonElement>();
+            tableId = j.GetProperty("id").GetGuid();
+            tableQrToken = j.GetProperty("qrCodeToken").GetString()!;
+        }
+
+        using (var tipReq = new HttpRequestMessage(HttpMethod.Put, "/api/v1/dining/service-charge-config"))
+        {
+            tipReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            tipReq.Content = JsonContent.Create(new { enabled = true, percent = 12m });
+            var tipRes = await _client.SendAsync(tipReq);
+            Assert.Equal(HttpStatusCode.OK, tipRes.StatusCode);
+            var tipJson = await tipRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.True(tipJson.GetProperty("enabled").GetBoolean());
+            Assert.Equal(12m, tipJson.GetProperty("percent").GetDecimal());
+        }
+
+        // 3. Create tracked stock product -> add 2x via public QR -> verifies 12% tip applied -> RequestBill with Cash change note
+        using (var catListReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/catalog/products"))
+        {
+            catListReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            var catJson = await (await _client.SendAsync(catListReq)).Content.ReadFromJsonAsync<JsonElement>();
+            firstCatId = catJson.GetProperty("categories")[0].GetProperty("id").GetGuid();
+        }
+
+        Guid trackedProdId;
+        using (var createProdReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/catalog/products"))
+        {
+            createProdReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            createProdReq.Content = JsonContent.Create(new
+            {
+                categoryId = firstCatId,
+                name = "Copo Mesa Stock E2E",
+                basePrice = 25.00m,
+                description = "Teste Salão Estoque",
+                trackInventory = true,
+                stockQuantity = 10
+            });
+            var prodRes = await _client.SendAsync(createProdReq);
+            Assert.Equal(HttpStatusCode.Created, prodRes.StatusCode);
+            trackedProdId = (await prodRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        }
+
+        var qrAddRes = await _client.PostAsJsonAsync($"/api/v1/public/qr/acai-demo/{tableQrToken}/items", new
+        {
+            kind = "catalog",
+            productId = trackedProdId,
+            quantity = 2,
+            notes = "Mesa E2E"
+        });
+        Assert.Equal(HttpStatusCode.OK, qrAddRes.StatusCode);
+        var qrAddJson = await qrAddRes.Content.ReadFromJsonAsync<JsonElement>();
+        var tabObj = qrAddJson.GetProperty("tab");
+        var tabId = tabObj.GetProperty("id").GetGuid();
+        var tabCode = tabObj.GetProperty("tabCode").GetString()!;
+        Assert.Equal(50.00m, tabObj.GetProperty("itemsSubtotal").GetDecimal());
+        Assert.Equal(6.00m, tabObj.GetProperty("serviceChargeAmount").GetDecimal());
+        Assert.Equal(56.00m, tabObj.GetProperty("totalAmount").GetDecimal());
+
+        var billCallRes = await _client.PostAsJsonAsync($"/api/v1/public/qr/acai-demo/{tableQrToken}/waiter-call", new
+        {
+            callType = 2,
+            notes = "Pedir a Conta · Pagamento: Dinheiro · Troco para R$ 100.00"
+        });
+        Assert.Equal(HttpStatusCode.Created, billCallRes.StatusCode);
+
+        // 4. Deleting occupied table must fail cleanly with 409 Conflict
+        using (var delOccReq = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/dining/tables/{tableId}"))
+        {
+            delOccReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            Assert.Equal(HttpStatusCode.Conflict, (await _client.SendAsync(delOccReq)).StatusCode);
+        }
+
+        // 5. Pay full tab in Dinheiro (R$ 100,00 delivered) -> stock drops 10 -> 8, appears in PDV History, Kanban order is Paid!
+        using (var payTabReq = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/dining/tabs/{tabId}/pay"))
+        {
+            payTabReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            payTabReq.Content = JsonContent.Create(new
+            {
+                amount = 56.00m,
+                paymentMethod = 1,
+                tenderedAmount = 100.00m
+            });
+            var payTabRes = await _client.SendAsync(payTabReq);
+            Assert.Equal(HttpStatusCode.OK, payTabRes.StatusCode);
+            var paidTabJson = await payTabRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("Closed", paidTabJson.GetProperty("status").GetString());
+        }
+
+        using (var checkStockReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/catalog/products"))
+        {
+            checkStockReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            var listJson = await (await _client.SendAsync(checkStockReq)).Content.ReadFromJsonAsync<JsonElement>();
+            var prod = listJson.GetProperty("products").EnumerateArray().First(p => p.GetProperty("id").GetGuid() == trackedProdId);
+            Assert.Equal(8, prod.GetProperty("stockQuantity").GetInt32());
+        }
+
+        using (var histReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/pdv/sales/history?periodPreset=today&page=1&pageSize=20"))
+        {
+            histReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            var histJson = await (await _client.SendAsync(histReq)).Content.ReadFromJsonAsync<JsonElement>();
+            var items = histJson.GetProperty("items").EnumerateArray().ToList();
+            Assert.Contains(items, s =>
+                s.GetProperty("customerName").GetString()!.Contains("M-E2E") &&
+                s.GetProperty("netAmount").GetDecimal() == 56.00m);
+        }
+
+        using (var kanbanReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/orders/all"))
+        {
+            kanbanReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            var kanbanArr = (await (await _client.SendAsync(kanbanReq)).Content.ReadFromJsonAsync<JsonElement>()).EnumerateArray().ToList();
+            Assert.Contains(kanbanArr, o =>
+                o.GetProperty("deliveryAddressSummary").GetString() == "Mesa M-E2E" &&
+                o.GetProperty("isPaymentConfirmed").GetBoolean() &&
+                o.GetProperty("paymentMethod").GetString() == "Dinheiro");
+        }
+
+        // Disable tip back to false so default clean state holds
+        using (var resetTipReq = new HttpRequestMessage(HttpMethod.Put, "/api/v1/dining/service-charge-config"))
+        {
+            resetTipReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            resetTipReq.Content = JsonContent.Create(new { enabled = false, percent = 10m });
+            Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(resetTipReq)).StatusCode);
+        }
+
+        _ = tabCode;
+    }
 }
