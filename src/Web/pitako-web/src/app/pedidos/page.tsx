@@ -652,9 +652,7 @@ export default function OrdersKanbanPage() {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 2xl:grid-cols-3">
               {preparingTotemOrders
                 .slice(0, 18)
-                .map((o) => {
-                  const fulfillment = formatOrderFulfillmentBadge(o);
-                  return (
+                .map((o) => (
                     <div
                       key={o.id}
                       data-testid="senhas-card-preparing"
@@ -672,12 +670,8 @@ export default function OrdersKanbanPage() {
                       <span className="mt-2 truncate text-base font-bold text-slate-200 2xl:text-xl">
                         {(o.customerName || "Cliente").split(" ")[0]}
                       </span>
-                      <span className="mt-2 rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-200">
-                        {fulfillment.label}
-                      </span>
                     </div>
-                  );
-                })}
+                ))}
               {preparingTotemOrders.length === 0 && (
                 <p className="col-span-full py-16 text-center text-lg font-semibold text-slate-500">
                   Nenhum pedido do Totem em preparo no momento.
@@ -693,9 +687,7 @@ export default function OrdersKanbanPage() {
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 2xl:grid-cols-3">
               {readyTotemOrders
                 .slice(0, 18)
-                .map((o) => {
-                  const fulfillment = formatOrderFulfillmentBadge(o);
-                  return (
+                .map((o) => (
                     <div
                       key={o.id}
                       data-testid="senhas-card-ready-blinking"
@@ -716,12 +708,8 @@ export default function OrdersKanbanPage() {
                       <span className="mt-2 truncate text-lg font-extrabold text-white 2xl:text-2xl">
                         {(o.customerName || "Cliente").split(" ")[0]}
                       </span>
-                      <span className="mt-2 rounded-full bg-emerald-950/80 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-200">
-                        {fulfillment.label}
-                      </span>
                     </div>
-                  );
-                })}
+                ))}
               {readyTotemOrders.length === 0 && (
                 <p className="col-span-full py-16 text-center text-lg font-semibold text-slate-500">
                   Aguardando pedidos do Totem prontos para chamada.
