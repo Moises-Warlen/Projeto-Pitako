@@ -3,8 +3,8 @@
 import { ExternalLink, LayoutDashboard, Pause, Play } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
-import { StoreBrandShell, StoreBrandTheme } from "@/components/StoreBrandShell";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { StoreBrandShell, StoreBrandTheme, readCachedStoreBrandTheme, seedStoreShellCache } from "@/components/StoreBrandShell";
 import { StorePageHeader } from "@/components/StorePageHeader";
 import { AdminAcaiConfigDto, AdminAcaiTab, AdminTeamTab } from "@/components/admin/AdminAcaiAndTeamTabs";
 import { AdminComboExportDto } from "@/components/admin/AdminCatalogAndSheetsExportModal";
@@ -71,12 +71,26 @@ export default function AdminStorePage() {
   const [token, setToken] = useState("");
   const [slug, setSlug] = useState("");
   const [segmentCode, setSegmentCode] = useState("acaiteria");
-  const [theme, setTheme] = useState<StoreBrandTheme>({
-    tradeName: "Administração da Loja",
-    primaryColorHex: "#1e293b",
-    secondaryColorHex: "#f8fafc",
-    accentColorHex: "#0f766e"
+  const [brandThemeLoaded, setBrandThemeLoaded] = useState<boolean>(() => Boolean(readCachedStoreBrandTheme({ memoryOnly: true })));
+  const [theme, setTheme] = useState<StoreBrandTheme>(() => {
+    const cached = readCachedStoreBrandTheme({ memoryOnly: true });
+    return (
+      cached ?? {
+        tradeName: "Administração da Loja",
+        primaryColorHex: "#1e293b",
+        secondaryColorHex: "#f8fafc",
+        accentColorHex: "#0f766e"
+      }
+    );
   });
+
+  useLayoutEffect(() => {
+    const cached = readCachedStoreBrandTheme();
+    if (cached) {
+      setTheme(cached);
+      setBrandThemeLoaded(true);
+    }
+  }, []);
   const [tab, setTab] = useState<AdminTabKey>("catalog");
   const [msg, setMsg] = useState<string | null>(null);
   const [toastNonce, setToastNonce] = useState(0);
@@ -266,13 +280,20 @@ export default function AdminStorePage() {
 
     if (brandRes.ok && brandRes.data) {
       const d = brandRes.data.draft;
-      setTheme({
+      const resolvedTheme: StoreBrandTheme = {
         tradeName: brandRes.data.tradeName || session.email,
         formattedCnpj: brandRes.data.cnpj || "",
         logoUrl: d.logoUrl,
         primaryColorHex: d.primaryColorHex,
         secondaryColorHex: d.secondaryColorHex,
         accentColorHex: d.accentColorHex
+      };
+      setTheme(resolvedTheme);
+      setBrandThemeLoaded(true);
+      seedStoreShellCache({
+        theme: resolvedTheme,
+        isPaused: Boolean(d.isTemporarilyPaused),
+        statusKnown: true
       });
       if (brandRes.data.cnpj) setFormattedCnpj(brandRes.data.cnpj);
       if (brandRes.data.slug) setSlug(brandRes.data.slug);
@@ -422,7 +443,7 @@ export default function AdminStorePage() {
 
   return (
     <StoreBrandShell
-      theme={theme}
+      theme={brandThemeLoaded ? theme : undefined}
       activeSection="/admin"
       wideLayout
       onStoreStatusChanged={(paused) => setIsPaused(paused)}
@@ -433,7 +454,7 @@ export default function AdminStorePage() {
         title="Painel do Estabelecimento"
         subtitle="Gerencie cardápio multi-segmento, grupos de personalização, estoque com perdas, promoções, entrega e visual da loja."
         badge={
-          theme.tradeName ? (
+          brandThemeLoaded && theme.tradeName ? (
             <span className="rounded-full border border-slate-200 bg-slate-100 px-3 py-0.5 text-xs font-bold text-slate-700">
               {theme.tradeName}
             </span>

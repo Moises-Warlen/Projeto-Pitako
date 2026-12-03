@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowRight, Eye, EyeOff, Lock, Mail, Store, Users } from "lucide-react";
-import type { StoreBrandTheme } from "@/components/StoreBrandShell";
+import { StoreBrandTheme, seedStoreShellCache } from "@/components/StoreBrandShell";
 import { apiFetch, resolveMediaUrl, saveSession } from "@/lib/api";
 
 interface PublicStoreInfo {
@@ -162,10 +162,15 @@ export default function StorePortalLoginPage({ params }: { params: { slug: strin
       });
 
       const meRes = await apiFetch<{
+        id?: string;
+        fullName?: string;
+        normalizedEmail?: string;
+        avatarUrl?: string | null;
         establishmentRole?: number | string;
         storeSlug?: string;
         effectiveModules?: string[];
       }>("/api/v1/auth/me", {}, res.data.accessToken);
+      const effectiveSlug = meRes.data?.storeSlug || slug;
       if (meRes.data?.storeSlug && meRes.data.storeSlug !== slug) {
         saveSession({
           accessToken: res.data.accessToken,
@@ -178,6 +183,22 @@ export default function StorePortalLoginPage({ params }: { params: { slug: strin
       }
       const roleVal = meRes.data?.establishmentRole;
       const isCourier = roleVal === 7 || String(roleVal ?? "").toLowerCase() === "courier";
+
+      // Semeia o cache do cabeçalho antes de navegar para evitar qualquer flash padrão na entrada da loja.
+      seedStoreShellCache({
+        theme: theme.tradeName ? { ...theme } : { ...theme, tradeName: effectiveSlug },
+        isCourierRole: isCourier,
+        currentUser: meRes.data?.fullName
+          ? {
+              id: meRes.data.id,
+              fullName: meRes.data.fullName,
+              normalizedEmail: meRes.data.normalizedEmail || email,
+              establishmentRole: meRes.data.establishmentRole,
+              avatarUrl: meRes.data.avatarUrl ?? null,
+              effectiveModules: meRes.data.effectiveModules ?? []
+            }
+          : null
+      });
       const wantsAutoOnline = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("online") === "1";
       const eff = meRes.data?.effectiveModules ?? [];
       const adminModules = ["catalog", "inventory", "whatsapp", "reports", "coupons", "printing", "tenants", "data_lifecycle", "security", "acai"];

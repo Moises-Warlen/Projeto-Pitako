@@ -36,7 +36,7 @@ const FALLBACK_STORE: StoreBrandTheme = {
   accentColorHex: "#0F766E"
 };
 
-interface CachedHeaderUser {
+export interface CachedHeaderUser {
   id?: string;
   fullName: string;
   normalizedEmail: string;
@@ -111,6 +111,24 @@ function clearShellCache() {
     } catch {
     }
   }
+}
+
+export function readCachedStoreBrandTheme(options?: { memoryOnly?: boolean }): StoreBrandTheme | null {
+  const entry = options?.memoryOnly
+    ? readMemoryShellCacheForActiveSession()
+    : readPersistedShellCacheForActiveSession();
+  return entry?.theme ?? null;
+}
+
+export function seedStoreShellCache(partial: {
+  theme?: StoreBrandTheme;
+  isPaused?: boolean;
+  statusKnown?: boolean;
+  isCourierRole?: boolean;
+  currentUser?: CachedHeaderUser | null;
+  waiterCallStaffLabel?: string;
+}) {
+  writeShellCache(partial);
 }
 
 function formatUserInitials(fullName?: string): string {
