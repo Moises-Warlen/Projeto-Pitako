@@ -18,6 +18,9 @@ export const metadata: Metadata = {
     statusBarStyle: "black-translucent",
     title: "Pitako Entregador"
   },
+  other: {
+    "mobile-web-app-capable": "yes"
+  },
   icons: {
     icon: [
       { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
