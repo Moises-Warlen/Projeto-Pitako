@@ -1,9 +1,7 @@
-name: Keep Alive System and WhatsApp Bot
+name: Keep Alive System and WhatsApp Bot (Manual)
 
 on:
-  schedule:
-    # Runs every 5 minutes in the cloud (GitHub best-effort scheduler)
-    - cron: "*/5 * * * *"
+  # Cron desativado: API, PostgreSQL e Evolution API agora rodam 24/7 em Docker na VPS sem hibernar.
   workflow_dispatch:
 
 jobs:

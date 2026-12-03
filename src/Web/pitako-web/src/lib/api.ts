@@ -1,5 +1,5 @@
 export const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL?.replace(/\/+$/, "") || "http://localhost:5000";
+  process.env.NEXT_PUBLIC_API_URL?.trim().replace(/[,;\s/]+$/g, "") || "http://localhost:5000";
 
 export function resolveMediaUrl(url?: string | null): string | null {
   if (!url) return null;

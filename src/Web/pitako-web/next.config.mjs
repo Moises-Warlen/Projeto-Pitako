@@ -1,5 +1,6 @@
 /** @type {import('next').NextConfig} */
-const apiOrigin = process.env.NEXT_PUBLIC_API_URL || process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:5000";
+const rawApiOrigin = process.env.NEXT_PUBLIC_API_URL || process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:5000";
+const apiOrigin = rawApiOrigin.trim().replace(/[,;\s/]+$/g, "") || "http://localhost:5000";
 const wsOrigin = apiOrigin.replace(/^http/i, "ws");
 
 const cspDirectives = [
