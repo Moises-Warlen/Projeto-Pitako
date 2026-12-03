@@ -261,6 +261,8 @@ public static class PitakoV1Endpoints
             ApiSecurityGuard guard,
             ITenantRepository tenantRepo,
             PlanEntitlementEnforcementService planEnforcement,
+            IGlobalSettingRepository settingRepo,
+            StoreBrandingService brandingSvc,
             HttpContext http,
             CancellationToken ct) =>
         {
@@ -287,6 +289,38 @@ public static class PitakoV1Endpoints
                             (planEnabledModules is null || planEnabledModules.Contains(m)))
                 .ToArray();
 
+            var effectiveFeatures = user.Scope == UserScope.Establishment && user.TenantId.HasValue
+                ? await StoreSpecialPermissionsHelper.GetEffectiveFeaturesAsync(settingRepo, user, effectiveModules, ct)
+                : [];
+
+            string? storeStatusMode = null;
+            if (user.Scope == UserScope.Establishment &&
+                user.TenantId.HasValue &&
+                (user.EstablishmentRole == EstablishmentRole.Administrator ||
+                 effectiveFeatures.Contains("header:store_status", StringComparer.OrdinalIgnoreCase)))
+            {
+                var statusReadActor = user.HasPermission(SystemModules.Tenants, PermissionAction.View)
+                    ? user
+                    : Pitako.Modules.Security.Domain.User.CreateEstablishmentUser(
+                        user.TenantId.Value,
+                        user.FullName,
+                        $"me-status-{user.Id:N}@pitako.local",
+                        "MeStatus!2026",
+                        EstablishmentRole.Manager).Value;
+                var preview = await brandingSvc.GetDraftPreviewAsync(statusReadActor, user.TenantId.Value, ct);
+                if (preview.IsSuccess)
+                {
+                    var statusSetting = await settingRepo.FindByKeyAsync($"store_status_mode:{user.TenantId.Value:N}", ct);
+                    storeStatusMode = !preview.Value.IsTemporarilyPaused
+                        ? "open"
+                        : statusSetting?.Value is "closed" or "paused"
+                            ? statusSetting.Value
+                            : (preview.Value.PauseReason?.Contains("fechad", StringComparison.OrdinalIgnoreCase) == true
+                                ? "closed"
+                                : "paused");
+                }
+            }
+
             return Results.Ok(new
             {
                 user.Id,
@@ -300,7 +334,9 @@ public static class PitakoV1Endpoints
                 user.EstablishmentRole,
                 hasCustomPermissions = user.ModulePermissions.Any(),
                 planModules = planEnabledModules?.OrderBy(m => m).ToArray(),
-                effectiveModules
+                effectiveModules,
+                effectiveFeatures,
+                storeStatusMode
             });
         });
 
@@ -2265,9 +2301,57 @@ public static class PitakoV1Endpoints
         store.MapGet("/segments", async (IGlobalSettingRepository settingRepo, CancellationToken ct) =>
             Results.Ok(await MasterSegmentCatalogStore.GetEffectiveSegmentsAsync(settingRepo, ct)));
 
+        store.MapGet("/special-permissions", async (
+            ApiSecurityGuard guard,
+            IGlobalSettingRepository settingRepo,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Security, ct);
+            if (err is not null)
+                return err;
+
+            var profiles = await StoreSpecialPermissionsHelper.ListProfilesAsync(settingRepo, user!.TenantId!.Value, ct);
+            return Results.Ok(profiles);
+        });
+
+        store.MapPost("/special-permissions", async (
+            SaveSpecialPermissionProfileReq req,
+            ApiSecurityGuard guard,
+            IGlobalSettingRepository settingRepo,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Security, ct);
+            if (err is not null)
+                return err;
+
+            if (string.IsNullOrWhiteSpace(req.Name))
+                return ApiSecurityGuard.ProblemFromError(Error.Validation("SpecialPermission.NameRequired", "Informe o nome do perfil de permissão especial."));
+
+            var saved = await StoreSpecialPermissionsHelper.UpsertProfileAsync(settingRepo, user!.TenantId!.Value, req, ct);
+            return Results.Ok(saved);
+        });
+
+        store.MapDelete("/special-permissions/{profileId}", async (
+            string profileId,
+            ApiSecurityGuard guard,
+            IGlobalSettingRepository settingRepo,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Security, ct);
+            if (err is not null)
+                return err;
+
+            await StoreSpecialPermissionsHelper.DeleteProfileAsync(settingRepo, user!.TenantId!.Value, profileId, ct);
+            return Results.Ok(new { deleted = true, profileId });
+        });
+
         store.MapGet("/users", async (
             ApiSecurityGuard guard,
             IUserRepository userRepo,
+            IGlobalSettingRepository settingRepo,
             HttpContext http,
             CancellationToken ct) =>
         {
@@ -2276,7 +2360,8 @@ public static class PitakoV1Endpoints
                 return err;
 
             var list = await userRepo.ListByTenantAsync(user!.TenantId!.Value, ct);
-            return Results.Ok(list.Select(SerializeUserDto));
+            var featureMap = await StoreSpecialPermissionsHelper.LoadUserFeaturesMapAsync(settingRepo, user.TenantId.Value, ct);
+            return Results.Ok(list.Select(u => SerializeUserDto(u, StoreSpecialPermissionsHelper.ResolveUserFeatures(u, null, featureMap))));
         });
 
         store.MapPost("/users", async (
@@ -2284,6 +2369,7 @@ public static class PitakoV1Endpoints
             ApiSecurityGuard guard,
             UserAuthorizationService userAuth,
             Pitako.Modules.DeliveryLogistics.Application.Abstractions.IDeliveryCourierRepository courierRepo,
+            IGlobalSettingRepository settingRepo,
             HttpContext http,
             CancellationToken ct) =>
         {
@@ -2291,8 +2377,12 @@ public static class PitakoV1Endpoints
             if (err is not null)
                 return err;
 
-            var customGrants = req.AllowedModules is not null
-                ? BuildEstablishmentPermissionGrants(req.AllowedModules)
+            var mergedModules = req.AllowedModules is not null || req.AllowedFeatures is not null
+                ? StoreSpecialPermissionsHelper.MergeImpliedModules(req.AllowedModules, req.AllowedFeatures)
+                : null;
+
+            var customGrants = mergedModules is not null
+                ? BuildEstablishmentPermissionGrants(mergedModules)
                 : null;
 
             var res = await userAuth.CreateEstablishmentUserAsync(
@@ -2309,10 +2399,20 @@ public static class PitakoV1Endpoints
             if (res.IsFailure)
                 return ApiSecurityGuard.ProblemFromError(res.Error);
 
+            string[]? savedFeatures = null;
+            if (req.AllowedFeatures is not null && res.Value.EstablishmentRole != EstablishmentRole.Administrator)
+            {
+                savedFeatures = await StoreSpecialPermissionsHelper.SaveUserFeaturesAsync(settingRepo, user.TenantId.Value, res.Value.Id, req.AllowedFeatures, ct);
+            }
+
             if (res.Value.EstablishmentRole == EstablishmentRole.Courier)
                 await PitakoDeliveryFleetEndpoints.ResolveCourierForUserAsync(res.Value, courierRepo, ct, autoCreateIfMissing: false);
 
-            return Results.Created($"/api/v1/store/users/{res.Value.Id}", SerializeUserDto(res.Value));
+            var featureMap = savedFeatures is null
+                ? await StoreSpecialPermissionsHelper.LoadUserFeaturesMapAsync(settingRepo, user.TenantId.Value, ct)
+                : null;
+            var effectiveFeatures = savedFeatures ?? StoreSpecialPermissionsHelper.ResolveUserFeatures(res.Value, null, featureMap!);
+            return Results.Created($"/api/v1/store/users/{res.Value.Id}", SerializeUserDto(res.Value, effectiveFeatures));
         });
 
         store.MapPut("/users/{userId:guid}/permissions", async (
@@ -2321,6 +2421,7 @@ public static class PitakoV1Endpoints
             ApiSecurityGuard guard,
             UserAuthorizationService userAuth,
             IUserRepository userRepo,
+            IGlobalSettingRepository settingRepo,
             HttpContext http,
             CancellationToken ct) =>
         {
@@ -2328,7 +2429,8 @@ public static class PitakoV1Endpoints
             if (err is not null)
                 return err;
 
-            var grants = BuildEstablishmentPermissionGrants(req.AllowedModules);
+            var mergedModules = StoreSpecialPermissionsHelper.MergeImpliedModules(req.AllowedModules, req.AllowedFeatures);
+            var grants = BuildEstablishmentPermissionGrants(mergedModules);
             var permRes = await userAuth.UpdateEstablishmentUserPermissionsAsync(
                 user!,
                 userId,
@@ -2351,7 +2453,20 @@ public static class PitakoV1Endpoints
             }
 
             var updated = await userRepo.FindByIdAsync(userId, ct);
-            return Results.Ok(SerializeUserDto(updated!));
+            string[]? savedFeatures = null;
+            if (req.AllowedFeatures is not null && updated is not null)
+            {
+                if (updated.EstablishmentRole == EstablishmentRole.Administrator)
+                    await StoreSpecialPermissionsHelper.RemoveUserFeaturesOverrideAsync(settingRepo, user!.TenantId!.Value, userId, ct);
+                else
+                    savedFeatures = await StoreSpecialPermissionsHelper.SaveUserFeaturesAsync(settingRepo, user!.TenantId!.Value, userId, req.AllowedFeatures, ct);
+            }
+
+            var featureMap = savedFeatures is null
+                ? await StoreSpecialPermissionsHelper.LoadUserFeaturesMapAsync(settingRepo, user!.TenantId!.Value, ct)
+                : null;
+            var effectiveFeatures = savedFeatures ?? StoreSpecialPermissionsHelper.ResolveUserFeatures(updated!, null, featureMap!);
+            return Results.Ok(SerializeUserDto(updated!, effectiveFeatures));
         });
 
         store.MapPost("/users/{userId:guid}/reset-password", async (
@@ -3405,6 +3520,11 @@ public static class PitakoV1Endpoints
             CatalogManagementService catalogSvc,
             IDeliveryDispatchRunRepository runRepo,
             CourierDispatchAndGpsService dispatchSvc,
+            IOrderRepository orderRepo,
+            IDiningTabRepository tabRepo,
+            IDiningTableRepository tableRepo,
+            IQrTableSessionRepository sessionRepo,
+            IWaiterCallRepository callRepo,
             ITenantRepository tenantRepo,
             IWhatsAppChannelConfigRepository channelRepo,
             IWhatsAppConversationRepository convRepo,
@@ -3423,17 +3543,31 @@ public static class PitakoV1Endpoints
             var res = await svc.TransitionKanbanStatusAsync(user!, id, req.NextStatus, req.Reason ?? "Atualização operacional", ct);
             if (res.IsSuccess)
             {
-                if (req.NextStatus == OrderStatus.Cancelled &&
-                    !res.Value.OrderNumber.StartsWith("TESTE-", StringComparison.OrdinalIgnoreCase))
+                if (req.NextStatus == OrderStatus.Cancelled)
                 {
-                    var restoreItems = res.Value.Items
-                        .Where(i => i.ProductId.HasValue && i.ProductId.Value != Guid.Empty && i.Quantity > 0)
-                        .Select(i => (i.ProductId!.Value, i.VariationId, i.Quantity))
-                        .ToList();
-                    if (restoreItems.Count > 0)
+                    if (!res.Value.OrderNumber.StartsWith("TESTE-", StringComparison.OrdinalIgnoreCase))
                     {
-                        await catalogSvc.RestoreCatalogStockAsync(restoreItems, ct);
+                        var restoreItems = res.Value.Items
+                            .Where(i => i.ProductId.HasValue && i.ProductId.Value != Guid.Empty && i.Quantity > 0)
+                            .Select(i => (i.ProductId!.Value, i.VariationId, i.Quantity))
+                            .ToList();
+                        if (restoreItems.Count > 0)
+                        {
+                            await catalogSvc.RestoreCatalogStockAsync(restoreItems, ct);
+                        }
                     }
+
+                    await PitakoOperationsEndpoints.SyncCancelledOrderWithDiningTableAsync(
+                        res.Value,
+                        string.IsNullOrWhiteSpace(req.Reason) ? "Cancelado pelo painel operacional" : req.Reason.Trim(),
+                        user!.Id,
+                        tabRepo,
+                        tableRepo,
+                        orderRepo,
+                        sessionRepo,
+                        callRepo,
+                        clock,
+                        ct);
                 }
 
                 // Sincroniza parada pendente no romaneio quando Kanban conclui ou cancela o pedido
@@ -3492,10 +3626,47 @@ public static class PitakoV1Endpoints
             return ToHttp(await svc.OpenSessionAsync(user!, req.TerminalCode, req.OpeningBalance, req.StoreUnitId, ct), StatusCodes.Status201Created);
         });
 
+        v1.MapPost("/pdv/coupons/validate", async (
+            ValidatePdvCouponReq req,
+            ApiSecurityGuard guard,
+            CouponsManagementService couponSvc,
+            ICouponRepository couponRepo,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Pdv, PermissionAction.View, ct);
+            if (err is not null) return err;
+
+            var lines = req.Items is { Count: > 0 }
+                ? req.Items.Select(i => new CouponBasketLine(i.ProductId, i.CategoryId, Money.Create(Math.Max(0m, i.LineSubtotal)).Value, false)).ToList()
+                : [new CouponBasketLine(null, null, Money.Create(Math.Max(0m, req.BasketGross)).Value, false)];
+
+            var customerId = !string.IsNullOrWhiteSpace(req.CustomerIdentifier)
+                ? req.CustomerIdentifier.Trim()
+                : $"pdv-{Guid.NewGuid():N}";
+
+            var evalRes = await couponSvc.EvaluateCouponAsync(req.CouponCode, customerId, lines, Money.Zero(), ct);
+            if (evalRes.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(evalRes.Error);
+
+            var coupon = await couponRepo.FindByCodeAsync(Coupon.NormalizeCode(req.CouponCode), ct);
+            return Results.Ok(new
+            {
+                couponCode = evalRes.Value.CouponCode,
+                description = coupon?.Description,
+                discountType = evalRes.Value.DiscountType.ToString(),
+                discountValue = coupon?.DiscountValue ?? 0m,
+                calculatedDiscount = Math.Min(Math.Max(0m, req.BasketGross), evalRes.Value.TotalDiscount.Amount),
+                minimumOrderAmount = coupon?.MinimumOrderAmount.Amount ?? 0m,
+                validUntilUtc = coupon?.ValidUntilUtc
+            });
+        });
+
         v1.MapPost("/pdv/sales", async (
             SettlePdvHttpReq req,
             ApiSecurityGuard guard,
             PdvCashierService svc,
+            CouponsManagementService couponSvc,
             CatalogManagementService catalogSvc,
             IInventoryOrderDeductionService inventoryDeduction,
             IGlobalSettingRepository settingRepo,
@@ -3506,6 +3677,32 @@ public static class PitakoV1Endpoints
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Pdv, ct);
             if (err is not null)
                 return err;
+
+            var effectiveDiscount = req.DiscountAmount;
+            var effectiveDiscountReason = req.DiscountReason;
+            string? redeemedCouponCode = null;
+            List<CouponBasketLine>? couponLines = null;
+            string? couponCustomerKey = null;
+
+            if (!string.IsNullOrWhiteSpace(req.AppliedCouponCode))
+            {
+                couponLines = req.CouponBasketItems is { Count: > 0 }
+                    ? req.CouponBasketItems.Select(i => new CouponBasketLine(i.ProductId, i.CategoryId, Money.Create(Math.Max(0m, i.LineSubtotal)).Value, false)).ToList()
+                    : [new CouponBasketLine(null, null, Money.Create(Math.Max(0m, req.GrossAmount)).Value, false)];
+
+                var cpfDigits = new string((req.CustomerCpf ?? string.Empty).Where(char.IsDigit).ToArray());
+                couponCustomerKey = !string.IsNullOrWhiteSpace(cpfDigits)
+                    ? cpfDigits
+                    : (!string.IsNullOrWhiteSpace(req.CustomerName) ? req.CustomerName.Trim() : $"pdv-{Guid.NewGuid():N}");
+
+                var evalCouponRes = await couponSvc.EvaluateCouponAsync(req.AppliedCouponCode, couponCustomerKey, couponLines, Money.Zero(), ct);
+                if (evalCouponRes.IsFailure)
+                    return ApiSecurityGuard.ProblemFromError(evalCouponRes.Error);
+
+                redeemedCouponCode = evalCouponRes.Value.CouponCode;
+                effectiveDiscount = Math.Min(Math.Max(0m, req.GrossAmount), evalCouponRes.Value.TotalDiscount.Amount);
+                effectiveDiscountReason = $"Cupom {redeemedCouponCode}";
+            }
 
             var isDirectCounterProducts = !req.OrderId.HasValue && req.SoldProductCounts is { Count: > 0 };
             var catalogStockItems = isDirectCounterProducts
@@ -3529,8 +3726,8 @@ public static class PitakoV1Endpoints
                     req.GrossAmount,
                     req.Payments,
                     req.OrderId,
-                    req.DiscountAmount,
-                    req.DiscountReason,
+                    effectiveDiscount,
+                    effectiveDiscountReason,
                     req.DiscountApprover,
                     req.IdempotencyKey,
                     req.CustomerName,
@@ -3538,6 +3735,16 @@ public static class PitakoV1Endpoints
                     user!.FullName,
                     req.ItemsSnapshotJson),
                 ct);
+            if (settleRes.IsSuccess && !string.IsNullOrWhiteSpace(redeemedCouponCode) && couponLines is not null)
+            {
+                await couponSvc.RedeemCouponForOrderAsync(
+                    redeemedCouponCode,
+                    settleRes.Value.Sale.Id,
+                    couponCustomerKey,
+                    couponLines,
+                    Money.Zero(),
+                    ct);
+            }
             if (settleRes.IsSuccess && req.SoldProductCounts is { Count: > 0 } && user!.TenantId.HasValue)
             {
                 if (catalogStockItems.Count > 0)
@@ -3656,7 +3863,7 @@ public static class PitakoV1Endpoints
             {
                 var cfg = await PitakoOperationsEndpoints.DiningWaiterCallConfigHelper.LoadAsync(settingRepo, tenant.Id, ct);
                 if (!cfg.Enabled)
-                    return ApiSecurityGuard.ProblemFromError(Error.Conflict("Dining.WaiterCallDisabled", $"O chamado ao {cfg.StaffLabel.ToLowerInvariant()} está desabilitado para as mesas desta loja."));
+                    return ApiSecurityGuard.ProblemFromError(Error.Conflict("Dining.WaiterCallDisabled", "Solicitação indisponível."));
             }
 
             var callRes = await qrSvc.CallWaiterAsync(token, req.CallType, req.Notes, ct);
@@ -3867,7 +4074,9 @@ public static class PitakoV1Endpoints
         return baseMethod;
     }
 
-    private static object SerializeUserDto(User u)
+    private static object SerializeUserDto(User u) => SerializeUserDto(u, null);
+
+    private static object SerializeUserDto(User u, string[]? allowedFeatures)
     {
         var candidateModules = u.Scope == UserScope.Saas
             ? SystemModules.SaasSelectableModules
@@ -3893,6 +4102,7 @@ public static class PitakoV1Endpoints
             u.IsActive,
             hasCustomPermissions = u.ModulePermissions.Any(),
             allowedModules,
+            allowedFeatures = allowedFeatures ?? [],
             u.CreatedAtUtc
         };
     }
@@ -4152,9 +4362,309 @@ internal static class MasterSegmentCatalogStore
         }
     }
 }
-public sealed record CreateStoreUserReq(string FullName, string Email, string Password, EstablishmentRole Role = EstablishmentRole.Administrator, IReadOnlyList<string>? AllowedModules = null);
+public static class StoreSpecialPermissionsHelper
+{
+    public static readonly string[] AllFeatures =
+    [
+        "nav:admin",
+        "nav:pdv",
+        "nav:pedidos",
+        "nav:salao",
+        "nav:integracoes",
+        "nav:financeiro",
+        "nav:painel_senhas_tv",
+        "header:store_status",
+        "orders:filter_channel",
+        "orders:filter_status",
+        "orders:filter_period",
+        "orders:filter_payment",
+        "orders:btn_routes",
+        "orders:btn_tv_senhas",
+        "orders:btn_refresh",
+        "orders:view_live4",
+        "orders:view_all7",
+        "orders:all_channels_bar"
+    ];
+
+    private static readonly HashSet<string> KnownFeatures = new(AllFeatures, StringComparer.OrdinalIgnoreCase);
+
+    private static string ProfilesKey(Guid tenantId) => $"store_special_permission_profiles:{tenantId:N}";
+    private static string UserFeaturesKey(Guid tenantId) => $"user_feature_permissions:{tenantId:N}";
+
+    public static string[] NormalizeFeatures(IEnumerable<string>? raw)
+    {
+        if (raw is null) return [];
+        return raw
+            .Where(f => !string.IsNullOrWhiteSpace(f))
+            .Select(f => f.Trim().ToLowerInvariant())
+            .Where(KnownFeatures.Contains)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    public static string[] DeriveDefaultFeatures(User user, IEnumerable<string>? effectiveModules)
+    {
+        if (user.Scope == UserScope.Establishment && user.EstablishmentRole == EstablishmentRole.Administrator)
+            return AllFeatures;
+
+        var mods = (effectiveModules ??
+                    SystemModules.EstablishmentModules.Where(m => user.HasPermission(m, PermissionAction.View)))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var result = new List<string>();
+        if (mods.Overlaps(["catalog", "inventory", "whatsapp", "reports", "coupons", "printing", "tenants", "data_lifecycle", "security", "acai"]))
+            result.Add("nav:admin");
+        if (mods.Contains("tenants"))
+            result.Add("header:store_status");
+        if (mods.Contains("pdv"))
+            result.Add("nav:pdv");
+        if (mods.Contains("orders"))
+        {
+            result.AddRange([
+                "nav:pedidos",
+                "nav:painel_senhas_tv",
+                "orders:filter_channel",
+                "orders:filter_status",
+                "orders:filter_period",
+                "orders:filter_payment",
+                "orders:btn_routes",
+                "orders:btn_tv_senhas",
+                "orders:btn_refresh",
+                "orders:view_live4",
+                "orders:view_all7",
+                "orders:all_channels_bar"
+            ]);
+        }
+        if (mods.Contains("dining_hall"))
+            result.Add("nav:salao");
+        if (mods.Contains("marketplaces") || mods.Contains("whatsapp"))
+            result.Add("nav:integracoes");
+        if (mods.Contains("finance"))
+            result.Add("nav:financeiro");
+
+        return result.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    public static IReadOnlyList<string> MergeImpliedModules(IReadOnlyList<string>? allowedModules, IReadOnlyList<string>? allowedFeatures)
+    {
+        var modules = new HashSet<string>(
+            (allowedModules ?? []).Select(SystemModules.Normalize).Where(m => !string.IsNullOrWhiteSpace(m)),
+            StringComparer.Ordinal);
+        var features = NormalizeFeatures(allowedFeatures);
+
+        if (features.Any(f => f is "nav:pedidos" or "nav:painel_senhas_tv" || f.StartsWith("orders:", StringComparison.OrdinalIgnoreCase)))
+            modules.Add(SystemModules.Orders);
+        if (features.Contains("orders:btn_routes", StringComparer.OrdinalIgnoreCase))
+            modules.Add(SystemModules.Delivery);
+        if (features.Contains("nav:pdv", StringComparer.OrdinalIgnoreCase))
+            modules.Add(SystemModules.Pdv);
+        if (features.Contains("nav:salao", StringComparer.OrdinalIgnoreCase))
+            modules.Add(SystemModules.DiningHall);
+        if (features.Contains("nav:integracoes", StringComparer.OrdinalIgnoreCase))
+            modules.Add(SystemModules.Marketplaces);
+        if (features.Contains("nav:financeiro", StringComparer.OrdinalIgnoreCase))
+            modules.Add(SystemModules.Finance);
+        if (features.Contains("nav:admin", StringComparer.OrdinalIgnoreCase) &&
+            !modules.Overlaps([
+                SystemModules.Catalog, SystemModules.Inventory, SystemModules.WhatsApp,
+                SystemModules.Reports, SystemModules.Coupons, SystemModules.Printing,
+                SystemModules.Tenants, SystemModules.DataLifecycle, SystemModules.Security,
+                "acai"
+            ]))
+        {
+            modules.Add(SystemModules.Catalog);
+        }
+
+        return modules.ToArray();
+    }
+
+    public static async Task<Dictionary<string, string[]>> LoadUserFeaturesMapAsync(
+        IGlobalSettingRepository settingRepo,
+        Guid tenantId,
+        CancellationToken ct)
+    {
+        var setting = await settingRepo.FindByKeyAsync(UserFeaturesKey(tenantId), ct);
+        if (string.IsNullOrWhiteSpace(setting?.Value))
+            return new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            var parsed = JsonSerializer.Deserialize<Dictionary<string, string[]>>(setting.Value);
+            return parsed is not null
+                ? new Dictionary<string, string[]>(parsed, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    public static string[] ResolveUserFeatures(
+        User user,
+        IEnumerable<string>? effectiveModules,
+        IReadOnlyDictionary<string, string[]> map)
+    {
+        if (user.Scope == UserScope.Establishment && user.EstablishmentRole == EstablishmentRole.Administrator)
+            return AllFeatures;
+
+        if (map.TryGetValue(user.Id.ToString("N"), out var explicitFeatures))
+            return NormalizeFeatures(explicitFeatures);
+
+        if (map.TryGetValue(user.Id.ToString(), out explicitFeatures))
+            return NormalizeFeatures(explicitFeatures);
+
+        return DeriveDefaultFeatures(user, effectiveModules);
+    }
+
+    public static async Task<string[]> GetEffectiveFeaturesAsync(
+        IGlobalSettingRepository settingRepo,
+        User user,
+        IEnumerable<string>? effectiveModules,
+        CancellationToken ct)
+    {
+        if (!user.TenantId.HasValue)
+            return DeriveDefaultFeatures(user, effectiveModules);
+
+        if (user.EstablishmentRole == EstablishmentRole.Administrator)
+            return AllFeatures;
+
+        var map = await LoadUserFeaturesMapAsync(settingRepo, user.TenantId.Value, ct);
+        return ResolveUserFeatures(user, effectiveModules, map);
+    }
+
+    public static async Task<bool> UserHasFeatureAsync(
+        IGlobalSettingRepository settingRepo,
+        User user,
+        string featureCode,
+        CancellationToken ct)
+    {
+        var features = await GetEffectiveFeaturesAsync(settingRepo, user, null, ct);
+        return features.Contains(featureCode, StringComparer.OrdinalIgnoreCase);
+    }
+
+    public static async Task<string[]> SaveUserFeaturesAsync(
+        IGlobalSettingRepository settingRepo,
+        Guid tenantId,
+        Guid userId,
+        IEnumerable<string>? features,
+        CancellationToken ct)
+    {
+        var normalized = NormalizeFeatures(features);
+        var map = await LoadUserFeaturesMapAsync(settingRepo, tenantId, ct);
+        map[userId.ToString("N")] = normalized;
+        var key = UserFeaturesKey(tenantId);
+        var json = JsonSerializer.Serialize(map);
+        var existing = await settingRepo.FindByKeyAsync(key, ct);
+        if (existing is null)
+            await settingRepo.AddAsync(new GlobalPlatformSetting(Guid.NewGuid(), key, json, "Permissões especiais granulares por usuário"), ct);
+        else
+            existing.UpdateValue(json, "Permissões especiais granulares por usuário");
+        await settingRepo.SaveChangesAsync(ct);
+        return normalized;
+    }
+
+    public static async Task RemoveUserFeaturesOverrideAsync(
+        IGlobalSettingRepository settingRepo,
+        Guid tenantId,
+        Guid userId,
+        CancellationToken ct)
+    {
+        var map = await LoadUserFeaturesMapAsync(settingRepo, tenantId, ct);
+        if (map.Remove(userId.ToString("N")) | map.Remove(userId.ToString()))
+        {
+            var key = UserFeaturesKey(tenantId);
+            var existing = await settingRepo.FindByKeyAsync(key, ct);
+            if (existing is not null)
+            {
+                existing.UpdateValue(JsonSerializer.Serialize(map), "Permissões especiais granulares por usuário");
+                await settingRepo.SaveChangesAsync(ct);
+            }
+        }
+    }
+
+    public static async Task<List<StoreSpecialPermissionProfileDto>> ListProfilesAsync(
+        IGlobalSettingRepository settingRepo,
+        Guid tenantId,
+        CancellationToken ct)
+    {
+        var setting = await settingRepo.FindByKeyAsync(ProfilesKey(tenantId), ct);
+        if (string.IsNullOrWhiteSpace(setting?.Value))
+            return [];
+        try
+        {
+            return JsonSerializer.Deserialize<List<StoreSpecialPermissionProfileDto>>(setting.Value) ?? [];
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    public static async Task<StoreSpecialPermissionProfileDto> UpsertProfileAsync(
+        IGlobalSettingRepository settingRepo,
+        Guid tenantId,
+        SaveSpecialPermissionProfileReq req,
+        CancellationToken ct)
+    {
+        var list = await ListProfilesAsync(settingRepo, tenantId, ct);
+        var id = string.IsNullOrWhiteSpace(req.Id) ? Guid.NewGuid().ToString("N")[..10] : req.Id.Trim();
+        var dto = new StoreSpecialPermissionProfileDto(
+            id,
+            req.Name.Trim(),
+            string.IsNullOrWhiteSpace(req.Description) ? null : req.Description.Trim(),
+            MergeImpliedModules(req.AllowedModules, req.AllowedFeatures),
+            NormalizeFeatures(req.AllowedFeatures));
+
+        var idx = list.FindIndex(p => string.Equals(p.Id, id, StringComparison.OrdinalIgnoreCase));
+        if (idx >= 0) list[idx] = dto;
+        else list.Add(dto);
+
+        var key = ProfilesKey(tenantId);
+        var json = JsonSerializer.Serialize(list);
+        var existing = await settingRepo.FindByKeyAsync(key, ct);
+        if (existing is null)
+            await settingRepo.AddAsync(new GlobalPlatformSetting(Guid.NewGuid(), key, json, "Perfis de permissões especiais da loja"), ct);
+        else
+            existing.UpdateValue(json, "Perfis de permissões especiais da loja");
+        await settingRepo.SaveChangesAsync(ct);
+        return dto;
+    }
+
+    public static async Task DeleteProfileAsync(
+        IGlobalSettingRepository settingRepo,
+        Guid tenantId,
+        string profileId,
+        CancellationToken ct)
+    {
+        var list = await ListProfilesAsync(settingRepo, tenantId, ct);
+        var removed = list.RemoveAll(p => string.Equals(p.Id, profileId, StringComparison.OrdinalIgnoreCase));
+        if (removed == 0) return;
+
+        var key = ProfilesKey(tenantId);
+        var existing = await settingRepo.FindByKeyAsync(key, ct);
+        if (existing is not null)
+        {
+            existing.UpdateValue(JsonSerializer.Serialize(list), "Perfis de permissões especiais da loja");
+            await settingRepo.SaveChangesAsync(ct);
+        }
+    }
+}
+
+public sealed record StoreSpecialPermissionProfileDto(
+    string Id,
+    string Name,
+    string? Description,
+    IReadOnlyList<string> AllowedModules,
+    IReadOnlyList<string> AllowedFeatures);
+public sealed record SaveSpecialPermissionProfileReq(
+    string? Id,
+    string Name,
+    string? Description = null,
+    IReadOnlyList<string>? AllowedModules = null,
+    IReadOnlyList<string>? AllowedFeatures = null);
+public sealed record CreateStoreUserReq(string FullName, string Email, string Password, EstablishmentRole Role = EstablishmentRole.Administrator, IReadOnlyList<string>? AllowedModules = null, IReadOnlyList<string>? AllowedFeatures = null);
 public sealed record CreateSaasUserReq(string FullName, string Email, string Password, SaasRole Role = SaasRole.Support, IReadOnlyList<string>? AllowedModules = null);
-public sealed record UpdateUserPermissionsReq(IReadOnlyList<string> AllowedModules, bool? IsActive = null);
+public sealed record UpdateUserPermissionsReq(IReadOnlyList<string> AllowedModules, bool? IsActive = null, IReadOnlyList<string>? AllowedFeatures = null);
 public sealed record PublicCheckoutItemReq(Guid ProductId, int Quantity = 1, string? Notes = null, Guid? VariationId = null, IReadOnlyList<CatalogModifierSelection>? Modifiers = null);
 public sealed record PublicCheckoutReq(string CustomerName, string? CustomerPhone, FulfillmentMode FulfillmentMode, string? DeliveryAddress = null, string? CartSessionKey = null, string? IdempotencyKey = null, IReadOnlyList<PublicCheckoutItemReq>? Items = null, IReadOnlyList<AcaiCupBuildRequest>? AcaiCups = null, string? Neighborhood = null, string? ZipCode = null, double? DestinationLatitude = null, double? DestinationLongitude = null, decimal? PrecomputedDistanceKm = null, string? PaymentMethod = null, bool LgpdConsentAccepted = true, bool ClearCartAfterCheckout = true, string? CouponCode = null, int? Installments = null, decimal? ChangeForAmount = null, string? CardLast4 = null, string? CardBrand = null, OrderChannel? Channel = null, string? SourceLabel = null, string? TestModeToken = null, bool IsTestOrder = false);
 public sealed record CreateCategoryReq(string Name, string? Description = null, string? ImageUrl = null, int DisplayOrder = 0, string? SegmentTemplateCode = null, string? RuleNotes = null, CategoryTemplateKind TemplateKind = CategoryTemplateKind.Standard, string? AvailabilityScheduleJson = null);
@@ -4177,6 +4687,12 @@ public sealed record CreateTarePresetReq(string Name, decimal TareWeightGrams);
 public sealed record ManualWeighingReq(string ProductName, decimal PricePerKg, decimal GrossGrams, string Reason, Guid? ScaleDeviceId = null, Guid? ProductId = null, Guid? TarePresetId = null, decimal? ManualTareGrams = null);
 public sealed record TransitionOrderReq(OrderStatus NextStatus, string? Reason = null);
 public sealed record OpenPdvReq(string TerminalCode, decimal OpeningBalance, Guid? StoreUnitId = null);
+public sealed record PdvCouponBasketItemReq(Guid? ProductId, Guid? CategoryId, decimal LineSubtotal);
+public sealed record ValidatePdvCouponReq(
+    string CouponCode,
+    decimal BasketGross = 0m,
+    string? CustomerIdentifier = null,
+    IReadOnlyList<PdvCouponBasketItemReq>? Items = null);
 public sealed record SettlePdvHttpReq(
     Guid CashRegisterSessionId,
     decimal GrossAmount,
@@ -4189,7 +4705,9 @@ public sealed record SettlePdvHttpReq(
     IReadOnlyList<PitakoOperationsEndpoints.PdvSoldProductCountReq>? SoldProductCounts = null,
     string? CustomerName = null,
     string? CustomerCpf = null,
-    string? ItemsSnapshotJson = null);
+    string? ItemsSnapshotJson = null,
+    string? AppliedCouponCode = null,
+    IReadOnlyList<PdvCouponBasketItemReq>? CouponBasketItems = null);
 public sealed record ClosePdvReq(decimal CountedCashAmount, string? Notes = null);
 public sealed record CreateSectorReq(string Name, Guid? StoreUnitId = null, int DisplayOrder = 0);
 public sealed record CreateTableReq(Guid SectorId, string TableCode, int Capacity, string? QrCodeToken = null);

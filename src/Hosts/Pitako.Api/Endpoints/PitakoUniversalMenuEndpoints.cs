@@ -72,8 +72,13 @@ public static class PitakoUniversalMenuEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Tenants, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, ct: ct);
             if (err is not null) return err;
+
+            var canToggleStatus = user!.HasPermission(SystemModules.Tenants, PermissionAction.Edit) ||
+                await StoreSpecialPermissionsHelper.UserHasFeatureAsync(settingRepo, user, "header:store_status", ct);
+            if (!canToggleStatus)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("StoreStatus.Forbidden", "Permissão insuficiente para alterar o status da loja."));
 
             var normalizedMode = (req.StatusMode ?? "").Trim().ToLowerInvariant() switch
             {
@@ -90,7 +95,16 @@ public static class PitakoUniversalMenuEndpoints
                 _ => string.IsNullOrWhiteSpace(req.Reason) ? "Pausada temporariamente pelo painel" : req.Reason.Trim()
             };
 
-            var res = await brandingSvc.SetTemporaryPauseAsync(user!, user!.TenantId!.Value, effectivePaused, effectiveReason, ct);
+            var statusActor = user.HasPermission(SystemModules.Tenants, PermissionAction.Edit)
+                ? user
+                : Pitako.Modules.Security.Domain.User.CreateEstablishmentUser(
+                    user.TenantId!.Value,
+                    user.FullName,
+                    $"status-toggle-{user.Id:N}@pitako.local",
+                    "StatusToggle!2026",
+                    EstablishmentRole.Manager).Value;
+
+            var res = await brandingSvc.SetTemporaryPauseAsync(statusActor, user!.TenantId!.Value, effectivePaused, effectiveReason, ct);
             if (res.IsFailure)
                 return ApiSecurityGuard.ProblemFromError(res.Error);
 

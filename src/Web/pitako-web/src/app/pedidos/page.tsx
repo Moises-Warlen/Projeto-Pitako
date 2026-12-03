@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { DetachableDragTrigger } from "@/components/DetachableDragTrigger";
 import { StoreBrandShell } from "@/components/StoreBrandShell";
 import { StorePageHeader } from "@/components/StorePageHeader";
 import {
@@ -41,6 +42,7 @@ import {
 } from "@/components/pedidos/DeliveryRoutesModal";
 import { ThermalComandaModal } from "@/components/pedidos/ThermalComandaModal";
 import { apiFetch, loadSession, saveSession } from "@/lib/api";
+import { ALL_STORE_SPECIAL_FEATURE_CODES } from "@/lib/permissionsCatalog";
 import {
   broadcastOrdersReceivedCount,
   getOrderAlarmMuted,
@@ -57,6 +59,7 @@ interface FullOrderDto extends PedidoOrderItem {
   itemsDiscount: number;
   completedAtUtc?: string | null;
   cancelledAtUtc?: string | null;
+  cancellationReason?: string | null;
   items: Array<{
     id: string;
     itemTitle: string;
@@ -265,6 +268,12 @@ export default function OrdersKanbanPage() {
   >("ALL");
 
   const [routesOpen, setRoutesOpen] = useState(false);
+  const [isDetached, setIsDetached] = useState(false);
+  const [allowedFeatures, setAllowedFeatures] = useState<string[] | null>(null);
+  const [isAdminUser, setIsAdminUser] = useState(false);
+  const [cancelModalOrder, setCancelModalOrder] = useState<FullOrderDto | null>(null);
+  const [cancelReasonText, setCancelReasonText] = useState("");
+  const [cancellingOrder, setCancellingOrder] = useState(false);
   const [printState, setPrintState] = useState<{ orderId: string; width: 58 | 80; printerId?: string } | null>(null);
   const [printers, setPrinters] = useState<Array<{ id: string; displayName: string; sector: string; paperWidthMm: number }>>([]);
   const [colPrinterMap, setColPrinterMap] = useState<Record<string, string>>({});
@@ -410,6 +419,53 @@ export default function OrdersKanbanPage() {
     }
   });
 
+  const canFeature = useCallback(
+    (code: string) => isAdminUser || allowedFeatures === null || allowedFeatures.includes(code),
+    [isAdminUser, allowedFeatures]
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const sp = new URLSearchParams(window.location.search);
+    if (sp.get("tv") === "senhas") setTvMode("SENHAS");
+    if (sp.get("routes") === "1") setRoutesOpen(true);
+    if (sp.get("detached") === "1") setIsDetached(true);
+  }, []);
+
+  useEffect(() => {
+    if (!token) return;
+    let active = true;
+    void apiFetch<{ establishmentRole?: number | string; effectiveFeatures?: string[] }>(
+      "/api/v1/auth/me",
+      {},
+      token
+    ).then((res) => {
+      if (!active || !res.ok || !res.data) return;
+      const role = res.data.establishmentRole;
+      const admin = role === 1 || String(role ?? "").toLowerCase() === "administrator";
+      setIsAdminUser(admin);
+      if (Array.isArray(res.data.effectiveFeatures)) {
+        setAllowedFeatures(res.data.effectiveFeatures);
+      } else if (admin) {
+        setAllowedFeatures(ALL_STORE_SPECIAL_FEATURE_CODES);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [token]);
+
+  useEffect(() => {
+    if (allowedFeatures === null || isAdminUser) return;
+    if (!allowedFeatures.includes("nav:pedidos") && allowedFeatures.includes("nav:painel_senhas_tv")) {
+      setTvMode("SENHAS");
+    }
+    const allow4 = allowedFeatures.includes("orders:view_live4");
+    const allow7 = allowedFeatures.includes("orders:view_all7");
+    if (viewMode === "LIVE4" && !allow4 && allow7) setViewMode("ALL7");
+    else if (viewMode === "ALL7" && !allow7 && allow4) setViewMode("LIVE4");
+  }, [allowedFeatures, isAdminUser, viewMode]);
+
   useEffect(() => {
     setAlarmMuted(getOrderAlarmMuted());
     return subscribeOrderAlarmMute(setAlarmMuted);
@@ -448,6 +504,32 @@ export default function OrdersKanbanPage() {
       } else if (next === "OFF" && document.fullscreenElement) {
         document.exitFullscreen?.().catch(() => {});
       }
+    }
+  }
+
+  async function handleConfirmCancelOrder(e: React.FormEvent) {
+    e.preventDefault();
+    if (!cancelModalOrder || cancellingOrder) return;
+    const cleanReason = cancelReasonText.trim();
+    if (cleanReason.length < 3) {
+      setMsg({ type: "err", text: "Informe o motivo do cancelamento (mínimo 3 caracteres)." });
+      return;
+    }
+    setCancellingOrder(true);
+    try {
+      await handleTransitionStatus(cancelModalOrder.id, 7, cleanReason);
+      const wasTable =
+        cancelModalOrder.channel === "QrCodeTable" || cancelModalOrder.channel === "TableWaiter";
+      setCancelModalOrder(null);
+      setCancelReasonText("");
+      if (wasTable) {
+        setMsg({
+          type: "ok",
+          text: `Pedido #${cancelModalOrder.orderNumber.replace(/^#/, "")} cancelado e mesa liberada no Salão.`
+        });
+      }
+    } finally {
+      setCancellingOrder(false);
     }
   }
 
@@ -604,7 +686,31 @@ export default function OrdersKanbanPage() {
   }
 
   return (
-    <StoreBrandShell activeSection="/pedidos" wideLayout hideTopHeader={tvMode !== "OFF"}>
+    <StoreBrandShell
+      activeSection={tvMode === "SENHAS" ? "/pedidos?tv=senhas" : "/pedidos"}
+      wideLayout
+      hideTopHeader={tvMode !== "OFF" || isDetached}
+    >
+      {isDetached && tvMode === "OFF" && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-300 bg-white px-4 py-2 text-xs shadow-xs">
+          <span className="font-bold text-slate-700">Janela separada · {routesOpen ? "Rotas e Entregas" : "Gestor de Pedidos"}</span>
+          <button
+            type="button"
+            data-testid="pedidos-detached-exit-btn"
+            onClick={() => {
+              if (typeof window !== "undefined") {
+                const url = new URL(window.location.href);
+                url.searchParams.delete("detached");
+                url.searchParams.delete("routes");
+                window.location.href = url.toString();
+              }
+            }}
+            className="rounded-full border border-slate-300 bg-slate-50 px-3 py-1 font-bold text-slate-700 hover:bg-slate-100"
+          >
+            Exibir Menu Completo
+          </button>
+        </div>
+      )}
       {tvMode !== "OFF" && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-700 bg-slate-950 px-5 py-3 text-white shadow-xl">
           <div className="flex flex-wrap items-center gap-3">
@@ -784,93 +890,132 @@ export default function OrdersKanbanPage() {
           />
 
           <div className="mb-4 flex flex-wrap items-center gap-2">
-            <div className="relative inline-flex items-center rounded-full border border-slate-200 bg-white pl-3.5 pr-3 shadow-sm">
-              <Filter className="mr-1.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
-              <select
-                aria-label="Origem / Canal"
-                value={sourceFilter}
-                onChange={(e) => setSourceFilter(e.target.value)}
-                className="bg-transparent py-2 pr-1 text-xs font-bold text-slate-800 focus:outline-none"
+            {canFeature("orders:filter_channel") && (
+              <div
+                data-testid="orders-filter-channel"
+                className="relative inline-flex items-center rounded-full border border-slate-200 bg-white pl-3.5 pr-3 shadow-sm"
               >
-                <option value="ALL">Canal / Unidade (Todos)</option>
-                {originSummary.map((orig) => (
-                  <option key={orig.key} value={orig.key}>
-                    {orig.label} ({orig.count})
-                  </option>
-                ))}
-              </select>
-            </div>
+                <Filter className="mr-1.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <select
+                  aria-label="Origem / Canal"
+                  value={sourceFilter}
+                  onChange={(e) => setSourceFilter(e.target.value)}
+                  className="bg-transparent py-2 pr-1 text-xs font-bold text-slate-800 focus:outline-none"
+                >
+                  <option value="ALL">Canal / Unidade (Todos)</option>
+                  {originSummary.map((orig) => (
+                    <option key={orig.key} value={orig.key}>
+                      {orig.label} ({orig.count})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
-            <div className="relative inline-flex items-center rounded-full border border-slate-200 bg-white pl-3.5 pr-3 shadow-sm">
-              <Activity className="mr-1.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
-              <select
-                aria-label="Status Pedidos"
-                value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value)}
-                className="bg-transparent py-2 pr-1 text-xs font-bold text-slate-800 focus:outline-none"
+            {canFeature("orders:filter_status") && (
+              <div
+                data-testid="orders-filter-status"
+                className="relative inline-flex items-center rounded-full border border-slate-200 bg-white pl-3.5 pr-3 shadow-sm"
               >
-                <option value="ALL">Status do pedido (Todos)</option>
-                {SEVEN_COLUMNS.map((c) => (
-                  <option key={c.code} value={String(c.code)}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+                <Activity className="mr-1.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <select
+                  aria-label="Status Pedidos"
+                  value={statusFilter}
+                  onChange={(e) => setStatusFilter(e.target.value)}
+                  className="bg-transparent py-2 pr-1 text-xs font-bold text-slate-800 focus:outline-none"
+                >
+                  <option value="ALL">Status do pedido (Todos)</option>
+                  {SEVEN_COLUMNS.map((c) => (
+                    <option key={c.code} value={String(c.code)}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
 
-            <div className="relative inline-flex items-center rounded-full border border-slate-200 bg-white pl-3.5 pr-3 shadow-sm">
-              <Calendar className="mr-1.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
-              <select
-                aria-label="Período"
-                value={dateFilter}
-                onChange={(e) => setDateFilter(e.target.value as typeof dateFilter)}
-                className="bg-transparent py-2 pr-1 text-xs font-bold text-slate-800 focus:outline-none"
+            {canFeature("orders:filter_period") && (
+              <div
+                data-testid="orders-filter-period"
+                className="relative inline-flex items-center rounded-full border border-slate-200 bg-white pl-3.5 pr-3 shadow-sm"
               >
-                <option value="ALL">Período (Geral)</option>
-                <option value="TODAY">Hoje</option>
-                <option value="7D">Últimos 7 Dias</option>
-                <option value="30D">Últimos 30 Dias</option>
-              </select>
-            </div>
+                <Calendar className="mr-1.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <select
+                  aria-label="Período"
+                  value={dateFilter}
+                  onChange={(e) => setDateFilter(e.target.value as typeof dateFilter)}
+                  className="bg-transparent py-2 pr-1 text-xs font-bold text-slate-800 focus:outline-none"
+                >
+                  <option value="ALL">Período (Geral)</option>
+                  <option value="TODAY">Hoje</option>
+                  <option value="7D">Últimos 7 Dias</option>
+                  <option value="30D">Últimos 30 Dias</option>
+                </select>
+              </div>
+            )}
 
-            <div className="relative inline-flex items-center rounded-full border border-slate-200 bg-white pl-3.5 pr-3 shadow-sm">
-              <CreditCard className="mr-1.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
-              <select
-                aria-label="Pagamento"
-                value={paymentFilter}
-                onChange={(e) => setPaymentFilter(e.target.value as typeof paymentFilter)}
-                className="bg-transparent py-2 pr-1 text-xs font-bold text-slate-800 focus:outline-none"
+            {canFeature("orders:filter_payment") && (
+              <div
+                data-testid="orders-filter-payment"
+                className="relative inline-flex items-center rounded-full border border-slate-200 bg-white pl-3.5 pr-3 shadow-sm"
               >
-                <option value="ALL">Formas de pagamento</option>
-                <option value="PIX">Pix (Online / Entrega)</option>
-                <option value="CASH">Dinheiro (com Troco)</option>
-                <option value="CARD">Cartão (Máquina / Online)</option>
-                <option value="CONFIRMED">Pagamento Confirmado</option>
-                <option value="COD">Cobrar na Entrega</option>
-                <option value="PENDING">Aguardando Pagamento</option>
-              </select>
-            </div>
+                <CreditCard className="mr-1.5 h-3.5 w-3.5 shrink-0 text-slate-400" />
+                <select
+                  aria-label="Pagamento"
+                  value={paymentFilter}
+                  onChange={(e) => setPaymentFilter(e.target.value as typeof paymentFilter)}
+                  className="bg-transparent py-2 pr-1 text-xs font-bold text-slate-800 focus:outline-none"
+                >
+                  <option value="ALL">Formas de pagamento</option>
+                  <option value="PIX">Pix (Online / Entrega)</option>
+                  <option value="CASH">Dinheiro (com Troco)</option>
+                  <option value="CARD">Cartão (Máquina / Online)</option>
+                  <option value="CONFIRMED">Pagamento Confirmado</option>
+                  <option value="COD">Cobrar na Entrega</option>
+                  <option value="PENDING">Aguardando Pagamento</option>
+                </select>
+              </div>
+            )}
 
-            <button
-              type="button"
-              onClick={() => setRoutesOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-bold text-amber-950 shadow-sm transition hover:bg-amber-100"
-            >
-              <MapPin className="h-3.5 w-3.5 text-amber-700" /> Rotas e entregas
-            </button>
+            {canFeature("orders:btn_routes") && (
+              <DetachableDragTrigger
+                detachHref="/pedidos?routes=1&detached=1"
+                detachTitle="Rotas e Entregas"
+                windowKey="pedidos_routes"
+              >
+                <button
+                  type="button"
+                  data-testid="orders-btn-routes"
+                  onClick={() => setRoutesOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-bold text-amber-950 shadow-sm transition hover:bg-amber-100"
+                >
+                  <MapPin className="h-3.5 w-3.5 text-amber-700" /> Rotas e entregas
+                </button>
+              </DetachableDragTrigger>
+            )}
 
-            <button
-              type="button"
-              onClick={() => enterOrExitTvMode("SENHAS")}
-              className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-900 shadow-sm transition hover:bg-emerald-100"
-              title="Painel gigante para TV de chamada de senhas no balcão"
-            >
-              <Tv className="h-3.5 w-3.5" /> Painel Senhas TV
-            </button>
+            {canFeature("orders:btn_tv_senhas") && (
+              <DetachableDragTrigger
+                detachHref="/pedidos?tv=senhas"
+                detachTitle="Painel Senhas TV"
+                windowKey="pedidos_tv_senhas"
+              >
+                <button
+                  type="button"
+                  data-testid="orders-btn-tv-senhas"
+                  onClick={() => enterOrExitTvMode("SENHAS")}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-900 shadow-sm transition hover:bg-emerald-100"
+                  title="Painel gigante para TV de chamada de senhas no balcão (clique ou arraste para outra tela)"
+                >
+                  <Tv className="h-3.5 w-3.5" /> Painel Senhas TV
+                </button>
+              </DetachableDragTrigger>
+            )}
 
-            {token && (
+            {token && canFeature("orders:btn_refresh") && (
               <button
                 type="button"
+                data-testid="orders-btn-refresh"
                 onClick={() => void loadBoardData()}
                 className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-bold text-slate-700 shadow-sm transition hover:border-slate-300 hover:bg-slate-50"
               >
@@ -884,26 +1029,34 @@ export default function OrdersKanbanPage() {
       {/* Mode Switch + Filter Summary */}
       {tvMode === "OFF" && (
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-full border border-slate-200 bg-white p-1 shadow-sm">
-          <button
-            type="button"
-            onClick={() => setViewMode("LIVE4")}
-            className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold transition ${
-              viewMode === "LIVE4" ? "bg-violet-600 text-white shadow-sm" : "text-slate-700 hover:bg-slate-100"
-            }`}
-          >
-            <LayoutGrid className="h-3.5 w-3.5" /> Visão (4 Colunas)
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode("ALL7")}
-            className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold transition ${
-              viewMode === "ALL7" ? "bg-violet-600 text-white shadow-sm" : "text-slate-700 hover:bg-slate-100"
-            }`}
-          >
-            <List className="h-3.5 w-3.5" /> Fluxo Completo (7 Colunas)
-          </button>
-        </div>
+        {(canFeature("orders:view_live4") || canFeature("orders:view_all7")) && (
+          <div className="inline-flex rounded-full border border-slate-200 bg-white p-1 shadow-sm">
+            {canFeature("orders:view_live4") && (
+              <button
+                type="button"
+                data-testid="orders-view-live4"
+                onClick={() => setViewMode("LIVE4")}
+                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold transition ${
+                  viewMode === "LIVE4" ? "bg-violet-600 text-white shadow-sm" : "text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" /> Visão (4 Colunas)
+              </button>
+            )}
+            {canFeature("orders:view_all7") && (
+              <button
+                type="button"
+                data-testid="orders-view-all7"
+                onClick={() => setViewMode("ALL7")}
+                className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold transition ${
+                  viewMode === "ALL7" ? "bg-violet-600 text-white shadow-sm" : "text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                <List className="h-3.5 w-3.5" /> Fluxo Completo (7 Colunas)
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="rounded-full border border-slate-200 bg-white px-4 py-1.5 text-xs text-slate-600 shadow-sm">
           <strong className="text-slate-900">{filteredOrders.length} pedido(s)</strong> encontrado(s) com os filtros ativos
@@ -912,8 +1065,8 @@ export default function OrdersKanbanPage() {
       </div>
       )}
 
-      {tvMode === "OFF" && originSummary.length > 0 && (
-        <div className="mb-4 flex flex-wrap items-center gap-1.5">
+      {tvMode === "OFF" && originSummary.length > 0 && canFeature("orders:all_channels_bar") && (
+        <div className="mb-4 flex flex-wrap items-center gap-1.5" data-testid="orders-all-channels-bar">
           <button
             type="button"
             onClick={() => setSourceFilter("ALL")}
@@ -1182,11 +1335,22 @@ export default function OrdersKanbanPage() {
                           >
                             <Printer className="h-3 w-3" /> Imprimir
                           </button>
+                          {o.statusCode === 7 && o.cancellationReason && (
+                            <p
+                              data-testid="order-cancellation-reason"
+                              className="w-full rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[10px] font-semibold text-rose-800"
+                            >
+                              Motivo: {o.cancellationReason}
+                            </p>
+                          )}
                           {o.statusCode < 6 && (
                             <button
-                              onClick={() =>
-                                void handleTransitionStatus(o.id, 7, "Cancelado pelo painel operacional")
-                              }
+                              type="button"
+                              data-testid="kanban-cancel-order-btn"
+                              onClick={() => {
+                                setCancelModalOrder(o);
+                                setCancelReasonText("");
+                              }}
                               className="rounded-lg border border-rose-200 px-2 py-1.5 text-[10px] font-semibold text-rose-700 hover:bg-rose-50"
                             >
                               Cancelar
@@ -1274,6 +1438,94 @@ export default function OrdersKanbanPage() {
         token={token}
         onClose={() => setPrintState(null)}
       />
+
+      {cancelModalOrder && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
+          data-testid="order-cancel-modal"
+        >
+          <form
+            onSubmit={handleConfirmCancelOrder}
+            className="w-full max-w-md space-y-4 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
+                  <XCircle className="h-5 w-5 text-rose-600" />
+                  Cancelar Pedido #{cancelModalOrder.orderNumber.replace(/^#/, "")}
+                </h3>
+                <p className="mt-1 text-xs text-slate-600">
+                  Explique o motivo do cancelamento. Ele ficará registrado no histórico e nos cancelados.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCancelModalOrder(null)}
+                className="text-xs font-bold text-slate-500 underline"
+              >
+                Fechar
+              </button>
+            </div>
+
+            {(cancelModalOrder.channel === "QrCodeTable" || cancelModalOrder.channel === "TableWaiter") && (
+              <div className="rounded-2xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs font-semibold text-amber-950">
+                Este pedido veio do Salão/Mesa ({cancelModalOrder.deliveryAddressSummary || cancelModalOrder.customerName}). Se não restarem outros itens ativos, a mesa será liberada automaticamente após cancelar.
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                "Cliente desistiu / solicitou cancelamento",
+                "Erro no lançamento do pedido",
+                "Produto em falta no estoque",
+                "Cliente saiu sem consumo"
+              ].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setCancelReasonText(preset)}
+                  className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+
+            <label className="block space-y-1 text-xs">
+              <span className="font-bold text-slate-800">Motivo obrigatório do cancelamento</span>
+              <textarea
+                required
+                minLength={3}
+                rows={3}
+                data-testid="order-cancel-reason-input"
+                value={cancelReasonText}
+                onChange={(e) => setCancelReasonText(e.target.value)}
+                placeholder="Descreva o motivo do cancelamento..."
+                className="w-full rounded-2xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-rose-500 focus:outline-none"
+              />
+            </label>
+
+            <div className="flex flex-wrap justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCancelModalOrder(null)}
+                className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                Voltar
+              </button>
+              <button
+                type="submit"
+                disabled={cancellingOrder || cancelReasonText.trim().length < 3}
+                data-testid="order-cancel-confirm-btn"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-extrabold text-white shadow-sm hover:bg-rose-700 disabled:opacity-50"
+              >
+                <XCircle className="h-3.5 w-3.5" />
+                {cancellingOrder ? "Cancelando..." : "Confirmar Cancelamento"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
       </>
       )}
     </StoreBrandShell>

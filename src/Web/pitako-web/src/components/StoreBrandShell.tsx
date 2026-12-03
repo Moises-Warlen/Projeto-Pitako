@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Bell, Check, ChevronDown, LogOut, Menu, MessageCircle, Radio, Send, ShieldCheck, Store, UtensilsCrossed, Volume2, VolumeX, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { DetachableDragTrigger } from "@/components/DetachableDragTrigger";
 import { apiFetch, AuthSession, loadSession, logoutSession, resolveMediaUrl, saveSession } from "@/lib/api";
 import { STORE_PERMISSION_MODULES, STORE_ROLES } from "@/lib/permissionsCatalog";
 import {
@@ -44,6 +45,7 @@ export interface CachedHeaderUser {
   establishmentRole?: number | string;
   avatarUrl?: string | null;
   effectiveModules: string[];
+  effectiveFeatures?: string[];
 }
 
 export type StoreStatusMode = "open" | "paused" | "closed";
@@ -532,8 +534,23 @@ export function StoreBrandShell({
           storeSlug?: string;
           avatarUrl?: string | null;
           effectiveModules?: string[];
+          effectiveFeatures?: string[];
+          storeStatusMode?: StoreStatusMode | null;
         }>("/api/v1/auth/me", {}, session.accessToken)
-      : { ok: false, data: null as { id?: string; fullName?: string; normalizedEmail?: string; establishmentRole?: number | string; storeSlug?: string; avatarUrl?: string | null; effectiveModules?: string[] } | null };
+      : {
+          ok: false,
+          data: null as {
+            id?: string;
+            fullName?: string;
+            normalizedEmail?: string;
+            establishmentRole?: number | string;
+            storeSlug?: string;
+            avatarUrl?: string | null;
+            effectiveModules?: string[];
+            effectiveFeatures?: string[];
+            storeStatusMode?: StoreStatusMode | null;
+          } | null
+        };
     const rv = meRes.data?.establishmentRole;
     const isCourier = rv === 7 || String(rv ?? "").toLowerCase() === "courier";
     setIsCourierRole(isCourier);
@@ -545,7 +562,8 @@ export function StoreBrandShell({
         normalizedEmail: meRes.data.normalizedEmail || session.email,
         establishmentRole: meRes.data.establishmentRole,
         avatarUrl: meRes.data.avatarUrl ?? null,
-        effectiveModules: meRes.data.effectiveModules ?? []
+        effectiveModules: meRes.data.effectiveModules ?? [],
+        effectiveFeatures: meRes.data.effectiveFeatures
       };
       setCurrentUser(resolvedUser);
       writeShellCache({ currentUser: resolvedUser, isCourierRole: isCourier });
@@ -643,6 +661,40 @@ export function StoreBrandShell({
       }
       setStatusMode(nextMode);
       setStatusKnown(true);
+    } else if (meRes.ok && meRes.data) {
+      const meStatusMode = meRes.data.storeStatusMode;
+      const effectiveSlug = meSlug || session.storeSlug;
+      let fallbackTheme: StoreBrandTheme | undefined;
+      if (!theme && effectiveSlug) {
+        const pubRes = await apiFetch<{
+          tradeName?: string;
+          formattedCnpj?: string;
+          branding?: { logoUrl?: string | null; primaryColorHex?: string; secondaryColorHex?: string; accentColorHex?: string };
+        }>(`/api/v1/public/store/${encodeURIComponent(effectiveSlug)}`);
+        if (pubRes.ok && pubRes.data) {
+          fallbackTheme = {
+            tradeName: pubRes.data.tradeName || "Estabelecimento",
+            formattedCnpj: pubRes.data.formattedCnpj || "",
+            logoUrl: pubRes.data.branding?.logoUrl ?? null,
+            primaryColorHex: pubRes.data.branding?.primaryColorHex || "#1E293B",
+            secondaryColorHex: pubRes.data.branding?.secondaryColorHex || "#F8FAFC",
+            accentColorHex: pubRes.data.branding?.accentColorHex || "#0F766E"
+          };
+          setLoadedTheme(fallbackTheme);
+        }
+      }
+      if (meStatusMode === "open" || meStatusMode === "paused" || meStatusMode === "closed") {
+        setStatusMode(meStatusMode);
+        setStatusKnown(true);
+        writeShellCache({
+          ...(fallbackTheme ? { theme: fallbackTheme } : {}),
+          isPaused: meStatusMode !== "open",
+          statusMode: meStatusMode,
+          statusKnown: true
+        });
+      } else if (fallbackTheme) {
+        writeShellCache({ theme: fallbackTheme });
+      }
     }
 
     if (ordersRes.ok && Array.isArray(ordersRes.data)) {
@@ -736,27 +788,66 @@ export function StoreBrandShell({
     "--store-accent": resolvedTheme.accentColorHex
   } as React.CSSProperties;
 
-  const navModuleRules: Array<{ href: string; label: string; requiredAny: string[] }> = [
+  const navModuleRules: Array<{
+    href: string;
+    label: string;
+    featureCode: string;
+    requiredAny: string[];
+    detachHref?: string;
+  }> = [
     {
       href: "/admin",
       label: "Painel Loja",
+      featureCode: "nav:admin",
       requiredAny: ["catalog", "inventory", "whatsapp", "reports", "coupons", "printing", "tenants", "data_lifecycle", "security", "acai"]
     },
-    { href: "/pdv", label: "Frente de Caixa", requiredAny: ["pdv"] },
-    { href: "/pedidos", label: "Pedidos", requiredAny: ["orders"] },
-    { href: "/salao", label: "Salão", requiredAny: ["dining_hall"] },
-    { href: "/integracoes", label: "Integrações", requiredAny: ["marketplaces", "whatsapp"] },
-    { href: "/financeiro", label: "Financeiro", requiredAny: ["finance"] }
+    { href: "/pdv", label: "Frente de Caixa", featureCode: "nav:pdv", requiredAny: ["pdv"] },
+    {
+      href: "/pedidos",
+      label: "Pedidos",
+      featureCode: "nav:pedidos",
+      requiredAny: ["orders"],
+      detachHref: "/pedidos?detached=1"
+    },
+    {
+      href: "/salao",
+      label: "Salão",
+      featureCode: "nav:salao",
+      requiredAny: ["dining_hall"],
+      detachHref: "/salao?detached=1"
+    },
+    { href: "/integracoes", label: "Integrações", featureCode: "nav:integracoes", requiredAny: ["marketplaces", "whatsapp"] },
+    { href: "/financeiro", label: "Financeiro", featureCode: "nav:financeiro", requiredAny: ["finance"] },
+    {
+      href: "/pedidos?tv=senhas",
+      label: "Painel Senhas TV",
+      featureCode: "nav:painel_senhas_tv",
+      requiredAny: ["orders"],
+      detachHref: "/pedidos?tv=senhas"
+    }
   ];
 
+  const isStoreAdmin =
+    currentUser?.establishmentRole === 1 || currentUser?.establishmentRole === "Administrator";
+  const hasExplicitFeatures = Array.isArray(currentUser?.effectiveFeatures);
+  const canSeeStoreStatus =
+    !currentUser ||
+    isStoreAdmin ||
+    !hasExplicitFeatures ||
+    currentUser.effectiveFeatures!.includes("header:store_status");
+
   const navItems = isCourierRole
-    ? [{ href: "/entregador", label: "Minhas Entregas" }]
+    ? [{ href: "/entregador", label: "Minhas Entregas", detachHref: undefined as string | undefined }]
     : navModuleRules
         .filter((item) => {
-          if (!currentUser || currentUser.effectiveModules.length === 0) return true;
+          if (!currentUser || isStoreAdmin) return true;
+          if (hasExplicitFeatures) {
+            return currentUser.effectiveFeatures!.includes(item.featureCode);
+          }
+          if (currentUser.effectiveModules.length === 0) return true;
           return item.requiredAny.some((code) => currentUser.effectiveModules.includes(code));
         })
-        .map(({ href, label }) => ({ href, label }));
+        .map(({ href, label, detachHref }) => ({ href, label, detachHref }));
 
   return (
     <div style={styleVars} className="min-h-screen w-full max-w-full overflow-x-clip bg-[#F6F7FB] text-slate-900">
@@ -898,7 +989,7 @@ export function StoreBrandShell({
 
           {!hideOpsNav && (
             <div className="order-3 flex flex-wrap items-center gap-2.5">
-              {statusKnown && !isCourierRole && (
+              {statusKnown && !isCourierRole && canSeeStoreStatus && (
                 <div ref={statusMenuRef} className="relative">
                   <button
                     type="button"
@@ -1211,11 +1302,20 @@ export function StoreBrandShell({
               <nav className="hidden flex-wrap items-center gap-1 text-xs font-semibold lg:flex">
                 {navItems.map((item) => {
                   const isSalaoAlert = item.href === "/salao" && pendingWaiterCalls.length > 0;
-                  return (
+                  const linkEl = (
                     <Link
                       key={item.href}
                       href={item.href}
-                      data-testid={item.href === "/salao" ? "nav-salao-link" : undefined}
+                      draggable={false}
+                      data-testid={
+                        item.href === "/salao"
+                          ? "nav-salao-link"
+                          : item.href === "/pedidos"
+                            ? "nav-pedidos-link"
+                            : item.href === "/pedidos?tv=senhas"
+                              ? "nav-tv-senhas-link"
+                              : `nav-link-${item.href.replace(/[^a-z0-9]/gi, "")}`
+                      }
                       className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 transition ${
                         isSalaoAlert
                           ? "animate-pulse bg-amber-400 font-extrabold text-slate-950 shadow-md ring-2 ring-amber-200 hover:bg-amber-300"
@@ -1235,6 +1335,18 @@ export function StoreBrandShell({
                         </span>
                       )}
                     </Link>
+                  );
+                  return item.detachHref ? (
+                    <DetachableDragTrigger
+                      key={item.href}
+                      detachHref={item.detachHref}
+                      detachTitle={item.label}
+                      windowKey={`nav_${item.href}`}
+                    >
+                      {linkEl}
+                    </DetachableDragTrigger>
+                  ) : (
+                    linkEl
                   );
                 })}
                 <button
@@ -1261,12 +1373,13 @@ export function StoreBrandShell({
             <nav className="flex flex-col gap-1.5 text-sm">
               {navItems.map((item) => {
                 const isSalaoAlert = item.href === "/salao" && pendingWaiterCalls.length > 0;
-                return (
+                const mobileLinkEl = (
                   <Link
                     key={item.href}
                     href={item.href}
+                    draggable={false}
                     onClick={() => setMobileNavOpen(false)}
-                    className={`flex items-center justify-between rounded-lg px-3 py-2 transition ${
+                    className={`flex w-full items-center justify-between rounded-lg px-3 py-2 transition ${
                       isSalaoAlert
                         ? "animate-pulse bg-amber-400 font-extrabold text-slate-950"
                         : activeSection === item.href
@@ -1281,6 +1394,19 @@ export function StoreBrandShell({
                       </span>
                     )}
                   </Link>
+                );
+                return item.detachHref ? (
+                  <DetachableDragTrigger
+                    key={item.href}
+                    detachHref={item.detachHref}
+                    detachTitle={item.label}
+                    windowKey={`mobile_${item.href}`}
+                    className="w-full"
+                  >
+                    {mobileLinkEl}
+                  </DetachableDragTrigger>
+                ) : (
+                  mobileLinkEl
                 );
               })}
               <button

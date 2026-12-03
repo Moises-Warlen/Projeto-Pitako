@@ -71,7 +71,76 @@ export interface ManagedUserDto {
   isActive: boolean;
   hasCustomPermissions: boolean;
   allowedModules: string[];
+  allowedFeatures?: string[];
   createdAtUtc?: string;
+}
+
+export interface StoreFeaturePermissionDefinition {
+  code: string;
+  label: string;
+  description: string;
+  category: "nav" | "orders";
+}
+
+export interface SpecialPermissionProfileDto {
+  id: string;
+  name: string;
+  description?: string | null;
+  allowedModules: string[];
+  allowedFeatures: string[];
+}
+
+export const STORE_SPECIAL_NAV_FEATURES: StoreFeaturePermissionDefinition[] = [
+  { code: "nav:admin", label: "Painel Loja", description: "Aba principal de gestão, cardápio e configurações", category: "nav" },
+  { code: "nav:pdv", label: "Frente de Caixa", description: "Aba de vendas no balcão (PDV) e histórico", category: "nav" },
+  { code: "nav:pedidos", label: "Pedidos", description: "Aba Gestor de Pedidos / Kanban", category: "nav" },
+  { code: "nav:salao", label: "Salão", description: "Aba Salão, mesas, comandas e chamados", category: "nav" },
+  { code: "nav:integracoes", label: "Integrações", description: "Aba Integrações & Marketplaces (iFood, 99Food etc.)", category: "nav" },
+  { code: "nav:financeiro", label: "Financeiro", description: "Aba Financeiro, DRE e repasses", category: "nav" },
+  { code: "nav:painel_senhas_tv", label: "Painel de Senhas TV", description: "Acesso ao modo TV / Painel de Senhas para chamada", category: "nav" },
+  { code: "header:store_status", label: "Status da Loja", description: "Alternar Aberta, Pausada ou Fechada no topo", category: "nav" }
+];
+
+export const STORE_SPECIAL_ORDERS_FEATURES: StoreFeaturePermissionDefinition[] = [
+  { code: "orders:filter_channel", label: "Canal / Unidade (Todos)", description: "Filtro de canal/unidade na tela de Pedidos", category: "orders" },
+  { code: "orders:filter_status", label: "Status do pedido (Todos)", description: "Filtro de status na tela de Pedidos", category: "orders" },
+  { code: "orders:filter_period", label: "Período (Geral)", description: "Filtro de período na tela de Pedidos", category: "orders" },
+  { code: "orders:filter_payment", label: "Formas de pagamento", description: "Filtro de formas de pagamento em Pedidos", category: "orders" },
+  { code: "orders:btn_routes", label: "Rotas e entregas", description: "Botão e painel de Rotas e Entregas", category: "orders" },
+  { code: "orders:btn_tv_senhas", label: "Painel Senhas TV", description: "Botão Painel Senhas TV na barra de Pedidos", category: "orders" },
+  { code: "orders:btn_refresh", label: "Atualizar dados", description: "Botão Atualizar dados na barra de Pedidos", category: "orders" },
+  { code: "orders:view_live4", label: "Visão (4 Colunas)", description: "Alternar para visão Kanban 4 colunas", category: "orders" },
+  { code: "orders:view_all7", label: "Fluxo Completo (7 Colunas)", description: "Alternar para visão Fluxo Completo 7 colunas", category: "orders" },
+  { code: "orders:all_channels_bar", label: "Todos os Canais", description: "Barra rápida de canais (Todos os Canais) em Pedidos", category: "orders" }
+];
+
+export const ALL_STORE_SPECIAL_FEATURES: StoreFeaturePermissionDefinition[] = [
+  ...STORE_SPECIAL_NAV_FEATURES,
+  ...STORE_SPECIAL_ORDERS_FEATURES
+];
+
+export const ALL_STORE_SPECIAL_FEATURE_CODES: string[] = ALL_STORE_SPECIAL_FEATURES.map((f) => f.code);
+
+export function deriveDefaultFeaturesFromModules(modules: string[], roleCodeOrName?: number | string | null): string[] {
+  if (roleCodeOrName === 1 || roleCodeOrName === "Administrator") {
+    return [...ALL_STORE_SPECIAL_FEATURE_CODES];
+  }
+  const set = new Set((modules ?? []).map((m) => m.toLowerCase()));
+  const out = new Set<string>();
+  if (["catalog", "inventory", "whatsapp", "reports", "coupons", "printing", "tenants", "data_lifecycle", "security", "acai"].some((m) => set.has(m))) {
+    out.add("nav:admin");
+  }
+  if (set.has("tenants")) out.add("header:store_status");
+  if (set.has("pdv")) out.add("nav:pdv");
+  if (set.has("orders")) {
+    out.add("nav:pedidos");
+    out.add("nav:painel_senhas_tv");
+    STORE_SPECIAL_ORDERS_FEATURES.forEach((f) => out.add(f.code));
+  }
+  if (set.has("dining_hall")) out.add("nav:salao");
+  if (set.has("marketplaces") || set.has("whatsapp")) out.add("nav:integracoes");
+  if (set.has("finance")) out.add("nav:financeiro");
+  return Array.from(out);
 }
 
 export function getStoreRoleDefaultModules(roleCode: number): string[] {

@@ -1,15 +1,20 @@
 "use client";
 
-import { ArrowDown, ArrowUp, Check, Edit3, FolderPlus, Pause, Play, Plus, ShieldCheck, Trash2, Users } from "lucide-react";
-import { useState } from "react";
+import { ArrowDown, ArrowUp, Check, Edit3, FolderPlus, Pause, Play, Plus, ShieldCheck, Sliders, Trash2, Users } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 import { ListPaginationBar } from "@/components/ListPaginationBar";
 import { apiFetch } from "@/lib/api";
 import { LIST_PAGE_SIZE, paginateItems } from "@/lib/pagination";
 import {
+  ALL_STORE_SPECIAL_FEATURE_CODES,
+  deriveDefaultFeaturesFromModules,
   getStoreRoleDefaultModules,
   ManagedUserDto,
+  SpecialPermissionProfileDto,
   STORE_PERMISSION_MODULES,
-  STORE_ROLES
+  STORE_ROLES,
+  STORE_SPECIAL_NAV_FEATURES,
+  STORE_SPECIAL_ORDERS_FEATURES
 } from "@/lib/permissionsCatalog";
 
 export interface AdminAcaiConfigDto {
@@ -652,6 +657,109 @@ export function AdminAcaiTab({
   );
 }
 
+function SpecialFeaturesChecklist({
+  selectedFeatures,
+  onChange,
+  disabled = false,
+  testIdPrefix
+}: {
+  selectedFeatures: string[];
+  onChange: (next: string[]) => void;
+  disabled?: boolean;
+  testIdPrefix: string;
+}) {
+  function toggle(code: string) {
+    if (disabled) return;
+    onChange(
+      selectedFeatures.includes(code)
+        ? selectedFeatures.filter((x) => x !== code)
+        : [...selectedFeatures, code]
+    );
+  }
+
+  return (
+    <div className="space-y-3 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-3 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="flex items-center gap-1.5 font-extrabold text-indigo-950">
+          <Sliders className="h-3.5 w-3.5 text-indigo-600" /> Abas do Menu &amp; Controles de Pedidos ({selectedFeatures.length}/{ALL_STORE_SPECIAL_FEATURE_CODES.length})
+        </span>
+        {!disabled && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onChange([...ALL_STORE_SPECIAL_FEATURE_CODES])}
+              className="rounded-lg border border-indigo-200 bg-white px-2 py-0.5 text-[11px] font-bold text-indigo-700 hover:bg-indigo-50"
+            >
+              Marcar Tudo
+            </button>
+            <button
+              type="button"
+              onClick={() => onChange([])}
+              className="rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-bold text-slate-600 hover:bg-slate-50"
+            >
+              Limpar
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div>
+        <p className="mb-1.5 text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+          Abas do Menu Superior &amp; Status da Loja
+        </p>
+        <div className="grid gap-1.5 sm:grid-cols-2">
+          {STORE_SPECIAL_NAV_FEATURES.map((f) => (
+            <label
+              key={f.code}
+              className={`flex items-start gap-2 rounded-xl border bg-white p-2 ${disabled ? "opacity-60" : "cursor-pointer hover:border-indigo-300"} border-slate-200`}
+            >
+              <input
+                type="checkbox"
+                data-testid={`${testIdPrefix}-${f.code}`}
+                checked={selectedFeatures.includes(f.code)}
+                disabled={disabled}
+                onChange={() => toggle(f.code)}
+                className="mt-0.5"
+              />
+              <span>
+                <strong className="block text-[11px] text-slate-900">{f.label}</strong>
+                <span className="text-[10px] text-slate-500">{f.description}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </div>
+
+      <div>
+        <p className="mb-1.5 text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+          Filtros, Botões &amp; Visões da Aba Pedidos
+        </p>
+        <div className="grid gap-1.5 sm:grid-cols-2">
+          {STORE_SPECIAL_ORDERS_FEATURES.map((f) => (
+            <label
+              key={f.code}
+              className={`flex items-start gap-2 rounded-xl border bg-white p-2 ${disabled ? "opacity-60" : "cursor-pointer hover:border-indigo-300"} border-slate-200`}
+            >
+              <input
+                type="checkbox"
+                data-testid={`${testIdPrefix}-${f.code}`}
+                checked={selectedFeatures.includes(f.code)}
+                disabled={disabled}
+                onChange={() => toggle(f.code)}
+                className="mt-0.5"
+              />
+              <span>
+                <strong className="block text-[11px] text-slate-900">{f.label}</strong>
+                <span className="text-[10px] text-slate-500">{f.description}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function AdminTeamTab({
   token,
   team,
@@ -668,20 +776,111 @@ export function AdminTeamTab({
   const [staffPassword, setStaffPassword] = useState("Operador@2026");
   const [staffRole, setStaffRole] = useState("1");
   const [staffModules, setStaffModules] = useState<string[]>(getStoreRoleDefaultModules(1));
+  const [staffFeatures, setStaffFeatures] = useState<string[]>(
+    deriveDefaultFeaturesFromModules(getStoreRoleDefaultModules(1), 1)
+  );
+  const [staffProfileId, setStaffProfileId] = useState("");
   const [editingUser, setEditingUser] = useState<ManagedUserDto | null>(null);
   const [editModules, setEditModules] = useState<string[]>([]);
+  const [editFeatures, setEditFeatures] = useState<string[]>([]);
+  const [editProfileId, setEditProfileId] = useState("");
   const [editIsActive, setEditIsActive] = useState(true);
   const [resettingUser, setResettingUser] = useState<ManagedUserDto | null>(null);
   const [resetNewPass, setResetNewPass] = useState("Pitako@2026");
   const [deletingUser, setDeletingUser] = useState<ManagedUserDto | null>(null);
+  const [specialProfiles, setSpecialProfiles] = useState<SpecialPermissionProfileDto[]>([]);
+  const [profileBuilderOpen, setProfileBuilderOpen] = useState(false);
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
+  const [profileName, setProfileName] = useState("");
+  const [profileDesc, setProfileDesc] = useState("");
+  const [profileFeatures, setProfileFeatures] = useState<string[]>(["nav:pedidos", "orders:view_live4", "orders:btn_refresh"]);
   const [teamPage, setTeamPage] = useState(1);
   const [busy, setBusy] = useState(false);
+
+  const loadSpecialProfiles = useCallback(async () => {
+    if (!token) return;
+    const res = await apiFetch<SpecialPermissionProfileDto[]>("/api/v1/store/special-permissions", {}, token);
+    if (res.ok && Array.isArray(res.data)) {
+      setSpecialProfiles(res.data);
+    }
+  }, [token]);
+
+  useEffect(() => {
+    void loadSpecialProfiles();
+  }, [loadSpecialProfiles]);
 
   const teamPagination = paginateItems(team, teamPage, LIST_PAGE_SIZE);
 
   function handleRoleChange(nextRoleStr: string) {
     setStaffRole(nextRoleStr);
-    setStaffModules(getStoreRoleDefaultModules(Number(nextRoleStr)));
+    const roleNum = Number(nextRoleStr);
+    const defs = getStoreRoleDefaultModules(roleNum);
+    setStaffModules(defs);
+    setStaffFeatures(deriveDefaultFeaturesFromModules(defs, roleNum));
+    setStaffProfileId("");
+  }
+
+  function applySpecialProfileToCreate(profileId: string) {
+    setStaffProfileId(profileId);
+    const found = specialProfiles.find((p) => p.id === profileId);
+    if (!found) return;
+    setStaffModules(found.allowedModules || []);
+    setStaffFeatures(found.allowedFeatures || []);
+  }
+
+  function applySpecialProfileToEdit(profileId: string) {
+    setEditProfileId(profileId);
+    const found = specialProfiles.find((p) => p.id === profileId);
+    if (!found) return;
+    setEditModules(found.allowedModules || []);
+    setEditFeatures(found.allowedFeatures || []);
+  }
+
+  async function handleSaveSpecialProfile(e: React.FormEvent) {
+    e.preventDefault();
+    if (!profileName.trim()) {
+      onNotify("Informe um nome para a permissão especial.");
+      return;
+    }
+    setBusy(true);
+    const res = await apiFetch<SpecialPermissionProfileDto>(
+      "/api/v1/store/special-permissions",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          id: editingProfileId,
+          name: profileName.trim(),
+          description: profileDesc.trim() || null,
+          allowedModules: [],
+          allowedFeatures: profileFeatures
+        })
+      },
+      token
+    );
+    setBusy(false);
+    if (res.ok) {
+      setProfileBuilderOpen(false);
+      setEditingProfileId(null);
+      setProfileName("");
+      setProfileDesc("");
+      setProfileFeatures(["nav:pedidos", "orders:view_live4", "orders:btn_refresh"]);
+      onNotify("Perfil de permissão especial salvo!");
+      await loadSpecialProfiles();
+    } else {
+      onNotify(res.errorMessage || "Erro ao salvar permissão especial.");
+    }
+  }
+
+  async function handleDeleteSpecialProfile(profileId: string) {
+    setBusy(true);
+    const res = await apiFetch(`/api/v1/store/special-permissions/${encodeURIComponent(profileId)}`, { method: "DELETE" }, token);
+    setBusy(false);
+    if (res.ok) {
+      onNotify("Permissão especial removida.");
+      await loadSpecialProfiles();
+    } else {
+      onNotify(res.errorMessage || "Erro ao excluir permissão especial.");
+    }
   }
 
   function toggleNewModule(code: string) {
@@ -694,10 +893,11 @@ export function AdminTeamTab({
 
   async function handleCreateStaff(e: React.FormEvent) {
     e.preventDefault();
-    if (staffModules.length === 0) {
-      onNotify("Selecione pelo menos um módulo de acesso para o usuário.");
+    if (staffModules.length === 0 && staffFeatures.length === 0) {
+      onNotify("Selecione pelo menos um módulo ou aba especial para o usuário.");
       return;
     }
+    const roleNum = Number(staffRole);
     setBusy(true);
     const res = await apiFetch(
       "/api/v1/store/users",
@@ -707,8 +907,9 @@ export function AdminTeamTab({
           fullName: staffName,
           email: staffEmail,
           password: staffPassword,
-          role: Number(staffRole),
-          allowedModules: staffModules
+          role: roleNum,
+          allowedModules: staffModules,
+          allowedFeatures: roleNum === 1 ? ALL_STORE_SPECIAL_FEATURE_CODES : staffFeatures
         })
       },
       token
@@ -717,6 +918,7 @@ export function AdminTeamTab({
     if (res.ok) {
       setStaffName("");
       setStaffEmail("");
+      setStaffProfileId("");
       onNotify("Usuário da loja cadastrado com permissões definidas!");
       await onReload();
     } else onNotify(res.errorMessage || "Erro ao criar usuário.");
@@ -725,6 +927,7 @@ export function AdminTeamTab({
   async function handleSaveUserPermissions(e: React.FormEvent) {
     e.preventDefault();
     if (!editingUser) return;
+    const isAdminUser = editingUser.roleCode === 1 || editingUser.role === "Administrator";
     setBusy(true);
     const res = await apiFetch(
       `/api/v1/store/users/${editingUser.id}/permissions`,
@@ -732,6 +935,7 @@ export function AdminTeamTab({
         method: "PUT",
         body: JSON.stringify({
           allowedModules: editModules,
+          allowedFeatures: isAdminUser ? ALL_STORE_SPECIAL_FEATURE_CODES : editFeatures,
           isActive: editIsActive
         })
       },
@@ -787,8 +991,129 @@ export function AdminTeamTab({
   }
 
   return (
-    <div className="grid gap-6 lg:grid-cols-3">
-      <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2">
+    <div className="space-y-6">
+      {/* Builder de Permissões Especiais da Loja */}
+      <section className="space-y-3 rounded-2xl border border-indigo-200 bg-white p-5 shadow-sm" data-testid="special-permissions-section">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
+              <Sliders className="h-4 w-4 text-indigo-600" /> Permissões Especiais da Loja ({specialProfiles.length})
+            </h3>
+            <p className="text-[11px] font-medium text-slate-500">
+              Crie perfis personalizados escolhendo exatamente quais abas do menu superior, Status da Loja e filtros/botões da tela de Pedidos cada funcionário pode ver.
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="new-special-permission-btn"
+            onClick={() => {
+              setProfileBuilderOpen((v) => !v);
+              setEditingProfileId(null);
+              setProfileName("");
+              setProfileDesc("");
+              setProfileFeatures(["nav:pedidos", "orders:view_live4", "orders:btn_refresh"]);
+            }}
+            style={{ backgroundColor: "var(--store-primary)" }}
+            className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold text-white shadow-sm"
+          >
+            <Plus className="h-3.5 w-3.5" /> {profileBuilderOpen ? "Fechar Criador" : "Nova Permissão Especial"}
+          </button>
+        </div>
+
+        {specialProfiles.length > 0 && (
+          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {specialProfiles.map((prof) => (
+              <div key={prof.id} className="flex flex-col justify-between gap-2 rounded-xl border border-indigo-100 bg-indigo-50/40 p-3 text-xs">
+                <div>
+                  <strong className="text-sm text-slate-900">{prof.name}</strong>
+                  {prof.description && <p className="text-[11px] text-slate-600">{prof.description}</p>}
+                  <p className="mt-1 text-[10px] font-bold text-indigo-800">
+                    {prof.allowedFeatures.length} controles/abas habilitados
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => applySpecialProfileToCreate(prof.id)}
+                    className="rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-indigo-700"
+                  >
+                    Aplicar no Novo Usuário
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileBuilderOpen(true);
+                      setEditingProfileId(prof.id);
+                      setProfileName(prof.name);
+                      setProfileDesc(prof.description || "");
+                      setProfileFeatures(prof.allowedFeatures || []);
+                    }}
+                    className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-bold text-slate-700"
+                  >
+                    Editar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteSpecialProfile(prof.id)}
+                    className="rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[11px] font-bold text-rose-700"
+                  >
+                    Excluir
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {profileBuilderOpen && (
+          <form onSubmit={handleSaveSpecialProfile} className="space-y-3 rounded-2xl border border-indigo-300 bg-slate-50 p-4 text-xs">
+            <div className="grid gap-2 sm:grid-cols-2">
+              <input
+                value={profileName}
+                onChange={(e) => setProfileName(e.target.value)}
+                required
+                data-testid="special-profile-name-input"
+                placeholder="Nome da permissão (ex: Caixa Pedidos Restrito)"
+                className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold"
+              />
+              <input
+                value={profileDesc}
+                onChange={(e) => setProfileDesc(e.target.value)}
+                placeholder="Descrição opcional (ex: Apenas Frente de Caixa + Kanban 4 Colunas)"
+                className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs"
+              />
+            </div>
+
+            <SpecialFeaturesChecklist
+              selectedFeatures={profileFeatures}
+              onChange={setProfileFeatures}
+              testIdPrefix="profile-feature"
+            />
+
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="submit"
+                disabled={busy}
+                data-testid="save-special-profile-btn"
+                style={{ backgroundColor: "var(--store-primary)" }}
+                className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
+              >
+                <Check className="h-3.5 w-3.5" /> {busy ? "Salvando..." : editingProfileId ? "Atualizar Permissão Especial" : "Salvar Permissão Especial"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setProfileBuilderOpen(false)}
+                className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700"
+              >
+                Cancelar
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
+
+      <div className="grid gap-6 lg:grid-cols-3">
+        <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
             <Users className="h-4 w-4" /> Equipe & Permissões da Loja ({team.length})
@@ -814,6 +1139,12 @@ export function AdminTeamTab({
                     onClick={() => {
                       setEditingUser(u);
                       setEditModules(u.allowedModules || []);
+                      setEditFeatures(
+                        u.allowedFeatures && u.allowedFeatures.length > 0
+                          ? u.allowedFeatures
+                          : deriveDefaultFeaturesFromModules(u.allowedModules || [], u.roleCode ?? u.role)
+                      );
+                      setEditProfileId("");
                       setEditIsActive(u.isActive);
                       setResettingUser(null);
                       setDeletingUser(null);
@@ -925,6 +1256,30 @@ export function AdminTeamTab({
                 </label>
               ))}
             </div>
+            {editingUser.roleCode !== 1 && editingUser.role !== "Administrator" && (
+              <div className="space-y-2 pt-1">
+                {specialProfiles.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-indigo-950">Aplicar Permissão Especial:</span>
+                    <select
+                      value={editProfileId}
+                      onChange={(e) => applySpecialProfileToEdit(e.target.value)}
+                      className="rounded-xl border border-indigo-200 bg-white px-2.5 py-1.5 text-xs font-semibold"
+                    >
+                      <option value="">Selecionar perfil salvo...</option>
+                      {specialProfiles.map((p) => (
+                        <option key={p.id} value={p.id}>{p.name}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <SpecialFeaturesChecklist
+                  selectedFeatures={editFeatures}
+                  onChange={setEditFeatures}
+                  testIdPrefix="edit-user-feature"
+                />
+              </div>
+            )}
             <button
               type="submit"
               disabled={busy}
@@ -1037,7 +1392,7 @@ export function AdminTeamTab({
               Todos
             </button>
           </div>
-          <div className="max-h-52 space-y-1.5 overflow-y-auto pr-1">
+          <div className="max-h-44 space-y-1.5 overflow-y-auto pr-1">
             {STORE_PERMISSION_MODULES.map((m) => (
               <label key={m.code} className="flex items-start gap-2 rounded-lg bg-white px-2.5 py-1.5 ring-1 ring-slate-200">
                 <input
@@ -1054,10 +1409,40 @@ export function AdminTeamTab({
             ))}
           </div>
         </div>
+        {staffRole !== "1" ? (
+          <div className="space-y-2">
+            {specialProfiles.length > 0 && (
+              <div>
+                <label className="mb-1 block font-bold text-indigo-950">Aplicar Permissão Especial (Opcional)</label>
+                <select
+                  value={staffProfileId}
+                  onChange={(e) => applySpecialProfileToCreate(e.target.value)}
+                  data-testid="create-user-special-profile-select"
+                  className="w-full rounded-xl border border-indigo-200 bg-white px-3 py-2 font-semibold"
+                >
+                  <option value="">Personalizar manualmente abaixo...</option>
+                  {specialProfiles.map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <SpecialFeaturesChecklist
+              selectedFeatures={staffFeatures}
+              onChange={setStaffFeatures}
+              testIdPrefix="create-user-feature"
+            />
+          </div>
+        ) : (
+          <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] font-semibold text-emerald-900">
+            Administrador possui acesso total a todas as abas, Status da Loja e controles de Pedidos/Salão.
+          </p>
+        )}
         <button type="submit" disabled={busy} style={{ backgroundColor: "var(--store-primary)" }} className="w-full rounded-xl py-2.5 text-sm font-bold text-white disabled:opacity-50">
           {busy ? "Cadastrando..." : "Cadastrar Usuário"}
         </button>
       </form>
+      </div>
     </div>
   );
 }

@@ -382,6 +382,8 @@ public static class PitakoOperationsEndpoints
         {
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.DiningHall, PermissionAction.Edit, ct);
             if (err is not null) return err;
+            if (user!.EstablishmentRole != EstablishmentRole.Administrator)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Dining.AdminOnlyConfig", "Apenas o Administrador da loja pode alterar a gorjeta das mesas."));
 
             var saved = await DiningServiceChargeConfigHelper.SaveAsync(
                 settingRepo,
@@ -424,6 +426,8 @@ public static class PitakoOperationsEndpoints
         {
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.DiningHall, PermissionAction.Edit, ct);
             if (err is not null) return err;
+            if (user!.EstablishmentRole != EstablishmentRole.Administrator)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Dining.AdminOnlyConfig", "Apenas o Administrador da loja pode alterar o chamado nas mesas."));
 
             var saved = await DiningWaiterCallConfigHelper.SaveAsync(
                 settingRepo,
@@ -723,11 +727,22 @@ public static class PitakoOperationsEndpoints
             var res = await qrSvc.AddCatalogProductAsync(sessRes.Value.Session.SessionToken, req.ProductId.Value, req.VariationId, req.Modifiers, req.Quantity, req.Notes, ct);
             if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
 
+            var waiterCfg = await DiningWaiterCallConfigHelper.LoadAsync(settingRepo, tenant.Id, ct);
             return Results.Ok(new
             {
                 sessionToken = res.Value.Session.SessionToken,
                 tableCode = res.Value.Table.TableCode,
-                tab = ToTabDto(res.Value.OpenTab)
+                tab = ToTabDto(res.Value.OpenTab),
+                waiterCallConfig = new
+                {
+                    enabled = waiterCfg.Enabled,
+                    staffLabel = waiterCfg.StaffLabel
+                },
+                serviceChargeConfig = new
+                {
+                    enabled = serviceChargeCfg.Enabled,
+                    percent = serviceChargeCfg.Percent
+                }
             });
         });
     }
@@ -1028,6 +1043,11 @@ public static class PitakoOperationsEndpoints
             IOrderRepository orderRepo,
             OrderManagementService orderSvc,
             CatalogManagementService catalogSvc,
+            IDiningTabRepository tabRepo,
+            IDiningTableRepository tableRepo,
+            IQrTableSessionRepository sessionRepo,
+            IWaiterCallRepository callRepo,
+            IClock clock,
             IInventoryOrderDeductionService inventoryDeduction,
             HttpContext http,
             CancellationToken ct) =>
@@ -1066,6 +1086,18 @@ public static class PitakoOperationsEndpoints
                             if (restoreItems.Count > 0)
                                 await catalogSvc.RestoreCatalogStockAsync(restoreItems, ct);
                         }
+
+                        await SyncCancelledOrderWithDiningTableAsync(
+                            cancelOrderRes.Value,
+                            reason,
+                            user!.Id,
+                            tabRepo,
+                            tableRepo,
+                            orderRepo,
+                            sessionRepo,
+                            callRepo,
+                            clock,
+                            ct);
 
                         return Results.Ok(new
                         {
@@ -1866,6 +1898,143 @@ public static class PitakoOperationsEndpoints
         }
     }
 
+    internal static async Task SyncCancelledOrderWithDiningTableAsync(
+        Order cancelledOrder,
+        string reason,
+        Guid actorUserId,
+        IDiningTabRepository tabRepo,
+        IDiningTableRepository tableRepo,
+        IOrderRepository orderRepo,
+        IQrTableSessionRepository sessionRepo,
+        IWaiterCallRepository callRepo,
+        IClock clock,
+        CancellationToken ct)
+    {
+        if (cancelledOrder.Channel is not (OrderChannel.QrCodeTable or OrderChannel.TableWaiter))
+            return;
+
+        var openTabs = await tabRepo.ListOpenTabsAsync(ct);
+        if (openTabs.Count == 0)
+            return;
+
+        DiningTab? matchedSummary = null;
+        DiningTable? matchedTable = null;
+
+        foreach (var t in openTabs)
+        {
+            if (!string.IsNullOrWhiteSpace(cancelledOrder.IdempotencyKey) &&
+                (string.Equals(cancelledOrder.IdempotencyKey, $"ss-QrCodeTable-{t.TabCode}", StringComparison.OrdinalIgnoreCase) ||
+                 cancelledOrder.IdempotencyKey.StartsWith($"ss-QrCodeTable-{t.TabCode}-", StringComparison.OrdinalIgnoreCase) ||
+                 cancelledOrder.IdempotencyKey.StartsWith($"ss-TableWaiter-{t.TabCode}-", StringComparison.OrdinalIgnoreCase)))
+            {
+                matchedSummary = t;
+                matchedTable = t.DiningTableId.HasValue ? await tableRepo.FindByIdAsync(t.DiningTableId.Value, ct) : null;
+                break;
+            }
+        }
+
+        if (matchedSummary is null && !string.IsNullOrWhiteSpace(cancelledOrder.DeliveryAddressSummary))
+        {
+            foreach (var t in openTabs)
+            {
+                if (!t.DiningTableId.HasValue) continue;
+                var tbl = await tableRepo.FindByIdAsync(t.DiningTableId.Value, ct);
+                if (tbl is not null &&
+                    string.Equals(cancelledOrder.DeliveryAddressSummary.Trim(), $"Mesa {tbl.TableCode}", StringComparison.OrdinalIgnoreCase))
+                {
+                    matchedSummary = t;
+                    matchedTable = tbl;
+                    break;
+                }
+            }
+        }
+
+        if (matchedSummary is null)
+            return;
+
+        var trackedTab = await tabRepo.FindByIdAsync(matchedSummary.Id, ct);
+        if (trackedTab is null || trackedTab.Status is DiningTabStatus.Closed or DiningTabStatus.Cancelled)
+            return;
+
+        var utcNow = clock.UtcNow;
+        var cancelReason = string.IsNullOrWhiteSpace(reason) ? "Pedido cancelado no painel" : reason.Trim();
+
+        foreach (var ordItem in cancelledOrder.Items)
+        {
+            var titleTrim = (ordItem.ItemTitle ?? string.Empty).Trim();
+            var matchItem = trackedTab.Items
+                .FirstOrDefault(i =>
+                    i.Status != DiningTabItemStatus.Cancelled &&
+                    ordItem.ProductId.HasValue &&
+                    i.ProductId == ordItem.ProductId &&
+                    i.Quantity == ordItem.Quantity &&
+                    string.Equals(i.ItemTitle.Trim(), titleTrim, StringComparison.OrdinalIgnoreCase))
+                ?? trackedTab.Items.FirstOrDefault(i =>
+                    i.Status != DiningTabItemStatus.Cancelled &&
+                    i.Quantity == ordItem.Quantity &&
+                    string.Equals(i.ItemTitle.Trim(), titleTrim, StringComparison.OrdinalIgnoreCase))
+                ?? trackedTab.Items.FirstOrDefault(i =>
+                    i.Status != DiningTabItemStatus.Cancelled &&
+                    string.Equals(i.ItemTitle.Trim(), titleTrim, StringComparison.OrdinalIgnoreCase));
+
+            if (matchItem is not null)
+            {
+                trackedTab.CancelItem(matchItem.Id, cancelReason, actorUserId, utcNow);
+            }
+        }
+
+        var remainingActiveItems = trackedTab.Items.Count(i => i.Status != DiningTabItemStatus.Cancelled);
+        var recentOrders = await orderRepo.ListRecentAllAsync(250, ct);
+        var linkedTableCode = matchedTable?.TableCode;
+        var hasOtherActiveOrder = recentOrders.Any(o =>
+            o.Id != cancelledOrder.Id &&
+            o.Status != OrderStatus.Cancelled &&
+            o.PlacedAtUtc >= trackedTab.OpenedAtUtc.AddMinutes(-2) &&
+            ((o.IdempotencyKey != null &&
+              (string.Equals(o.IdempotencyKey, $"ss-QrCodeTable-{trackedTab.TabCode}", StringComparison.OrdinalIgnoreCase) ||
+               o.IdempotencyKey.StartsWith($"ss-QrCodeTable-{trackedTab.TabCode}-", StringComparison.OrdinalIgnoreCase) ||
+               o.IdempotencyKey.StartsWith($"ss-TableWaiter-{trackedTab.TabCode}-", StringComparison.OrdinalIgnoreCase))) ||
+             (!string.IsNullOrWhiteSpace(linkedTableCode) &&
+              o.Channel is OrderChannel.QrCodeTable or OrderChannel.TableWaiter &&
+              string.Equals(o.DeliveryAddressSummary?.Trim(), $"Mesa {linkedTableCode}", StringComparison.OrdinalIgnoreCase))));
+
+        if (remainingActiveItems == 0 && !hasOtherActiveOrder && trackedTab.PaidAmount.Amount == 0m)
+        {
+            DiningTable? trackedTable = trackedTab.DiningTableId.HasValue
+                ? await tableRepo.FindByIdAsync(trackedTab.DiningTableId.Value, ct)
+                : null;
+            trackedTab.CancelWithoutConsumption(actorUserId, trackedTable, utcNow);
+            await tabRepo.SaveChangesAsync(ct);
+
+            if (trackedTable is not null)
+            {
+                var activeSess = await sessionRepo.FindActiveByTableAsync(trackedTable.Id, ct);
+                if (activeSess is not null)
+                {
+                    activeSess.Close(utcNow);
+                    await sessionRepo.SaveChangesAsync(ct);
+                }
+            }
+
+            var pendingCalls = (await callRepo.ListPendingAsync(ct))
+                .Where(c => c.DiningTabId == trackedTab.Id || (trackedTable is not null && c.DiningTableId == trackedTable.Id))
+                .ToList();
+            if (pendingCalls.Count > 0)
+            {
+                foreach (var pc in pendingCalls)
+                {
+                    var trackedCall = await callRepo.FindByIdAsync(pc.Id, ct);
+                    trackedCall?.Complete(actorUserId, utcNow);
+                }
+                await callRepo.SaveChangesAsync(ct);
+            }
+        }
+        else
+        {
+            await tabRepo.SaveChangesAsync(ct);
+        }
+    }
+
     public sealed record PdvSoldProductCountReq(Guid ProductId, int Quantity, Guid? VariationId = null);
     public sealed record CancelPdvSaleReq(string? Reason = null);
     public sealed record PdvSaleSnapshotItemDto(
@@ -2029,6 +2198,7 @@ public static class PitakoOperationsEndpoints
                     o.PlacedAtUtc,
                     o.CompletedAtUtc,
                     o.CancelledAtUtc,
+                    cancellationReason = o.CancellationReason,
                     items = o.Items.Select(i => new { i.Id, i.ItemTitle, i.CustomizationSummaryText, i.Quantity, lineSubtotal = i.LineSubtotal.Amount, i.CustomerNotes })
                 };
             }));

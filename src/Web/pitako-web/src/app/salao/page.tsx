@@ -80,12 +80,14 @@ interface CatalogSimpleProd {
 export default function DiningHallPage() {
   const [token, setToken] = useState("");
   const [slug, setSlug] = useState("acai-demo");
+  const [isDetached, setIsDetached] = useState(false);
   const [sectors, setSectors] = useState<SectorDto[]>([]);
   const [tables, setTables] = useState<TableDto[]>([]);
   const [openTabs, setOpenTabs] = useState<TabDto[]>([]);
   const [waiterCalls, setWaiterCalls] = useState<WaiterCallDto[]>([]);
   const [catalogProds, setCatalogProds] = useState<CatalogSimpleProd[]>([]);
   const [storeBrandMeta, setStoreBrandMeta] = useState<{ storeName?: string; logoUrl?: string | null } | null>(null);
+  const [isStoreAdmin, setIsStoreAdmin] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
 
   const [selectedTabId, setSelectedTabId] = useState<string>("");
@@ -157,10 +159,15 @@ export default function DiningHallPage() {
         storeSlug?: string | null;
         storeBranding?: { storeName?: string; logoUrl?: string | null } | null;
       }>("/api/v1/dining/overview", {}, session.accessToken);
-      const [ovRes, catRes] = await Promise.all([
+      const [ovRes, catRes, meRes] = await Promise.all([
         ovResPromise,
-        apiFetch<{ products: CatalogSimpleProd[] }>("/api/v1/catalog/products", {}, session.accessToken)
+        apiFetch<{ products: CatalogSimpleProd[] }>("/api/v1/catalog/products", {}, session.accessToken),
+        apiFetch<{ establishmentRole?: number | string }>("/api/v1/auth/me", {}, session.accessToken)
       ]);
+      if (meRes.ok && meRes.data) {
+        const rv = meRes.data.establishmentRole;
+        setIsStoreAdmin(rv === 1 || String(rv ?? "").toLowerCase() === "administrator");
+      }
 
       if (ovRes.ok && ovRes.data) {
         if (ovRes.data.storeSlug) setSlug(ovRes.data.storeSlug);
@@ -199,6 +206,12 @@ export default function DiningHallPage() {
     }
 
     if (catRes.ok && catRes.data) setCatalogProds(catRes.data.products || []);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const sp = new URLSearchParams(window.location.search);
+    setIsDetached(sp.get("detached") === "1");
   }, []);
 
   useEffect(() => {
@@ -576,20 +589,38 @@ export default function DiningHallPage() {
   const originUrl = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
 
   return (
-    <StoreBrandShell activeSection="/salao" wideLayout>
+    <StoreBrandShell activeSection="/salao" wideLayout hideTopHeader={isDetached}>
       <StorePageHeader
         icon={<UtensilsCrossed className="h-6 w-6" />}
         title="Salão, Mesas, Comandas."
         subtitle="Reservas sem conflito, transferência de mesas, divisão exata em centavos e autoatendimento por QR Code."
         rightSlot={
-          <button
-            type="button"
-            onClick={reloadAll}
-            style={{ backgroundColor: "var(--store-primary)" }}
-            className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-white shadow-sm"
-          >
-            <RefreshCw className="h-3.5 w-3.5" /> Atualizar Salão
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {isDetached && (
+              <button
+                type="button"
+                data-testid="salao-detached-exit-btn"
+                onClick={() => {
+                  if (typeof window !== "undefined") {
+                    const url = new URL(window.location.href);
+                    url.searchParams.delete("detached");
+                    window.location.href = url.toString();
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                Exibir Menu Completo
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={reloadAll}
+              style={{ backgroundColor: "var(--store-primary)" }}
+              className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-white shadow-sm"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Atualizar Salão
+            </button>
+          </div>
         }
       />
 
@@ -849,8 +880,10 @@ export default function DiningHallPage() {
           )}
         </div>
 
-        {/* Coluna Lateral: Chamado Mesa, Gorjeta Opcional, Abrir Comanda, Setor, Mesa, Reserva */}
+        {/* Coluna Lateral: Chamado Mesa (Admin), Gorjeta Opcional (Admin), Abrir Comanda, Setor, Mesa, Reserva */}
         <div className="space-y-5 text-xs">
+          {isStoreAdmin && (
+          <>
           <form onSubmit={handleSaveWaiterCallConfig} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
             <div className="flex items-center justify-between gap-2">
               <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
@@ -947,6 +980,8 @@ export default function DiningHallPage() {
               {savingServiceCfg ? "Salvando..." : "Salvar Regra de Gorjeta"}
             </button>
           </form>
+          </>
+          )}
 
           <form onSubmit={handleOpenTab} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-2.5">
             <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900"><Plus className="h-4 w-4" /> Abrir Nova Comanda</h3>

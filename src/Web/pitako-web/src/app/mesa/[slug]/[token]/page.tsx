@@ -120,6 +120,10 @@ export default function QrTableSelfServicePage({ params }: { params: { slug: str
       method: "POST",
       body: JSON.stringify({ callType, notes: label })
     });
+    if (!res.ok && res.status === 409) {
+      await loadTableData();
+      return;
+    }
     setFeedback(res.ok ? `Chamado enviado ao salão: ${label}.` : res.errorMessage || "Erro ao chamar garçom.");
   }
 
@@ -141,7 +145,15 @@ export default function QrTableSelfServicePage({ params }: { params: { slug: str
       })
     });
     if (!res.ok || !res.data) throw new Error(res.errorMessage || "Não foi possível lançar na mesa.");
-    setSummary(res.data);
+    setSummary((prev) =>
+      res.data
+        ? {
+            ...res.data,
+            waiterCallConfig: res.data.waiterCallConfig ?? prev?.waiterCallConfig,
+            serviceChargeConfig: res.data.serviceChargeConfig ?? prev?.serviceChargeConfig
+          }
+        : prev
+    );
     setModalProduct(null);
     setFeedback("Pedido enviado direto para sua mesa e cozinha!");
   }
@@ -198,7 +210,7 @@ export default function QrTableSelfServicePage({ params }: { params: { slug: str
               </div>
             </div>
             <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
-              {(summary?.waiterCallConfig?.enabled ?? true) && (
+              {summary?.waiterCallConfig?.enabled === true && (
                 <button
                   type="button"
                   data-testid="mesa-call-waiter-btn"
@@ -214,7 +226,7 @@ export default function QrTableSelfServicePage({ params }: { params: { slug: str
                 data-testid="mesa-request-bill-btn"
                 onClick={() => setRequestBillOpen(true)}
                 style={{ backgroundColor: "var(--store-accent)" }}
-                className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-bold text-white sm:px-4 ${(summary?.waiterCallConfig?.enabled ?? true) ? "" : "col-span-2"}`}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-bold text-white sm:px-4 ${summary?.waiterCallConfig?.enabled === true ? "" : "col-span-2"}`}
               >
                 <Receipt className="h-4 w-4 shrink-0" /> Pedir a Conta
               </button>
