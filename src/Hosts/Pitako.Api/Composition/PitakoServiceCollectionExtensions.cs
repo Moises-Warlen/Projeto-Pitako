@@ -1044,7 +1044,34 @@ public static class PitakoServiceCollectionExtensions
 
         var database = uri.AbsolutePath.TrimStart('/');
         var port = uri.Port > 0 ? uri.Port : 5432;
+        var sslMode = "Require";
+        var query = uri.Query;
+        if (!string.IsNullOrWhiteSpace(query))
+        {
+            foreach (var part in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var kv = part.Split('=', 2);
+                if (kv.Length == 2 && string.Equals(kv[0], "sslmode", StringComparison.OrdinalIgnoreCase))
+                {
+                    var v = Uri.UnescapeDataString(kv[1]).Trim().ToLowerInvariant();
+                    sslMode = v switch
+                    {
+                        "disable" => "Disable",
+                        "allow" => "Allow",
+                        "prefer" => "Prefer",
+                        "require" => "Require",
+                        "verify-ca" => "VerifyCA",
+                        "verify-full" => "VerifyFull",
+                        _ => sslMode
+                    };
+                }
+            }
+        }
+        else if (uri.Host is "localhost" or "127.0.0.1" or "postgres")
+        {
+            sslMode = "Prefer";
+        }
 
-        return $"Host={uri.Host};Port={port};Database={database};Username={username};Password={password};SSL Mode=Require;Trust Server Certificate=true;";
+        return $"Host={uri.Host};Port={port};Database={database};Username={username};Password={password};SSL Mode={sslMode};Trust Server Certificate=true;";
     }
 }

@@ -49,7 +49,7 @@ services:
       ASPNETCORE_ENVIRONMENT: Production
       PORT: "10000"
       DatabaseProvider: PostgreSql
-      DATABASE_URL: postgresql://${POSTGRES_USER:-pitako}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-pitako}
+      ConnectionStrings__PitakoPostgres: Host=postgres;Port=5432;Database=${POSTGRES_DB:-pitako};Username=${POSTGRES_USER:-pitako};Password=${POSTGRES_PASSWORD};SSL Mode=Disable;
       JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:?Defina JWT_SIGNING_KEY (>=32 chars)}
       DATA_ENCRYPTION_PASSPHRASE: ${DATA_ENCRYPTION_PASSPHRASE:?Defina DATA_ENCRYPTION_PASSPHRASE}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-https://projeto-pitako.vercel.app}
