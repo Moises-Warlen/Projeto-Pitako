@@ -1,0 +1,128 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: pitako_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-pitako}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no ambiente}
+      POSTGRES_DB: ${POSTGRES_DB:-pitako}
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=256MB"
+      - "-c"
+      - "effective_cache_size=512MB"
+      - "-c"
+      - "work_mem=4MB"
+      - "-c"
+      - "maintenance_work_mem=64MB"
+      - "-c"
+      - "max_connections=80"
+    volumes:
+      - pitako_pgdata:/var/lib/postgresql/data
+      - ./deploy/vps/init-dbs.sql:/docker-entrypoint-initdb.d/01-init-dbs.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-pitako} -d ${POSTGRES_DB:-pitako}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - pitako_internal
+    deploy:
+      resources:
+        limits:
+          memory: 450M
+
+  pitako-api:
+    image: ${PITAKO_API_IMAGE:-ghcr.io/moises-warlen/projeto-pitako-api:latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: pitako_api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      PORT: "10000"
+      DatabaseProvider: PostgreSql
+      DATABASE_URL: postgresql://${POSTGRES_USER:-pitako}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-pitako}
+      JWT_SIGNING_KEY: ${JWT_SIGNING_KEY:?Defina JWT_SIGNING_KEY (>=32 chars)}
+      DATA_ENCRYPTION_PASSPHRASE: ${DATA_ENCRYPTION_PASSPHRASE:?Defina DATA_ENCRYPTION_PASSPHRASE}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-https://projeto-pitako.vercel.app}
+      BOOTSTRAP_MASTER_EMAIL: ${BOOTSTRAP_MASTER_EMAIL:-master@pitako.com.br}
+      BOOTSTRAP_MASTER_PASSWORD: ${BOOTSTRAP_MASTER_PASSWORD:?Defina BOOTSTRAP_MASTER_PASSWORD}
+      PITAKO_WA_BRIDGE_URL: http://evolution-api:8080
+      PITAKO_WA_BRIDGE_APIKEY: ${EVOLUTION_API_KEY:?Defina EVOLUTION_API_KEY}
+      DOTNET_GCHeapHardLimit: "0x1C000000"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "curl -fsS http://127.0.0.1:10000/health | grep -q '\"database\":\"reachable\"' || exit 1"
+        ]
+      interval: 30s
+      timeout: 8s
+      retries: 5
+      start_period: 40s
+    networks:
+      - pitako_internal
+      - pitako_net
+    deploy:
+      resources:
+        limits:
+          memory: 550M
+
+  evolution-api:
+    image: atendai/evolution-api:v2.2.3
+    container_name: pitako_evolution_api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SERVER_URL: ${EVOLUTION_PUBLIC_URL:-https://wa.seudominio.com.br}
+      AUTHENTICATION_API_KEY: ${EVOLUTION_API_KEY:?Defina EVOLUTION_API_KEY}
+      DATABASE_ENABLED: "true"
+      DATABASE_PROVIDER: postgresql
+      DATABASE_CONNECTION_URI: postgresql://${POSTGRES_USER:-pitako}:${POSTGRES_PASSWORD}@postgres:5432/evolution?schema=public
+      DATABASE_CONNECTION_CLIENT_NAME: pitako_evolution
+      DATABASE_SAVE_DATA_INSTANCE: "true"
+      DATABASE_SAVE_DATA_NEW_MESSAGE: "true"
+      DATABASE_SAVE_MESSAGE_UPDATE: "true"
+      DATABASE_SAVE_DATA_CONTACTS: "true"
+      DATABASE_SAVE_DATA_CHATS: "true"
+      DATABASE_SAVE_DATA_LABELS: "false"
+      DATABASE_SAVE_DATA_HISTORIC: "false"
+      CACHE_REDIS_ENABLED: "false"
+      CACHE_LOCAL_ENABLED: "true"
+      DEL_INSTANCE: "false"
+      LOG_LEVEL: ERROR
+    volumes:
+      - evolution_instances:/evolution/instances
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/ >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 8s
+      retries: 5
+      start_period: 30s
+    networks:
+      - pitako_internal
+      - pitako_net
+    deploy:
+      resources:
+        limits:
+          memory: 450M
+
+volumes:
+  pitako_pgdata:
+  evolution_instances:
+
+networks:
+  pitako_internal:
+    driver: bridge
+  pitako_net:
+    external: true

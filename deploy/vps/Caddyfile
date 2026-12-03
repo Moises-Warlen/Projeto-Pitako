@@ -1,0 +1,14 @@
+{$API_DOMAIN} {
+	encode gzip zstd
+	reverse_proxy pitako-api:10000
+}
+
+{$PORTAINER_DOMAIN} {
+	encode gzip zstd
+	reverse_proxy portainer:9000
+}
+
+{$STATUS_DOMAIN} {
+	encode gzip zstd
+	reverse_proxy uptime-kuma:3001
+}

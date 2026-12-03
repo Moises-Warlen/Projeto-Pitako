@@ -1,0 +1,65 @@
+services:
+  portainer:
+    image: portainer/portainer-ce:lts
+    container_name: pitako_portainer
+    restart: unless-stopped
+    command: -H unix:///var/run/docker.sock
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - portainer_data:/data
+    ports:
+      - "127.0.0.1:9000:9000"
+    networks:
+      - pitako_net
+    deploy:
+      resources:
+        limits:
+          memory: 120M
+
+  uptime-kuma:
+    image: louislam/uptime-kuma:1
+    container_name: pitako_uptime_kuma
+    restart: unless-stopped
+    volumes:
+      - uptime_kuma_data:/app/data
+    ports:
+      - "127.0.0.1:3001:3001"
+    networks:
+      - pitako_net
+    deploy:
+      resources:
+        limits:
+          memory: 180M
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: pitako_caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?Defina API_DOMAIN}
+      PORTAINER_DOMAIN: ${PORTAINER_DOMAIN:?Defina PORTAINER_DOMAIN}
+      STATUS_DOMAIN: ${STATUS_DOMAIN:?Defina STATUS_DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - pitako_net
+    deploy:
+      resources:
+        limits:
+          memory: 100M
+
+volumes:
+  portainer_data:
+  uptime_kuma_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  pitako_net:
+    external: true
