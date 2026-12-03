@@ -349,10 +349,8 @@ export default function PdvPage() {
   // Auto-read scale status from store configuration (/integracoes)
   const [scaleStatus, setScaleStatus] = useState<ScaleAutoReadDto | null>(null);
 
-  // Basket, discount, consumer CPF & payment
+  // Basket, coupon-only discount, consumer CPF & payment
   const [basket, setBasket] = useState<BasketLine[]>([]);
-  const [discountMode, setDiscountMode] = useState<"amount" | "percent">("amount");
-  const [discountStr, setDiscountStr] = useState("0");
   const [couponCodeInput, setCouponCodeInput] = useState("");
   const [appliedCoupon, setAppliedCoupon] = useState<{
     code: string;
@@ -407,7 +405,7 @@ export default function PdvPage() {
 
   const [msg, setMsg] = useState<{ type: "ok" | "err" | "info"; text: string } | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const discountInputRef = useRef<HTMLInputElement | null>(null);
+  const couponInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!msg || !authenticated) return;
@@ -425,18 +423,10 @@ export default function PdvPage() {
     [basket]
   );
 
-  const rawDiscountInput = useMemo(
-    () => Math.max(0, Number(discountStr.replace(",", ".")) || 0),
-    [discountStr]
-  );
-
   const discountVal = useMemo(() => {
-    if (discountMode === "percent") {
-      const pct = Math.min(100, rawDiscountInput);
-      return Number(((basketGross * pct) / 100).toFixed(2));
-    }
-    return Math.min(basketGross, Number(rawDiscountInput.toFixed(2)));
-  }, [discountMode, rawDiscountInput, basketGross]);
+    if (!appliedCoupon) return 0;
+    return Math.min(basketGross, Math.max(0, Number(appliedCoupon.calculatedDiscount.toFixed(2))));
+  }, [appliedCoupon, basketGross]);
 
   const basketNet = useMemo(
     () => Math.max(0, Number((basketGross - discountVal).toFixed(2))),
@@ -655,8 +645,8 @@ export default function PdvPage() {
 
   const shortcutActionsRef = useRef({
     focusDiscount: () => {
-      discountInputRef.current?.focus();
-      discountInputRef.current?.select();
+      couponInputRef.current?.focus();
+      couponInputRef.current?.select();
     },
     splitPayment: () => {
       setPayments((prev) => [...prev, { id: `pay-${Date.now()}`, method: 1, amount: "" }]);
@@ -916,7 +906,6 @@ export default function PdvPage() {
   function handleStartNewSale() {
     setLastReceipt(null);
     setBasket([]);
-    setDiscountStr("0");
     setAppliedCoupon(null);
     setCouponCodeInput("");
     setCouponFeedback(null);
@@ -930,6 +919,64 @@ export default function PdvPage() {
     setMsg({ type: "info", text: "Novo cupom iniciado." });
     setTimeout(() => searchInputRef.current?.focus(), 40);
   }
+
+  useEffect(() => {
+    if (!appliedCoupon) return;
+    if (basket.length === 0 || basketGross <= 0) {
+      setAppliedCoupon(null);
+      setCouponFeedback(null);
+      return;
+    }
+    let cancelled = false;
+    const code = appliedCoupon.code;
+    const timer = window.setTimeout(async () => {
+      try {
+        const cpfDigits = customerCpf.replace(/\D/g, "");
+        const res = await authedApi<{
+          couponCode: string;
+          description?: string | null;
+          calculatedDiscount: number;
+        }>("/api/v1/pdv/coupons/validate", {
+          method: "POST",
+          body: JSON.stringify({
+            couponCode: code,
+            basketGross,
+            customerIdentifier: cpfDigits || customerName.trim() || undefined,
+            items: basket.map((l) => ({
+              productId: l.productId ?? null,
+              categoryId: null,
+              lineSubtotal: l.total,
+            })),
+          }),
+        });
+        if (cancelled) return;
+        const nextDisc = Number(res.calculatedDiscount);
+        if (Math.abs(nextDisc - appliedCoupon.calculatedDiscount) > 0.009) {
+          setAppliedCoupon({
+            code: res.couponCode,
+            calculatedDiscount: nextDisc,
+            description: res.description ?? null,
+          });
+          setCouponFeedback({
+            type: "ok",
+            text: `Cupom ${res.couponCode} atualizado (-${brl(nextDisc)}).`,
+          });
+        }
+      } catch (err) {
+        if (cancelled) return;
+        setAppliedCoupon(null);
+        setCouponFeedback({
+          type: "err",
+          text: `Cupom ${code} removido: ${err instanceof Error ? err.message : "não atende às regras do pedido."}`,
+        });
+      }
+    }, 180);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [appliedCoupon, basket, basketGross, customerCpf, customerName, authedApi]);
 
   async function handleApplyPdvCoupon() {
     const code = couponCodeInput.trim().toUpperCase();
@@ -962,8 +1009,6 @@ export default function PdvPage() {
           })),
         }),
       });
-      setDiscountMode("amount");
-      setDiscountStr(Number(res.calculatedDiscount).toFixed(2));
       setAppliedCoupon({
         code: res.couponCode,
         calculatedDiscount: Number(res.calculatedDiscount),
@@ -989,8 +1034,6 @@ export default function PdvPage() {
     setAppliedCoupon(null);
     setCouponCodeInput("");
     setCouponFeedback(null);
-    setDiscountMode("amount");
-    setDiscountStr("0");
   }
 
   function handlePrintFirstCopy() {
@@ -1147,7 +1190,6 @@ export default function PdvPage() {
       });
 
       setBasket([]);
-      setDiscountStr("0");
       setAppliedCoupon(null);
       setCouponCodeInput("");
       setCouponFeedback(null);
@@ -1839,46 +1881,32 @@ export default function PdvPage() {
               </div>
             )}
 
-            {/* Totals & Discount (R$ / %) */}
+            {/* Totals & Coupon-only Discount (R$) */}
             <div className="mt-4 space-y-2.5 border-t border-slate-200 pt-3.5 text-xs">
               <div className="flex items-center justify-between text-slate-700">
                 <span className="font-semibold">Subtotal</span>
                 <span className="font-mono text-sm font-bold text-slate-900">{brl(basketGross)}</span>
               </div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="font-semibold text-slate-700">
-                  Desconto ({discountMode === "amount" ? "R$" : "%"})
-                  <kbd className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-500">
-                    F6
-                  </kbd>
-                </span>
-                <div className="flex items-center gap-2">
-                  <input
-                    ref={discountInputRef}
-                    value={discountStr}
-                    disabled={Boolean(appliedCoupon)}
-                    onChange={(e) => setDiscountStr(e.target.value)}
-                    className="w-24 rounded-lg border border-slate-300 px-2.5 py-1.5 text-right font-mono disabled:bg-slate-100 disabled:text-slate-600"
-                  />
-                  <button
-                    type="button"
-                    disabled={Boolean(appliedCoupon)}
-                    onClick={() => setDiscountMode((prev) => (prev === "amount" ? "percent" : "amount"))}
-                    className="rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1.5 font-bold text-violet-800 hover:bg-violet-100 disabled:opacity-50"
-                    title="Alternar desconto entre R$ e %"
+
+              {/* Desconto (R$) exclusivamente via cupom promocional válido */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-slate-700">
+                    Desconto (R$) · Somente Cupom
+                    <kbd className="ml-1.5 rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
+                      F6
+                    </kbd>
+                  </span>
+                  <span
+                    data-testid="pdv-discount-value"
+                    className="font-mono text-sm font-extrabold text-emerald-700"
                   >
-                    {discountMode === "amount" ? "R$" : "%"}
-                  </button>
-                  <span className="w-20 text-right font-mono font-bold text-emerald-700">
-                    {brl(discountVal)}
+                    {discountVal > 0 ? `-${brl(discountVal)}` : brl(0)}
                   </span>
                 </div>
-              </div>
-
-              {/* Cupom de Desconto no Desconto (R$) — somente válidos e não expirados */}
-              <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 space-y-1.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <input
+                    ref={couponInputRef}
                     data-testid="pdv-coupon-input"
                     value={couponCodeInput}
                     disabled={Boolean(appliedCoupon) || validatingCoupon}
@@ -1889,7 +1917,7 @@ export default function PdvPage() {
                         void handleApplyPdvCoupon();
                       }
                     }}
-                    placeholder="Cupom promocional (somente válido)..."
+                    placeholder="Digite o código do cupom válido..."
                     className="min-w-0 flex-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs uppercase text-slate-900 disabled:bg-slate-100"
                   />
                   {appliedCoupon ? (

@@ -3631,23 +3631,22 @@ public static class PitakoV1Endpoints
             ApiSecurityGuard guard,
             CouponsManagementService couponSvc,
             ICouponRepository couponRepo,
+            IProductRepository productRepo,
             HttpContext http,
             CancellationToken ct) =>
         {
             var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Pdv, PermissionAction.View, ct);
             if (err is not null) return err;
 
-            var lines = req.Items is { Count: > 0 }
-                ? req.Items.Select(i => new CouponBasketLine(i.ProductId, i.CategoryId, Money.Create(Math.Max(0m, i.LineSubtotal)).Value, false)).ToList()
-                : [new CouponBasketLine(null, null, Money.Create(Math.Max(0m, req.BasketGross)).Value, false)];
-
-            var customerId = !string.IsNullOrWhiteSpace(req.CustomerIdentifier)
-                ? req.CustomerIdentifier.Trim()
-                : $"pdv-{Guid.NewGuid():N}";
+            var lines = await ResolvePdvCouponLinesAsync(req.Items, req.BasketGross, productRepo, ct);
+            var customerId = string.IsNullOrWhiteSpace(req.CustomerIdentifier) ? null : req.CustomerIdentifier.Trim();
 
             var evalRes = await couponSvc.EvaluateCouponAsync(req.CouponCode, customerId, lines, Money.Zero(), ct);
             if (evalRes.IsFailure)
                 return ApiSecurityGuard.ProblemFromError(evalRes.Error);
+
+            if (evalRes.Value.DiscountType == CouponDiscountType.FreeShipping)
+                return ApiSecurityGuard.ProblemFromError(Error.Validation("Coupon.DeliveryOnly", "Cupom de Frete Grátis só é válido para pedidos de delivery."));
 
             var coupon = await couponRepo.FindByCodeAsync(Coupon.NormalizeCode(req.CouponCode), ct);
             return Results.Ok(new
@@ -3668,6 +3667,7 @@ public static class PitakoV1Endpoints
             PdvCashierService svc,
             CouponsManagementService couponSvc,
             CatalogManagementService catalogSvc,
+            IProductRepository productRepo,
             IInventoryOrderDeductionService inventoryDeduction,
             IGlobalSettingRepository settingRepo,
             IClock clock,
@@ -3678,7 +3678,14 @@ public static class PitakoV1Endpoints
             if (err is not null)
                 return err;
 
-            var effectiveDiscount = req.DiscountAmount;
+            if (string.IsNullOrWhiteSpace(req.AppliedCouponCode) && req.DiscountAmount > 0m)
+            {
+                return ApiSecurityGuard.ProblemFromError(Error.Validation(
+                    "PdvSale.CouponRequiredForDiscount",
+                    "Desconto no PDV só pode ser aplicado mediante cupom promocional válido."));
+            }
+
+            var effectiveDiscount = 0m;
             var effectiveDiscountReason = req.DiscountReason;
             string? redeemedCouponCode = null;
             List<CouponBasketLine>? couponLines = null;
@@ -3686,18 +3693,19 @@ public static class PitakoV1Endpoints
 
             if (!string.IsNullOrWhiteSpace(req.AppliedCouponCode))
             {
-                couponLines = req.CouponBasketItems is { Count: > 0 }
-                    ? req.CouponBasketItems.Select(i => new CouponBasketLine(i.ProductId, i.CategoryId, Money.Create(Math.Max(0m, i.LineSubtotal)).Value, false)).ToList()
-                    : [new CouponBasketLine(null, null, Money.Create(Math.Max(0m, req.GrossAmount)).Value, false)];
+                couponLines = await ResolvePdvCouponLinesAsync(req.CouponBasketItems, req.GrossAmount, productRepo, ct);
 
                 var cpfDigits = new string((req.CustomerCpf ?? string.Empty).Where(char.IsDigit).ToArray());
                 couponCustomerKey = !string.IsNullOrWhiteSpace(cpfDigits)
                     ? cpfDigits
-                    : (!string.IsNullOrWhiteSpace(req.CustomerName) ? req.CustomerName.Trim() : $"pdv-{Guid.NewGuid():N}");
+                    : (!string.IsNullOrWhiteSpace(req.CustomerName) ? req.CustomerName.Trim() : null);
 
                 var evalCouponRes = await couponSvc.EvaluateCouponAsync(req.AppliedCouponCode, couponCustomerKey, couponLines, Money.Zero(), ct);
                 if (evalCouponRes.IsFailure)
                     return ApiSecurityGuard.ProblemFromError(evalCouponRes.Error);
+
+                if (evalCouponRes.Value.DiscountType == CouponDiscountType.FreeShipping)
+                    return ApiSecurityGuard.ProblemFromError(Error.Validation("Coupon.DeliveryOnly", "Cupom de Frete Grátis só é válido para pedidos de delivery."));
 
                 redeemedCouponCode = evalCouponRes.Value.CouponCode;
                 effectiveDiscount = Math.Min(Math.Max(0m, req.GrossAmount), evalCouponRes.Value.TotalDiscount.Amount);
@@ -4072,6 +4080,40 @@ public static class PitakoV1Endpoints
         }
 
         return baseMethod;
+    }
+
+    private static async Task<List<CouponBasketLine>> ResolvePdvCouponLinesAsync(
+        IReadOnlyList<PdvCouponBasketItemReq>? items,
+        decimal fallbackGross,
+        IProductRepository productRepo,
+        CancellationToken ct)
+    {
+        if (items is not { Count: > 0 })
+            return [new CouponBasketLine(null, null, Money.Create(Math.Max(0m, fallbackGross)).Value, false)];
+
+        var prodCache = new Dictionary<Guid, Product?>();
+        var lines = new List<CouponBasketLine>(items.Count);
+        foreach (var item in items)
+        {
+            var catId = item.CategoryId;
+            var hasPromo = false;
+            if (item.ProductId.HasValue && item.ProductId.Value != Guid.Empty)
+            {
+                if (!prodCache.TryGetValue(item.ProductId.Value, out var prod))
+                {
+                    prod = await productRepo.FindByIdAsync(item.ProductId.Value, ct);
+                    prodCache[item.ProductId.Value] = prod;
+                }
+                if (prod is not null)
+                {
+                    if (!catId.HasValue || catId.Value == Guid.Empty)
+                        catId = prod.CategoryId;
+                    hasPromo = prod.PromotionalPrice is not null;
+                }
+            }
+            lines.Add(new CouponBasketLine(item.ProductId, catId, Money.Create(Math.Max(0m, item.LineSubtotal)).Value, hasPromo));
+        }
+        return lines;
     }
 
     private static object SerializeUserDto(User u) => SerializeUserDto(u, null);
