@@ -3611,6 +3611,7 @@ public static class PitakoV1Endpoints
             ITenantRepository tenantRepo,
             ITenantContextSetter setter,
             QrTableSelfServiceService qrSvc,
+            IGlobalSettingRepository settingRepo,
             CancellationToken ct) =>
         {
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
@@ -3620,6 +3621,14 @@ public static class PitakoV1Endpoints
                 return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Store.Suspended", "Esta loja encontra-se suspensa e não pode receber novos pedidos."));
 
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
+
+            if (req.CallType == WaiterCallType.CallWaiter)
+            {
+                var cfg = await PitakoOperationsEndpoints.DiningWaiterCallConfigHelper.LoadAsync(settingRepo, tenant.Id, ct);
+                if (!cfg.Enabled)
+                    return ApiSecurityGuard.ProblemFromError(Error.Conflict("Dining.WaiterCallDisabled", $"O chamado ao {cfg.StaffLabel.ToLowerInvariant()} está desabilitado para as mesas desta loja."));
+            }
+
             var callRes = await qrSvc.CallWaiterAsync(token, req.CallType, req.Notes, ct);
             if (callRes.IsFailure && callRes.Error.Code is "QrSession.NotFound" or "QrSession.Inactive" or "QrSession.Expired" or "Tab.AlreadyClosed")
             {

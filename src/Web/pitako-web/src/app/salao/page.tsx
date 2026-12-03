@@ -2,7 +2,7 @@
 
 import { ArrowRightLeft, Bell, CalendarClock, Check, Minimize2, Monitor, Plus, QrCode, RefreshCw, Split, Trash2, UtensilsCrossed } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { QrCodeMatrix } from "@/components/QrCodeMatrix";
 import { StoreBrandShell } from "@/components/StoreBrandShell";
 import { StorePageHeader } from "@/components/StorePageHeader";
@@ -74,6 +74,12 @@ export default function DiningHallPage() {
   const [qrPreviewTable, setQrPreviewTable] = useState<TableDto | null>(null);
   const [tvMode, setTvMode] = useState(false);
 
+  // Waiter call config (enable/disable & custom label per store)
+  const [waiterCallEnabled, setWaiterCallEnabled] = useState(true);
+  const [waiterCallStaffLabel, setWaiterCallStaffLabel] = useState("Garçom");
+  const [savingWaiterCfg, setSavingWaiterCfg] = useState(false);
+  const waiterCfgInitializedRef = useRef(false);
+
   // Forms
   const [newSectorName, setNewSectorName] = useState("");
   const [newTableCode, setNewTableCode] = useState("");
@@ -107,21 +113,28 @@ export default function DiningHallPage() {
     setToken(session.accessToken);
     if (session.storeSlug) setSlug(session.storeSlug);
 
-    const [ovRes, catRes] = await Promise.all([
-      apiFetch<{
+      const ovResPromise = apiFetch<{
         sectors: SectorDto[];
         tables: TableDto[];
         openTabs: TabDto[];
         waiterCalls: WaiterCallDto[];
-      }>("/api/v1/dining/overview", {}, session.accessToken),
-      apiFetch<{ products: CatalogSimpleProd[] }>("/api/v1/catalog/products", {}, session.accessToken)
-    ]);
+        waiterCallConfig?: { enabled: boolean; staffLabel: string };
+      }>("/api/v1/dining/overview", {}, session.accessToken);
+      const [ovRes, catRes] = await Promise.all([
+        ovResPromise,
+        apiFetch<{ products: CatalogSimpleProd[] }>("/api/v1/catalog/products", {}, session.accessToken)
+      ]);
 
-    if (ovRes.ok && ovRes.data) {
-      setSectors(ovRes.data.sectors);
-      setTables(ovRes.data.tables);
-      setOpenTabs(ovRes.data.openTabs);
-      setWaiterCalls(ovRes.data.waiterCalls);
+      if (ovRes.ok && ovRes.data) {
+        setSectors(ovRes.data.sectors);
+        setTables(ovRes.data.tables);
+        setOpenTabs(ovRes.data.openTabs);
+        setWaiterCalls(ovRes.data.waiterCalls);
+        if (ovRes.data.waiterCallConfig && !waiterCfgInitializedRef.current) {
+          waiterCfgInitializedRef.current = true;
+          setWaiterCallEnabled(ovRes.data.waiterCallConfig.enabled);
+          setWaiterCallStaffLabel(ovRes.data.waiterCallConfig.staffLabel || "Garçom");
+        }
       if (ovRes.data.sectors[0]) setNewTableSectorId((p) => p || ovRes.data!.sectors[0].id);
       if (ovRes.data.tables[0]) {
         setResTableId((p) => p || ovRes.data!.tables[0].id);
@@ -152,6 +165,39 @@ export default function DiningHallPage() {
   }, [msg]);
 
   const activeTab = openTabs.find((t) => t.id === selectedTabId) ?? null;
+
+  async function handleSaveWaiterCallConfig(e: React.FormEvent) {
+    e.preventDefault();
+    if (!token) return;
+    setSavingWaiterCfg(true);
+    try {
+      const res = await apiFetch<{ enabled: boolean; staffLabel: string }>(
+        "/api/v1/dining/waiter-call-config",
+        {
+          method: "PUT",
+          body: JSON.stringify({
+            enabled: waiterCallEnabled,
+            staffLabel: waiterCallStaffLabel.trim() || "Garçom"
+          })
+        },
+        token
+      );
+      if (res.ok && res.data) {
+        setWaiterCallEnabled(res.data.enabled);
+        setWaiterCallStaffLabel(res.data.staffLabel);
+        waiterCfgInitializedRef.current = true;
+        setMsg(
+          res.data.enabled
+            ? `Botão na mesa atualizado para "Chamar ${res.data.staffLabel}".`
+            : "Chamado de atendimento nas mesas foi desabilitado."
+        );
+      } else {
+        setMsg(res.errorMessage || "Erro ao salvar configuração de chamado.");
+      }
+    } finally {
+      setSavingWaiterCfg(false);
+    }
+  }
 
   async function handleCreateSector(e: React.FormEvent) {
     e.preventDefault();
@@ -340,7 +386,9 @@ export default function DiningHallPage() {
             {waiterCalls.map((wc) => (
               <div key={wc.id} className="flex items-center justify-between rounded-xl bg-white p-3 shadow-sm">
                 <div>
-                  <p className="font-extrabold text-slate-900">Mesa {wc.tableCode} · {wc.callType}</p>
+                  <p className="font-extrabold text-slate-900">
+                    Mesa {wc.tableCode} · {wc.callType === "RequestBill" ? "Pedir a Conta" : `Chamar ${waiterCallStaffLabel}`}
+                  </p>
                   {wc.customerNotes && <p className="text-slate-500">{wc.customerNotes}</p>}
                 </div>
                 <div className="flex gap-1">
@@ -503,8 +551,58 @@ export default function DiningHallPage() {
           )}
         </div>
 
-        {/* Coluna Lateral: Abrir Comanda, Setor, Mesa, Reserva */}
+        {/* Coluna Lateral: Config Chamado Mesa, Abrir Comanda, Setor, Mesa, Reserva */}
         <div className="space-y-5 text-xs">
+          <form onSubmit={handleSaveWaiterCallConfig} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
+                <Bell className="h-4 w-4 text-amber-600" /> Chamado nas Mesas (QR Code)
+              </h3>
+              <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${waiterCallEnabled ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"}`}>
+                {waiterCallEnabled ? "Habilitado" : "Desabilitado"}
+              </span>
+            </div>
+
+            <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+              <span className="font-semibold text-slate-800">Permitir cliente chamar atendimento na mesa</span>
+              <input
+                type="checkbox"
+                data-testid="salao-waiter-toggle"
+                checked={waiterCallEnabled}
+                onChange={(e) => setWaiterCallEnabled(e.target.checked)}
+                className="h-4 w-4 accent-indigo-700"
+              />
+            </label>
+
+            <label className="block">
+              <span className="mb-1 block font-semibold text-slate-700">Nome exibido no botão (ex: Garçom, Atendente)</span>
+              <input
+                data-testid="salao-waiter-label-input"
+                value={waiterCallStaffLabel}
+                onChange={(e) => setWaiterCallStaffLabel(e.target.value)}
+                disabled={!waiterCallEnabled}
+                maxLength={40}
+                placeholder="Garçom"
+                className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm disabled:bg-slate-100 disabled:text-slate-400"
+              />
+            </label>
+
+            <p className="text-[11px] text-slate-500">
+              {waiterCallEnabled
+                ? `Na tela da mesa aparecerá: "Chamar ${waiterCallStaffLabel.trim() || "Garçom"}".`
+                : "O botão de chamado ficará oculto para os clientes na mesa."}
+            </p>
+
+            <button
+              type="submit"
+              data-testid="salao-waiter-save-btn"
+              disabled={savingWaiterCfg}
+              className="w-full rounded-xl bg-slate-900 py-2 font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              {savingWaiterCfg ? "Salvando..." : "Salvar Configuração do Chamado"}
+            </button>
+          </form>
+
           <form onSubmit={handleOpenTab} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-2.5">
             <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900"><Plus className="h-4 w-4" /> Abrir Nova Comanda</h3>
             <select value={openTabTableId} onChange={(e) => setOpenTabTableId(e.target.value)} className="w-full rounded-xl border px-3 py-2">

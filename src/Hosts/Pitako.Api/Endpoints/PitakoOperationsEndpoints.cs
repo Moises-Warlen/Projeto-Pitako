@@ -246,11 +246,15 @@ public static class PitakoOperationsEndpoints
             IDiningTabRepository tabRepo,
             ITableReservationRepository resRepo,
             IWaiterCallRepository callRepo,
+            IGlobalSettingRepository settingRepo,
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.DiningHall, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.DiningHall, ct);
             if (err is not null) return err;
+
+            var tenantId = user!.TenantId ?? Guid.Empty;
+            var waiterCallConfig = await DiningWaiterCallConfigHelper.LoadAsync(settingRepo, tenantId, ct);
 
             var sectors = await sectorRepo.ListOrderedAsync(ct);
             var tables = new List<DiningTable>();
@@ -291,8 +295,35 @@ public static class PitakoOperationsEndpoints
                     status = w.Status.ToString(),
                     w.CustomerNotes,
                     w.RequestedAtUtc
-                })
+                }),
+                waiterCallConfig = new
+                {
+                    enabled = waiterCallConfig.Enabled,
+                    staffLabel = waiterCallConfig.StaffLabel
+                }
             });
+        });
+
+        dining.MapPut("/waiter-call-config", async (
+            UpdateDiningWaiterCallConfigReq req,
+            ApiSecurityGuard guard,
+            IGlobalSettingRepository settingRepo,
+            IClock clock,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.DiningHall, PermissionAction.Edit, ct);
+            if (err is not null) return err;
+
+            var saved = await DiningWaiterCallConfigHelper.SaveAsync(
+                settingRepo,
+                user!.TenantId!.Value,
+                req.Enabled,
+                req.StaffLabel,
+                clock.UtcNow,
+                ct);
+
+            return Results.Ok(new { enabled = saved.Enabled, staffLabel = saved.StaffLabel });
         });
 
         dining.MapPost("/reservations", async (CreateReservationReq req, ApiSecurityGuard guard, DiningHallManagementService svc, HttpContext http, CancellationToken ct) =>
@@ -365,7 +396,14 @@ public static class PitakoOperationsEndpoints
             return ToHttp(await qrSvc.CompleteWaiterCallAsync(user!, id, ct));
         });
 
-        v1.MapGet("/public/qr/{slug}/{token}/summary", async (string slug, string token, ITenantRepository tenantRepo, ITenantContextSetter setter, QrTableSelfServiceService qrSvc, CancellationToken ct) =>
+        v1.MapGet("/public/qr/{slug}/{token}/summary", async (
+            string slug,
+            string token,
+            ITenantRepository tenantRepo,
+            ITenantContextSetter setter,
+            QrTableSelfServiceService qrSvc,
+            IGlobalSettingRepository settingRepo,
+            CancellationToken ct) =>
         {
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
             if (tenant is null)
@@ -375,12 +413,19 @@ public static class PitakoOperationsEndpoints
             var res = await qrSvc.StartOrResumeByQrTokenAsync(token, cancellationToken: ct);
             if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
 
+            var waiterCfg = await DiningWaiterCallConfigHelper.LoadAsync(settingRepo, tenant.Id, ct);
+
             return Results.Ok(new
             {
                 sessionToken = res.Value.Session.SessionToken,
                 tableCode = res.Value.Table.TableCode,
                 tab = ToTabDto(res.Value.OpenTab),
-                storeBranding = res.Value.StoreBranding
+                storeBranding = res.Value.StoreBranding,
+                waiterCallConfig = new
+                {
+                    enabled = waiterCfg.Enabled,
+                    staffLabel = waiterCfg.StaffLabel
+                }
             });
         });
 
@@ -802,6 +847,72 @@ public static class PitakoOperationsEndpoints
                 existing.SetUpdatedAudit(utcNow);
             }
             await repo.SaveChangesAsync(ct);
+        }
+    }
+
+    public sealed record UpdateDiningWaiterCallConfigReq(bool Enabled, string? StaffLabel = null);
+    public sealed record DiningWaiterCallConfigDto(bool Enabled, string StaffLabel);
+
+    internal static class DiningWaiterCallConfigHelper
+    {
+        private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
+
+        public static string NormalizeLabel(string? raw)
+        {
+            var trimmed = string.IsNullOrWhiteSpace(raw) ? "Garçom" : raw.Trim();
+            return trimmed.Length > 40 ? trimmed[..40].Trim() : trimmed;
+        }
+
+        public static async Task<DiningWaiterCallConfigDto> LoadAsync(
+            IGlobalSettingRepository repo,
+            Guid tenantId,
+            CancellationToken ct)
+        {
+            if (tenantId == Guid.Empty)
+                return new DiningWaiterCallConfigDto(true, "Garçom");
+
+            var row = await repo.FindByKeyAsync($"dining_waiter_call_config:{tenantId:N}", ct);
+            if (row is null || string.IsNullOrWhiteSpace(row.Value))
+                return new DiningWaiterCallConfigDto(true, "Garçom");
+
+            try
+            {
+                var parsed = JsonSerializer.Deserialize<DiningWaiterCallConfigDto>(row.Value, JsonOpts);
+                if (parsed is not null)
+                    return new DiningWaiterCallConfigDto(parsed.Enabled, NormalizeLabel(parsed.StaffLabel));
+            }
+            catch
+            {
+            }
+
+            return new DiningWaiterCallConfigDto(true, "Garçom");
+        }
+
+        public static async Task<DiningWaiterCallConfigDto> SaveAsync(
+            IGlobalSettingRepository repo,
+            Guid tenantId,
+            bool enabled,
+            string? staffLabel,
+            DateTimeOffset utcNow,
+            CancellationToken ct)
+        {
+            var normalized = new DiningWaiterCallConfigDto(enabled, NormalizeLabel(staffLabel));
+            var json = JsonSerializer.Serialize(normalized, JsonOpts);
+            var key = $"dining_waiter_call_config:{tenantId:N}";
+            var existing = await repo.FindByKeyAsync(key, ct);
+            if (existing is null)
+            {
+                var created = new GlobalPlatformSetting(Guid.NewGuid(), key, json, $"Configuração chamado mesa {tenantId:N}", false);
+                created.SetCreatedAudit(utcNow);
+                await repo.AddAsync(created, ct);
+            }
+            else
+            {
+                existing.UpdateValue(json);
+                existing.SetUpdatedAudit(utcNow);
+            }
+            await repo.SaveChangesAsync(ct);
+            return normalized;
         }
     }
 

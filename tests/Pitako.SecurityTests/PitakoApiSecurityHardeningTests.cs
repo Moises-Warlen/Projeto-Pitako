@@ -1330,4 +1330,69 @@ public sealed class PitakoApiSecurityHardeningTests : IAsyncLifetime
             Assert.Equal("Cancelled", cancelJson.GetProperty("status").GetString());
         }
     }
+
+    [Fact]
+    public async Task StorePublicSegmentAndWaiterCallConfig_ShouldToggleEnablementAndCustomStaffLabel()
+    {
+        var pubStoreRes = await _client!.GetAsync("/api/v1/public/store/acai-demo");
+        Assert.Equal(HttpStatusCode.OK, pubStoreRes.StatusCode);
+        var pubStoreJson = await pubStoreRes.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("acaiteria", pubStoreJson.GetProperty("segmentCode").GetString());
+
+        var loginA = await _client.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "acai-demo",
+            email = "admin@tropicalexpress.com.br",
+            password = "Store@12345"
+        });
+        Assert.Equal(HttpStatusCode.OK, loginA.StatusCode);
+        var tokenA = (await loginA.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        using (var cfgReq = new HttpRequestMessage(HttpMethod.Put, "/api/v1/dining/waiter-call-config"))
+        {
+            cfgReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            cfgReq.Content = JsonContent.Create(new { enabled = true, staffLabel = "Atendente" });
+            var cfgRes = await _client.SendAsync(cfgReq);
+            Assert.Equal(HttpStatusCode.OK, cfgRes.StatusCode);
+            var cfgJson = await cfgRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.True(cfgJson.GetProperty("enabled").GetBoolean());
+            Assert.Equal("Atendente", cfgJson.GetProperty("staffLabel").GetString());
+        }
+
+        string? tableQrToken = null;
+        using (var ovReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/dining/overview"))
+        {
+            ovReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            var ovRes = await _client.SendAsync(ovReq);
+            Assert.Equal(HttpStatusCode.OK, ovRes.StatusCode);
+            var ovJson = await ovRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("Atendente", ovJson.GetProperty("waiterCallConfig").GetProperty("staffLabel").GetString());
+            foreach (var t in ovJson.GetProperty("tables").EnumerateArray())
+            {
+                tableQrToken = t.GetProperty("qrCodeToken").GetString();
+                break;
+            }
+        }
+        Assert.False(string.IsNullOrWhiteSpace(tableQrToken));
+
+        var sumRes1 = await _client.GetAsync($"/api/v1/public/qr/acai-demo/{tableQrToken}/summary");
+        Assert.Equal(HttpStatusCode.OK, sumRes1.StatusCode);
+        var sumJson1 = await sumRes1.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(sumJson1.GetProperty("waiterCallConfig").GetProperty("enabled").GetBoolean());
+        Assert.Equal("Atendente", sumJson1.GetProperty("waiterCallConfig").GetProperty("staffLabel").GetString());
+
+        using (var disableReq = new HttpRequestMessage(HttpMethod.Put, "/api/v1/dining/waiter-call-config"))
+        {
+            disableReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            disableReq.Content = JsonContent.Create(new { enabled = false, staffLabel = "Atendente" });
+            Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(disableReq)).StatusCode);
+        }
+
+        var blockedCallRes = await _client.PostAsJsonAsync($"/api/v1/public/qr/acai-demo/{tableQrToken}/waiter-call", new
+        {
+            callType = 1,
+            notes = "Tentativa bloqueada"
+        });
+        Assert.Equal(HttpStatusCode.Conflict, blockedCallRes.StatusCode);
+    }
 }

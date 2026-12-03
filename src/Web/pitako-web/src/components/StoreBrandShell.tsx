@@ -3,8 +3,8 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Bell, Check, ChevronDown, LogOut, Menu, MessageCircle, Power, Radio, Send, ShieldCheck, Store, UtensilsCrossed, Volume2, VolumeX, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { apiFetch, loadSession, logoutSession, resolveMediaUrl, saveSession } from "@/lib/api";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { apiFetch, AuthSession, loadSession, logoutSession, resolveMediaUrl, saveSession } from "@/lib/api";
 import { STORE_PERMISSION_MODULES, STORE_ROLES } from "@/lib/permissionsCatalog";
 import {
   getOrderAlarmMuted,
@@ -35,6 +35,83 @@ const FALLBACK_STORE: StoreBrandTheme = {
   secondaryColorHex: "#F8FAFC",
   accentColorHex: "#0F766E"
 };
+
+interface CachedHeaderUser {
+  id?: string;
+  fullName: string;
+  normalizedEmail: string;
+  establishmentRole?: number | string;
+  avatarUrl?: string | null;
+  effectiveModules: string[];
+}
+
+interface ShellHeaderCache {
+  cacheKey: string;
+  theme?: StoreBrandTheme;
+  isPaused?: boolean;
+  statusKnown?: boolean;
+  isCourierRole?: boolean;
+  currentUser?: CachedHeaderUser | null;
+  waiterCallStaffLabel?: string;
+}
+
+const SHELL_CACHE_STORAGE_KEY = "pitako_store_shell_cache_v1";
+// In-memory cache starts null on fresh page load so SSR hydration matches identically,
+// and keeps every SPA navigation instantaneous without flashing FALLBACK_STORE.
+let memoryShellCache: ShellHeaderCache | null = null;
+
+function buildSessionCacheKey(session: AuthSession | null): string {
+  if (!session || session.scope !== "Establishment") return "";
+  return `${session.scope}:${session.tenantId || session.storeSlug || ""}:${session.email || ""}`;
+}
+
+function readMemoryShellCacheForActiveSession(): ShellHeaderCache | null {
+  if (typeof window === "undefined" || !memoryShellCache) return null;
+  const key = buildSessionCacheKey(loadSession());
+  if (!key || memoryShellCache.cacheKey !== key) return null;
+  return memoryShellCache;
+}
+
+function readPersistedShellCacheForActiveSession(): ShellHeaderCache | null {
+  if (typeof window === "undefined") return null;
+  const key = buildSessionCacheKey(loadSession());
+  if (!key) return null;
+  if (memoryShellCache && memoryShellCache.cacheKey === key) return memoryShellCache;
+  try {
+    const raw = window.sessionStorage.getItem(SHELL_CACHE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as ShellHeaderCache;
+    if (parsed && parsed.cacheKey === key) {
+      memoryShellCache = parsed;
+      return parsed;
+    }
+  } catch {
+  }
+  return null;
+}
+
+function writeShellCache(partial: Omit<ShellHeaderCache, "cacheKey">) {
+  if (typeof window === "undefined") return;
+  const key = buildSessionCacheKey(loadSession());
+  if (!key) return;
+  const base = memoryShellCache && memoryShellCache.cacheKey === key ? memoryShellCache : { cacheKey: key };
+  const merged: ShellHeaderCache = { ...base, ...partial, cacheKey: key };
+  memoryShellCache = merged;
+  try {
+    window.sessionStorage.setItem(SHELL_CACHE_STORAGE_KEY, JSON.stringify(merged));
+  } catch {
+  }
+}
+
+function clearShellCache() {
+  memoryShellCache = null;
+  if (typeof window !== "undefined") {
+    try {
+      window.sessionStorage.removeItem(SHELL_CACHE_STORAGE_KEY);
+    } catch {
+    }
+  }
+}
 
 function formatUserInitials(fullName?: string): string {
   const parts = (fullName || "").trim().split(/\s+/).filter(Boolean);
@@ -81,14 +158,26 @@ export function StoreBrandShell({
     : "max-w-7xl";
   const router = useRouter();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [loadedTheme, setLoadedTheme] = useState<StoreBrandTheme | null>(null);
-  const [isPaused, setIsPaused] = useState<boolean>(false);
-  const [statusKnown, setStatusKnown] = useState<boolean>(false);
+  const [loadedTheme, setLoadedTheme] = useState<StoreBrandTheme | null>(() => {
+    if (theme || hideOpsNav) return null;
+    return readMemoryShellCacheForActiveSession()?.theme ?? null;
+  });
+  const [isPaused, setIsPaused] = useState<boolean>(() => {
+    if (hideOpsNav) return false;
+    return readMemoryShellCacheForActiveSession()?.isPaused ?? false;
+  });
+  const [statusKnown, setStatusKnown] = useState<boolean>(() => {
+    if (hideOpsNav) return false;
+    return readMemoryShellCacheForActiveSession()?.statusKnown ?? false;
+  });
   const [pendingOrdersCount, setPendingOrdersCount] = useState<number>(0);
   const [receivedOrdersCount, setReceivedOrdersCount] = useState<number>(0);
   const [alarmMuted, setAlarmMuted] = useState<boolean>(false);
   const [opsToken, setOpsToken] = useState<string>("");
-  const [isCourierRole, setIsCourierRole] = useState<boolean>(false);
+  const [isCourierRole, setIsCourierRole] = useState<boolean>(() => {
+    if (hideOpsNav) return false;
+    return readMemoryShellCacheForActiveSession()?.isCourierRole ?? false;
+  });
   const [unreadChatCount, setUnreadChatCount] = useState<number>(0);
   const [unreadConversations, setUnreadConversations] = useState<
     Array<{
@@ -115,20 +204,34 @@ export function StoreBrandShell({
   const [sendingReply, setSendingReply] = useState(false);
   const [chatFeedback, setChatFeedback] = useState<string | null>(null);
   const chatBoxRef = useRef<HTMLDivElement | null>(null);
-  const [currentUser, setCurrentUser] = useState<{
-    id?: string;
-    fullName: string;
-    normalizedEmail: string;
-    establishmentRole?: number | string;
-    avatarUrl?: string | null;
-    effectiveModules: string[];
-  } | null>(null);
+  const [currentUser, setCurrentUser] = useState<CachedHeaderUser | null>(() => {
+    if (hideOpsNav) return null;
+    return readMemoryShellCacheForActiveSession()?.currentUser ?? null;
+  });
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const userMenuRef = useRef<HTMLDivElement | null>(null);
+  const [waiterCallStaffLabel, setWaiterCallStaffLabel] = useState<string>(() => {
+    if (hideOpsNav) return "Garçom";
+    return readMemoryShellCacheForActiveSession()?.waiterCallStaffLabel || "Garçom";
+  });
   const [pendingWaiterCalls, setPendingWaiterCalls] = useState<
     Array<{ id: string; tableCode: string; callType: string; customerNotes?: string | null; requestedAtUtc: string }>
   >([]);
   const [liveToast, setLiveToast] = useState<{ kind: "order" | "chat" | "waiter"; title: string; detail: string; href: string } | null>(null);
+
+  useLayoutEffect(() => {
+    if (hideOpsNav) return;
+    const cached = readPersistedShellCacheForActiveSession();
+    if (!cached) return;
+    if (!theme && cached.theme) setLoadedTheme(cached.theme);
+    if (cached.statusKnown) {
+      setStatusKnown(true);
+      setIsPaused(Boolean(cached.isPaused));
+    }
+    if (cached.isCourierRole !== undefined) setIsCourierRole(cached.isCourierRole);
+    if (cached.currentUser) setCurrentUser(cached.currentUser);
+    if (cached.waiterCallStaffLabel) setWaiterCallStaffLabel(cached.waiterCallStaffLabel);
+  }, [hideOpsNav, theme]);
 
   const baselineReadyRef = useRef(false);
   const lastOrderCountRef = useRef<number>(0);
@@ -188,6 +291,8 @@ export function StoreBrandShell({
       latestInboundMessageId?: string | null;
       latestInboundCustomer?: string | null;
       latestInboundSnippet?: string | null;
+      waiterCallEnabled?: boolean;
+      waiterCallStaffLabel?: string | null;
       pendingWaiterCalls: Array<{
         id: string;
         tableCode: string;
@@ -204,6 +309,9 @@ export function StoreBrandShell({
     setUnreadChatCount(d.unreadChatCount);
     if (Array.isArray(d.unreadConversations)) setUnreadConversations(d.unreadConversations);
     setPendingWaiterCalls(d.pendingWaiterCalls || []);
+    const activeStaffLabel = d.waiterCallStaffLabel?.trim() || "Garçom";
+    setWaiterCallStaffLabel(activeStaffLabel);
+    writeShellCache({ waiterCallStaffLabel: activeStaffLabel });
 
     const waiterIdsStr = (d.pendingWaiterCalls || []).map((w) => w.id).join(",");
 
@@ -223,7 +331,7 @@ export function StoreBrandShell({
       playWaiterCallSound();
       setLiveToast({
         kind: "waiter",
-        title: latestW.callType === "RequestBill" ? `Mesa ${latestW.tableCode} pediu a conta!` : `Mesa ${latestW.tableCode} chamou o garçom!`,
+        title: latestW.callType === "RequestBill" ? `Mesa ${latestW.tableCode} pediu a conta!` : `Mesa ${latestW.tableCode} chamou o ${activeStaffLabel}!`,
         detail: latestW.customerNotes || "Atendimento solicitado no QR Code da mesa.",
         href: "/salao"
       });
@@ -384,22 +492,26 @@ export function StoreBrandShell({
     setIsCourierRole(isCourier);
 
     if (meRes.ok && meRes.data?.fullName) {
-      setCurrentUser({
+      const resolvedUser: CachedHeaderUser = {
         id: meRes.data.id,
         fullName: meRes.data.fullName,
         normalizedEmail: meRes.data.normalizedEmail || session.email,
         establishmentRole: meRes.data.establishmentRole,
         avatarUrl: meRes.data.avatarUrl ?? null,
         effectiveModules: meRes.data.effectiveModules ?? []
-      });
+      };
+      setCurrentUser(resolvedUser);
+      writeShellCache({ currentUser: resolvedUser, isCourierRole: isCourier });
     } else if (session.email) {
-      setCurrentUser({
+      const fallbackUser: CachedHeaderUser = {
         fullName: session.email,
         normalizedEmail: session.email,
         establishmentRole: undefined,
         avatarUrl: null,
         effectiveModules: []
-      });
+      };
+      setCurrentUser(fallbackUser);
+      writeShellCache({ currentUser: fallbackUser, isCourierRole: isCourier });
     }
 
     const meSlug = meRes.data?.storeSlug?.trim();
@@ -416,14 +528,16 @@ export function StoreBrandShell({
           branding?: { logoUrl?: string | null; primaryColorHex?: string; secondaryColorHex?: string; accentColorHex?: string };
         }>(`/api/v1/public/store/${encodeURIComponent(courierSlug)}`);
         if (pubRes.ok && pubRes.data) {
-          setLoadedTheme({
+          const resolvedCourierTheme: StoreBrandTheme = {
             tradeName: pubRes.data.tradeName || "Estabelecimento",
             formattedCnpj: pubRes.data.formattedCnpj || "",
             logoUrl: pubRes.data.branding?.logoUrl ?? null,
             primaryColorHex: pubRes.data.branding?.primaryColorHex || "#1E293B",
             secondaryColorHex: pubRes.data.branding?.secondaryColorHex || "#F8FAFC",
             accentColorHex: pubRes.data.branding?.accentColorHex || "#0F766E"
-          });
+          };
+          setLoadedTheme(resolvedCourierTheme);
+          writeShellCache({ theme: resolvedCourierTheme });
         }
       }
       return;
@@ -456,17 +570,22 @@ export function StoreBrandShell({
       if (d.slug && d.slug !== (meSlug || session.storeSlug)) {
         saveSession({ ...session, storeSlug: d.slug });
       }
+      const nextPaused = Boolean(d.draft?.isTemporarilyPaused);
       if (!theme) {
-        setLoadedTheme({
+        const resolvedStoreTheme: StoreBrandTheme = {
           tradeName: d.tradeName || d.legalName || "Estabelecimento",
           formattedCnpj: d.cnpj || "",
           logoUrl: d.draft?.logoUrl ?? null,
           primaryColorHex: d.draft?.primaryColorHex || "#1E293B",
           secondaryColorHex: d.draft?.secondaryColorHex || "#F8FAFC",
           accentColorHex: d.draft?.accentColorHex || "#0F766E"
-        });
+        };
+        setLoadedTheme(resolvedStoreTheme);
+        writeShellCache({ theme: resolvedStoreTheme, isPaused: nextPaused, statusKnown: true });
+      } else {
+        writeShellCache({ isPaused: nextPaused, statusKnown: true });
       }
-      setIsPaused(Boolean(d.draft?.isTemporarilyPaused));
+      setIsPaused(nextPaused);
       setStatusKnown(true);
     }
 
@@ -523,6 +642,7 @@ export function StoreBrandShell({
     if (res.ok) {
       setIsPaused(nextPaused);
       setStatusKnown(true);
+      writeShellCache({ isPaused: nextPaused, statusKnown: true });
       onStoreStatusChanged?.(nextPaused);
     }
   }
@@ -686,6 +806,7 @@ export function StoreBrandShell({
                       onClick={async () => {
                         const currentSession = loadSession();
                         const targetSlug = currentSession?.storeSlug;
+                        clearShellCache();
                         await logoutSession();
                         setUserMenuOpen(false);
                         router.push(targetSlug ? `/portal/${targetSlug}` : "/login");
@@ -965,6 +1086,7 @@ export function StoreBrandShell({
                   onClick={async () => {
                     const currentSession = loadSession();
                     const targetSlug = currentSession?.storeSlug;
+                    clearShellCache();
                     await logoutSession();
                     router.push(targetSlug ? `/portal/${targetSlug}` : "/login");
                   }}
@@ -1000,6 +1122,7 @@ export function StoreBrandShell({
                 onClick={async () => {
                   const currentSession = loadSession();
                   const targetSlug = currentSession?.storeSlug;
+                  clearShellCache();
                   await logoutSession();
                   router.push(targetSlug ? `/portal/${targetSlug}` : "/login");
                 }}
@@ -1021,7 +1144,7 @@ export function StoreBrandShell({
               <span>Chamados de Mesa Pendentes ({pendingWaiterCalls.length}):</span>
               {pendingWaiterCalls.map((wc) => (
                 <span key={wc.id} className="inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-white px-2.5 py-1 text-[11px]">
-                  <strong>Mesa {wc.tableCode}</strong> · {wc.callType === "RequestBill" ? "Pedir Conta" : "Chamar Garçom"}
+                  <strong>Mesa {wc.tableCode}</strong> · {wc.callType === "RequestBill" ? "Pedir Conta" : `Chamar ${waiterCallStaffLabel}`}
                   <button
                     type="button"
                     onClick={() => void resolveWaiterCallFromBanner(wc.id)}

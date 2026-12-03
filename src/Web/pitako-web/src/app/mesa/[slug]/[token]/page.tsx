@@ -12,6 +12,10 @@ import { MenuProduct, PublicMenuResponse } from "@/types/menu";
 interface QrSummaryDto {
   sessionToken: string;
   tableCode: string;
+  waiterCallConfig?: {
+    enabled: boolean;
+    staffLabel: string;
+  };
   tab: {
     id: string;
     tabCode: string;
@@ -152,10 +156,23 @@ export default function QrTableSelfServicePage({ params }: { params: { slug: str
               <h1 className="mt-2 text-lg font-extrabold text-slate-900 sm:text-xl">Cardápio Digital &amp; Pagamento na Mesa</h1>
             </div>
             <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
-              <button type="button" onClick={() => callWaiter(1, "Chamar Garçom")} style={{ backgroundColor: "var(--store-primary)" }} className="inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-bold text-white sm:px-4">
-                <Bell className="h-4 w-4 shrink-0" /> Chamar Garçom
-              </button>
-              <button type="button" onClick={() => callWaiter(2, "Pedir a Conta")} style={{ backgroundColor: "var(--store-accent)" }} className="inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-bold text-white sm:px-4">
+              {(summary?.waiterCallConfig?.enabled ?? true) && (
+                <button
+                  type="button"
+                  data-testid="mesa-call-waiter-btn"
+                  onClick={() => callWaiter(1, `Chamar ${summary?.waiterCallConfig?.staffLabel || "Garçom"}`)}
+                  style={{ backgroundColor: "var(--store-primary)" }}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-bold text-white sm:px-4"
+                >
+                  <Bell className="h-4 w-4 shrink-0" /> Chamar {summary?.waiterCallConfig?.staffLabel || "Garçom"}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => callWaiter(2, "Pedir a Conta")}
+                style={{ backgroundColor: "var(--store-accent)" }}
+                className={`inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-bold text-white sm:px-4 ${(summary?.waiterCallConfig?.enabled ?? true) ? "" : "col-span-2"}`}
+              >
                 <Receipt className="h-4 w-4 shrink-0" /> Pedir a Conta
               </button>
             </div>

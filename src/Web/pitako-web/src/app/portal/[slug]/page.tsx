@@ -9,14 +9,57 @@ import { apiFetch, resolveMediaUrl, saveSession } from "@/lib/api";
 
 interface PublicStoreInfo {
   tradeName: string;
+  segmentCode?: string;
   formattedCnpj?: string;
   branding?: {
     logoUrl?: string | null;
+    coverImageUrl?: string | null;
     slogan?: string | null;
     primaryColorHex: string;
     secondaryColorHex: string;
     accentColorHex: string;
   };
+}
+
+const SEGMENT_BACKGROUND_MAP: Record<string, string> = {
+  acaiteria: "/login-backgrounds/acaiteria.jpg",
+  acai: "/login-backgrounds/acaiteria.jpg",
+  adega: "/login-backgrounds/adega.jpg",
+  bebidas: "/login-backgrounds/adega.jpg",
+  churrascaria: "/login-backgrounds/churrascaria.jpg",
+  espetaria: "/login-backgrounds/churrascaria.jpg",
+  doceria: "/login-backgrounds/doceria.jpg",
+  confeitaria: "/login-backgrounds/doceria.jpg",
+  hamburgueria: "/login-backgrounds/hamburgueria.jpg",
+  burger: "/login-backgrounds/hamburgueria.jpg",
+  lanchonete: "/login-backgrounds/lanchonete.jpg",
+  hotdog: "/login-backgrounds/lanchonete.jpg",
+  marmitex: "/login-backgrounds/marmitex.jpg",
+  quentinhas: "/login-backgrounds/marmitex.jpg",
+  padaria: "/login-backgrounds/padaria.jpg",
+  pastelaria: "/login-backgrounds/pastelaria.jpg",
+  petiscaria: "/login-backgrounds/petiscaria.jpg",
+  bar: "/login-backgrounds/petiscaria.jpg",
+  boteco: "/login-backgrounds/petiscaria.jpg",
+  pizzaria: "/login-backgrounds/pizzaria.jpg",
+  pizza: "/login-backgrounds/pizzaria.jpg",
+  restaurante: "/login-backgrounds/restaurante.jpg",
+  rotisseria: "/login-backgrounds/rotisseria.jpg",
+  sorveteria: "/login-backgrounds/sorveteria.jpg",
+  gelateria: "/login-backgrounds/sorveteria.jpg",
+  sushi: "/login-backgrounds/sushi.jpg",
+  japonesa: "/login-backgrounds/sushi.jpg",
+  temakeria: "/login-backgrounds/sushi.jpg",
+};
+
+function resolveSegmentLoginBackground(segmentCode?: string | null): string | null {
+  if (!segmentCode) return null;
+  const norm = segmentCode.trim().toLowerCase();
+  if (SEGMENT_BACKGROUND_MAP[norm]) return SEGMENT_BACKGROUND_MAP[norm];
+  for (const [key, path] of Object.entries(SEGMENT_BACKGROUND_MAP)) {
+    if (norm.includes(key)) return path;
+  }
+  return null;
 }
 
 interface LoginApiResponse {
@@ -36,6 +79,7 @@ export default function StorePortalLoginPage({ params }: { params: { slug: strin
     secondaryColorHex: "#F8FAFC",
     accentColorHex: "#0F766E"
   });
+  const [segmentCode, setSegmentCode] = useState<string | null>(null);
   const [storeNotFound, setStoreNotFound] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -75,6 +119,7 @@ export default function StorePortalLoginPage({ params }: { params: { slug: strin
       }
       if (res.data) {
         setStoreNotFound(false);
+        setSegmentCode(res.data.segmentCode || null);
         setTheme({
           tradeName: res.data.tradeName,
           formattedCnpj: res.data.formattedCnpj,
@@ -182,14 +227,29 @@ export default function StorePortalLoginPage({ params }: { params: { slug: strin
 
   const resolvedLogoUrl = resolveMediaUrl(theme.logoUrl);
   const storeDisplayName = theme.tradeName || slug;
+  const segmentBgUrl = resolveSegmentLoginBackground(segmentCode);
 
   return (
     <div className="relative flex min-h-screen w-full items-center justify-center overflow-hidden bg-gradient-to-br from-[#edeff6] via-[#f5f4f9] to-[#e9e8f3] p-4 sm:p-6">
-      {/* Brilhos ambientais sutis ao redor do card */}
-      <div className="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-violet-300/25 blur-3xl" />
-      <div className="pointer-events-none absolute -bottom-24 -right-20 h-96 w-96 rounded-full bg-fuchsia-300/20 blur-3xl" />
+      {segmentBgUrl ? (
+        <>
+          <div
+            data-testid="portal-segment-background"
+            aria-hidden="true"
+            style={{ backgroundImage: `url(${segmentBgUrl})` }}
+            className="pointer-events-none absolute inset-0 bg-cover bg-center bg-no-repeat"
+          />
+          <div className="pointer-events-none absolute inset-0 bg-slate-950/15" />
+        </>
+      ) : (
+        <>
+          {/* Brilhos ambientais sutis ao redor do card quando não há imagem de segmento */}
+          <div className="pointer-events-none absolute -left-24 -top-24 h-80 w-80 rounded-full bg-violet-300/25 blur-3xl" />
+          <div className="pointer-events-none absolute -bottom-24 -right-20 h-96 w-96 rounded-full bg-fuchsia-300/20 blur-3xl" />
+        </>
+      )}
 
-      <div className="relative z-10 w-full max-w-[440px] overflow-hidden rounded-[24px] border border-white/90 bg-white/85 shadow-[0_25px_70px_-15px_rgba(15,23,42,0.16)] backdrop-blur-xl">
+      <div className="relative z-10 w-full max-w-[440px] overflow-hidden rounded-[24px] border border-white/90 bg-white/95 shadow-[0_25px_70px_-15px_rgba(15,23,42,0.28)] backdrop-blur-xl">
         {/* Cabeçalho interno com Logo e Nome dinâmicos da loja do link */}
         <div className="flex items-center gap-3 border-b border-slate-200/75 bg-white/95 px-6 py-4">
           {resolvedLogoUrl ? (

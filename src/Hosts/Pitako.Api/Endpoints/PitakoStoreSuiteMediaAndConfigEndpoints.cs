@@ -625,11 +625,17 @@ public static partial class PitakoStoreSuiteEndpoints
             IOrderRepository orderRepo,
             IWhatsAppConversationRepository convRepo,
             IWaiterCallRepository waiterRepo,
+            IGlobalSettingRepository settingRepo,
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, ct: ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, ct: ct);
             if (err is not null) return err;
+
+            var waiterCfg = await PitakoOperationsEndpoints.DiningWaiterCallConfigHelper.LoadAsync(
+                settingRepo,
+                user!.TenantId ?? Guid.Empty,
+                ct);
 
             var recentOrders = await orderRepo.ListRecentAllAsync(100, ct);
             var activeOrders = recentOrders
@@ -683,6 +689,8 @@ public static partial class PitakoStoreSuiteEndpoints
                 latestInboundCustomer = newestInbound?.Conv.CustomerName,
                 latestInboundSnippet = newestInbound?.Msg.ContentText,
                 latestInboundAtUtc = newestInbound?.Msg.SentAtUtc,
+                waiterCallEnabled = waiterCfg.Enabled,
+                waiterCallStaffLabel = waiterCfg.StaffLabel,
                 pendingWaiterCalls = pendingWaiterCalls.Select(w => new
                 {
                     w.Id,
