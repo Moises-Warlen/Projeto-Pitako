@@ -1480,102 +1480,108 @@ export default function MasterPanelPage() {
         onMarkAllRead: handleMarkAllNotificationsRead
       }}
     >
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-900/80 px-3.5 py-2.5">
+      <div
+        data-testid="master-kpi-period-bar"
+        className="mb-3 rounded-xl border border-zinc-800 bg-zinc-900/80 px-3.5 py-2.5"
+      >
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="mr-1 inline-flex items-center gap-1 text-[11px] font-bold uppercase text-zinc-400">
-            <Calendar className="h-3.5 w-3.5 text-red-400" /> Período dos Indicadores:
+          <span className="mr-1 inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-bold uppercase text-zinc-400">
+            <Calendar className={`h-3.5 w-3.5 transition-colors ${loadingIndicators ? "animate-pulse text-amber-400" : "text-red-400"}`} />{" "}
+            Período dos Indicadores:
           </span>
           {KPI_PERIOD_OPTIONS.map((opt) => (
             <button
               key={opt.key}
               type="button"
+              data-testid={`kpi-period-btn-${opt.key}`}
               onClick={() => setKpiPeriodPreset(opt.key)}
-              className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+              className={`whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors ${
                 kpiPeriodPreset === opt.key
-                  ? "bg-red-600 text-white"
-                  : "border border-zinc-800 bg-zinc-950 text-zinc-300 hover:bg-zinc-800"
+                  ? "border-red-600 bg-red-600 text-white"
+                  : "border-zinc-800 bg-zinc-950 text-zinc-300 hover:bg-zinc-800"
               }`}
             >
               {opt.label}
             </button>
           ))}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {kpiPeriodPreset === "custom" && (
-            <>
-              <input
-                type="date"
-                aria-label="Data inicial dos indicadores"
-                value={kpiCustomStart}
-                onChange={(e) => setKpiCustomStart(e.target.value)}
-                className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-xs text-white"
-              />
-              <span className="text-xs text-zinc-400">até</span>
-              <input
-                type="date"
-                aria-label="Data final dos indicadores"
-                value={kpiCustomEnd}
-                onChange={(e) => setKpiCustomEnd(e.target.value)}
-                className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-xs text-white"
-              />
-            </>
-          )}
-          {loadingIndicators && <span className="text-[11px] text-zinc-400">Atualizando...</span>}
-        </div>
+        {kpiPeriodPreset === "custom" && (
+          <div
+            data-testid="kpi-custom-date-range"
+            className="mt-2.5 flex flex-wrap items-center gap-2 border-t border-zinc-800/80 pt-2.5"
+          >
+            <input
+              type="date"
+              aria-label="Data inicial dos indicadores"
+              value={kpiCustomStart}
+              onChange={(e) => setKpiCustomStart(e.target.value)}
+              className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-xs text-white"
+            />
+            <span className="text-xs text-zinc-400">até</span>
+            <input
+              type="date"
+              aria-label="Data final dos indicadores"
+              value={kpiCustomEnd}
+              onChange={(e) => setKpiCustomEnd(e.target.value)}
+              className="rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1 text-xs text-white"
+            />
+          </div>
+        )}
       </div>
 
       {indicators ? (
-        <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-          <div className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900 p-4">
+        <div
+          data-testid="master-kpi-cards-grid"
+          className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-5"
+        >
+          <div className="flex min-h-[104px] items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900 p-4">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-600/15 text-red-400">
               <Store className="h-5 w-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <p className="text-[11px] font-semibold uppercase text-zinc-400">Lojas / Clientes</p>
-              <p className="mt-0.5 text-xl font-extrabold text-white">
+              <p className="mt-0.5 text-xl font-extrabold tabular-nums text-white">
                 {indicators.totalEstablishments ?? overview.establishments.length} lojas · {indicators.totalCustomers} clientes
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900 p-4">
+          <div className="flex min-h-[104px] items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900 p-4">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500/15 text-emerald-400">
               <CheckCircle2 className="h-5 w-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <p className="text-[11px] font-semibold uppercase text-zinc-400">Assinaturas Ativas / Trial</p>
-              <p className="mt-0.5 text-xl font-extrabold text-emerald-400">
+              <p className="mt-0.5 text-xl font-extrabold tabular-nums text-emerald-400">
                 {indicators.activeSubscriptions} ativas · {indicators.trialingSubscriptions} trial
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900 p-4">
+          <div className="flex min-h-[104px] items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900 p-4">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-red-600/15 text-red-400">
               <DollarSign className="h-5 w-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <p className="text-[11px] font-semibold uppercase text-zinc-400">MRR Estimado</p>
-              <p className="mt-0.5 font-mono text-xl font-extrabold text-white">
+              <p className="mt-0.5 font-mono text-xl font-extrabold tabular-nums text-white">
                 R$ {indicators.monthlyRecurringRevenueEstimate.toFixed(2)}
               </p>
-              {kpiPeriodPreset !== "all" && (
-                <p className="text-[11px] text-emerald-400">
-                  Recebido: R$ {indicators.paidRevenueTotal.toFixed(2)}
-                </p>
-              )}
+              <p className="mt-0.5 whitespace-nowrap text-[11px] tabular-nums text-emerald-400">
+                {kpiPeriodPreset === "all" ? "Recebido (total)" : "Recebido"}: R$ {indicators.paidRevenueTotal.toFixed(2)}
+              </p>
             </div>
           </div>
-          <div className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900 p-4">
+          <div className="flex min-h-[104px] items-center gap-3 rounded-xl border border-zinc-800 bg-zinc-900 p-4">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-rose-500/15 text-rose-400">
               <AlertTriangle className="h-5 w-5" />
             </div>
-            <div>
+            <div className="min-w-0">
               <p className="text-[11px] font-semibold uppercase text-zinc-400">Inadimplência / Suspensas</p>
-              <p className="mt-0.5 text-xl font-extrabold text-rose-400">
+              <p className="mt-0.5 text-xl font-extrabold tabular-nums text-rose-400">
                 {indicators.pastDueSubscriptions} atraso · {indicators.suspendedSubscriptions} susp.
               </p>
             </div>
           </div>
-          <div className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-900 p-4">
+          <div className="flex min-h-[104px] items-center justify-between rounded-xl border border-zinc-800 bg-zinc-900 p-4">
             <button
               type="button"
               disabled={sweepingBilling}
@@ -1589,7 +1595,7 @@ export default function MasterPanelPage() {
       ) : (
         <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
           {[0, 1, 2, 3, 4].map((idx) => (
-            <div key={idx} className="h-[82px] animate-pulse rounded-xl border border-zinc-800 bg-zinc-900/70" />
+            <div key={idx} className="h-[104px] animate-pulse rounded-xl border border-zinc-800 bg-zinc-900/70" />
           ))}
         </div>
       )}
