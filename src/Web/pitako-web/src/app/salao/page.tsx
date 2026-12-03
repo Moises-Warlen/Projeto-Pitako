@@ -7,8 +7,6 @@ import {
   CalendarClock,
   Check,
   CreditCard,
-  Minimize2,
-  Monitor,
   Pencil,
   Percent,
   Plus,
@@ -97,7 +95,6 @@ export default function DiningHallPage() {
   const [editTableSectorId, setEditTableSectorId] = useState("");
   const [editTableActive, setEditTableActive] = useState(true);
   const [deleteConfirmTable, setDeleteConfirmTable] = useState<TableDto | null>(null);
-  const [tvMode, setTvMode] = useState(false);
 
   // Waiter call config (enable/disable & custom label per store)
   const [waiterCallEnabled, setWaiterCallEnabled] = useState(true);
@@ -549,47 +546,21 @@ export default function DiningHallPage() {
 
   const originUrl = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
 
-  function toggleSalaoTvMode() {
-    const next = !tvMode;
-    setTvMode(next);
-    if (typeof document !== "undefined") {
-      if (next && !document.fullscreenElement) {
-        document.documentElement.requestFullscreen?.().catch(() => {});
-      } else if (!next && document.fullscreenElement) {
-        document.exitFullscreen?.().catch(() => {});
-      }
-    }
-  }
-
   return (
-    <StoreBrandShell activeSection="/salao" wideLayout hideTopHeader={tvMode}>
+    <StoreBrandShell activeSection="/salao" wideLayout>
       <StorePageHeader
         icon={<UtensilsCrossed className="h-6 w-6" />}
         title="Salão, Mesas, Comandas & QR Code"
         subtitle="Reservas sem conflito, transferência de mesas, divisão exata em centavos e autoatendimento por QR Code."
         rightSlot={
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={toggleSalaoTvMode}
-              className={`inline-flex items-center gap-1.5 rounded-full border px-4 py-2 text-xs font-bold shadow-sm transition ${
-                tvMode
-                  ? "border-rose-500 bg-rose-600 text-white hover:bg-rose-700"
-                  : "border-slate-200 bg-white text-slate-800 hover:bg-slate-50"
-              }`}
-            >
-              {tvMode ? <Minimize2 className="h-3.5 w-3.5" /> : <Monitor className="h-3.5 w-3.5" />}
-              {tvMode ? "Sair do Modo TV Salão" : "Modo TV Salão"}
-            </button>
-            <button
-              type="button"
-              onClick={reloadAll}
-              style={{ backgroundColor: "var(--store-primary)" }}
-              className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-white shadow-sm"
-            >
-              <RefreshCw className="h-3.5 w-3.5" /> Atualizar Salão
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={reloadAll}
+            style={{ backgroundColor: "var(--store-primary)" }}
+            className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-white shadow-sm"
+          >
+            <RefreshCw className="h-3.5 w-3.5" /> Atualizar Salão
+          </button>
         }
       />
 
@@ -666,7 +637,7 @@ export default function DiningHallPage() {
 
       <div className="grid gap-6 lg:grid-cols-3">
         {/* Mesas + Setores */}
-        <div className={`space-y-6 ${tvMode ? "lg:col-span-3" : "lg:col-span-2"}`}>
+        <div className="space-y-6 lg:col-span-2">
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-base font-extrabold text-slate-900">Mapa de Mesas ({tables.length})</h2>
@@ -680,7 +651,7 @@ export default function DiningHallPage() {
                 </div>
               )}
             </div>
-            <div className={`grid gap-3 ${tvMode ? "sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6 2xl:grid-cols-8" : "sm:grid-cols-2 md:grid-cols-3 2xl:grid-cols-4 min-[1920px]:grid-cols-6"}`}>
+            <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3 2xl:grid-cols-4 min-[1920px]:grid-cols-6">
               {tables.map((t) => {
                 const tab = openTabs.find((x) => x.id === t.currentTabId || x.diningTableId === t.id);
                 const occupied = Boolean(tab);
