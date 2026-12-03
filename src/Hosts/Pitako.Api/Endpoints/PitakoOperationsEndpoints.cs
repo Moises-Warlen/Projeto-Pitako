@@ -186,6 +186,24 @@ public static class PitakoOperationsEndpoints
             return res.IsFailure ? ApiSecurityGuard.ProblemFromError(res.Error) : Results.Ok(ToTotemSessionDto(res.Value));
         });
 
+        pubTotem.MapPut("/sessions/{sessionToken}/fulfillment", async (
+            string slug,
+            string sessionToken,
+            UpdateTotemFulfillmentReq req,
+            ITenantRepository tenantRepo,
+            ITenantContextSetter setter,
+            TotemSelfServiceService svc,
+            CancellationToken ct) =>
+        {
+            var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
+            if (tenant is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+
+            setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
+            var res = await svc.UpdateFulfillmentChoiceAsync(sessionToken, req.Choice, ct);
+            return res.IsFailure ? ApiSecurityGuard.ProblemFromError(res.Error) : Results.Ok(ToTotemSessionDto(res.Value));
+        });
+
         pubTotem.MapPost("/sessions/{sessionToken}/checkout", async (
             string slug,
             string sessionToken,
@@ -193,6 +211,7 @@ public static class PitakoOperationsEndpoints
             ITenantRepository tenantRepo,
             ITenantContextSetter setter,
             TotemSelfServiceService svc,
+            IGlobalSettingRepository settingRepo,
             IWhatsAppSecretProtector protector,
             AuthenticationService authSvc,
             IClock clock,
@@ -213,12 +232,15 @@ public static class PitakoOperationsEndpoints
 
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
             var clampedInstallments = Math.Clamp(req.Installments, 1, 12);
-            var res = await svc.ConfirmCheckoutAsync(sessionToken, req.PaymentChoice, req.IdempotencyKey, ct, clampedInstallments, req.CardLast4, req.CardBrand, wantsTestOrder);
+            var res = await svc.ConfirmCheckoutAsync(sessionToken, req.PaymentChoice, req.IdempotencyKey, ct, clampedInstallments, req.CardLast4, req.CardBrand, wantsTestOrder, req.FulfillmentChoice);
             if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
 
             var r = res.Value;
+            var pixKeyOverride = !wantsTestOrder && req.PaymentChoice == TotemPaymentChoice.PixOnTotem
+                ? await PitakoPixPayloadGenerator.ResolveConfiguredPixKeyAsync(settingRepo, tenant.Id, ct)
+                : null;
             var pixCode = !wantsTestOrder && req.PaymentChoice == TotemPaymentChoice.PixOnTotem
-                ? PitakoPixPayloadGenerator.BuildBrCode(tenant, r.DispatchedOrderNumber, r.Session.ItemsSubtotal.Amount)
+                ? PitakoPixPayloadGenerator.BuildBrCode(tenant, r.DispatchedOrderNumber, r.Session.ItemsSubtotal.Amount, pixKeyOverride)
                 : null;
             var isPaymentConfirmed = wantsTestOrder || req.PaymentChoice is TotemPaymentChoice.OnlineCreditCard or TotemPaymentChoice.OnlineDebitCard;
 
@@ -226,6 +248,7 @@ public static class PitakoOperationsEndpoints
             {
                 r.PickupCallCode,
                 r.DispatchedOrderNumber,
+                fulfillmentChoice = r.Session.FulfillmentChoice.ToString(),
                 itemsSubtotal = r.Session.ItemsSubtotal.Amount,
                 paymentChoice = wantsTestOrder ? "TestMode" : r.Session.PaymentChoice?.ToString(),
                 isPaymentConfirmed,
@@ -249,6 +272,8 @@ public static class PitakoOperationsEndpoints
             ITableReservationRepository resRepo,
             IWaiterCallRepository callRepo,
             IGlobalSettingRepository settingRepo,
+            ITenantRepository tenantRepo,
+            ISelfServiceBrandingProvider brandingProvider,
             HttpContext http,
             CancellationToken ct) =>
         {
@@ -257,6 +282,8 @@ public static class PitakoOperationsEndpoints
 
             var tenantId = user!.TenantId ?? Guid.Empty;
             var waiterCallConfig = await DiningWaiterCallConfigHelper.LoadAsync(settingRepo, tenantId, ct);
+            var tenant = tenantId != Guid.Empty ? await tenantRepo.FindByIdAsync(tenantId, ct) : null;
+            var storeBranding = tenantId != Guid.Empty ? await brandingProvider.GetBrandingAsync(tenantId, ct) : null;
 
             var sectors = await sectorRepo.ListOrderedAsync(ct);
             var tables = new List<DiningTable>();
@@ -308,7 +335,9 @@ public static class PitakoOperationsEndpoints
                 {
                     enabled = serviceChargeConfig.Enabled,
                     percent = serviceChargeConfig.Percent
-                }
+                },
+                storeSlug = tenant?.Slug,
+                storeBranding
             });
         });
 
@@ -1617,10 +1646,23 @@ public static class PitakoOperationsEndpoints
                 var key = CustomerOrderGroupKey(o);
                 var totalCustomerOrders = countsByCustomer.TryGetValue(key, out var cnt) ? cnt : 1;
                 var origin = ResolveOrigin(o);
+                string? pickupCallCode = null;
+                if (o.Channel == OrderChannel.SelfServiceTotem && !string.IsNullOrWhiteSpace(o.IdempotencyKey))
+                {
+                    const string prefix = "ss-SelfServiceTotem-";
+                    if (o.IdempotencyKey.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var tail = o.IdempotencyKey[prefix.Length..];
+                        var lastDash = tail.LastIndexOf('-');
+                        if (lastDash > 0)
+                            pickupCallCode = tail[..lastDash];
+                    }
+                }
                 return new
                 {
                     o.Id,
                     o.OrderNumber,
+                    pickupCallCode,
                     isTestOrder = o.OrderNumber.StartsWith("TESTE-", StringComparison.OrdinalIgnoreCase),
                     channel = o.Channel.ToString(),
                     sourceKey = origin.SourceKey,
@@ -3480,7 +3522,8 @@ internal static class PitakoPixPayloadGenerator
 
 public sealed record RegisterTotemReq(string TerminalCode, string DisplayName, TotemFulfillmentChoice DefaultChoice = TotemFulfillmentChoice.CounterPickup, bool RequireCustomerName = false, bool RequireTableOrPagerNumber = false, int IdleTimeoutSeconds = 120);
 public sealed record StartTotemSessionReq(string? TerminalCode = null, TotemFulfillmentChoice? Choice = null, string? CustomerName = null, string? PagerOrTableTag = null);
-public sealed record ConfirmTotemCheckoutReq(TotemPaymentChoice PaymentChoice, string? IdempotencyKey = null, int Installments = 1, string? CardLast4 = null, string? CardBrand = null, string? TestModeToken = null, bool IsTestOrder = false);
+public sealed record UpdateTotemFulfillmentReq(TotemFulfillmentChoice Choice);
+public sealed record ConfirmTotemCheckoutReq(TotemPaymentChoice PaymentChoice, string? IdempotencyKey = null, int Installments = 1, string? CardLast4 = null, string? CardBrand = null, string? TestModeToken = null, bool IsTestOrder = false, TotemFulfillmentChoice? FulfillmentChoice = null);
 public sealed record PayOnlineCardPublicReq(string PaymentType, int Installments = 1, string? CardLast4 = null, string? CardBrand = null);
 
 internal static class PitakoTestModeHelper

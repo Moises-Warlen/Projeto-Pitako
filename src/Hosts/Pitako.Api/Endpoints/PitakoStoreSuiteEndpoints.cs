@@ -2167,8 +2167,8 @@ public static partial class PitakoStoreSuiteEndpoints
             var fulfillmentLabel = order.FulfillmentMode switch
             {
                 FulfillmentMode.Delivery => "Delivery",
-                FulfillmentMode.CounterPickup => "Retirada Balcão",
-                _ => "Mesa / Salão"
+                FulfillmentMode.CounterPickup => order.Channel == OrderChannel.SelfServiceTotem ? "Viagem" : "Retirada Balcão",
+                _ => order.Channel == OrderChannel.SelfServiceTotem ? "Consumir Aqui" : "Mesa / Salão"
             };
 
             var ticketLines = order.Items.Select(i => new TicketLineInput(
@@ -2184,7 +2184,9 @@ public static partial class PitakoStoreSuiteEndpoints
                 order.OrderNumber,
                 $"{order.Channel} ({fulfillmentLabel})",
                 string.IsNullOrWhiteSpace(order.CustomerName) ? "Consumidor" : order.CustomerName,
-                order.FulfillmentMode == FulfillmentMode.DineIn ? "Mesa / Salão" : null,
+                order.Channel == OrderChannel.SelfServiceTotem
+                    ? fulfillmentLabel
+                    : (order.FulfillmentMode == FulfillmentMode.DineIn ? "Mesa / Salão" : null),
                 user.FullName,
                 order.PlacedAtUtc,
                 ticketLines,

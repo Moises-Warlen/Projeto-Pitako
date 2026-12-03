@@ -88,10 +88,13 @@ public sealed class TenantStoreBrandingAndPrintAdapter(
             return null;
 
         var visual = await identityRepo.FindByTenantIdForPublicViewAsync(tenantId, cancellationToken);
+        var logoRef = !string.IsNullOrWhiteSpace(visual?.PublishedLogoUrl)
+            ? visual!.PublishedLogoUrl
+            : visual?.DraftLogoUrl;
         return new SelfServiceStoreBranding(
             tenant.Id,
             tenant.TradeName,
-            visual?.PublishedLogoUrl,
+            logoRef,
             visual?.PublishedPrimaryColorHex ?? "#1E293B",
             visual?.PublishedSecondaryColorHex ?? "#F8FAFC",
             visual?.PublishedAccentColorHex ?? "#0F766E",
@@ -163,8 +166,11 @@ public sealed class SelfServiceOrderDispatcherAdapter(
             ? OrderChannel.SelfServiceTotem
             : OrderChannel.QrCodeTable;
         var mode = request.FulfillmentModeCode.Equals("PICKUP", StringComparison.OrdinalIgnoreCase)
+            || request.FulfillmentModeCode.Equals("CounterPickup", StringComparison.OrdinalIgnoreCase)
             ? FulfillmentMode.CounterPickup
-            : FulfillmentMode.DineIn;
+            : request.FulfillmentModeCode.Equals("Delivery", StringComparison.OrdinalIgnoreCase)
+                ? FulfillmentMode.Delivery
+                : FulfillmentMode.DineIn;
 
         var orderNumber = request.IsTestOrder ? $"TESTE-SS-{seq:D4}" : $"SS-{seq:D5}";
         var orderRes = Order.CreateFromCart(

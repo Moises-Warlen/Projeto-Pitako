@@ -48,7 +48,8 @@ public enum TotemPaymentChoice
     PixOnTotem = 2,
     PayAtCashier = 3,
     OnlineCreditCard = 4,
-    OnlineDebitCard = 5
+    OnlineDebitCard = 5,
+    DebitTapOnTotem = 6
 }
 
 public enum TotemSessionStatus
@@ -578,6 +579,16 @@ public sealed class TotemOrderSession : TenantScopedAggregateRoot
 
         _lines.Remove(line);
         RecalculateSubtotal();
+        return Result.Success();
+    }
+
+    public Result UpdateFulfillmentChoice(TotemFulfillmentChoice choice, int extendIdleSeconds, DateTimeOffset utcNow)
+    {
+        var check = EnsureEditable(utcNow, extendIdleSeconds);
+        if (check.IsFailure)
+            return check;
+
+        FulfillmentChoice = choice;
         return Result.Success();
     }
 

@@ -7,6 +7,7 @@ import {
   CalendarClock,
   Check,
   CreditCard,
+  ExternalLink,
   Pencil,
   Percent,
   Plus,
@@ -20,9 +21,9 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { QrCodeMatrix } from "@/components/QrCodeMatrix";
-import { StoreBrandShell } from "@/components/StoreBrandShell";
+import { readCachedStoreBrandTheme, StoreBrandShell } from "@/components/StoreBrandShell";
 import { StorePageHeader } from "@/components/StorePageHeader";
-import { apiFetch, loadSession } from "@/lib/api";
+import { apiFetch, loadSession, resolveMediaUrl } from "@/lib/api";
 
 interface SectorDto {
   id: string;
@@ -84,6 +85,7 @@ export default function DiningHallPage() {
   const [openTabs, setOpenTabs] = useState<TabDto[]>([]);
   const [waiterCalls, setWaiterCalls] = useState<WaiterCallDto[]>([]);
   const [catalogProds, setCatalogProds] = useState<CatalogSimpleProd[]>([]);
+  const [storeBrandMeta, setStoreBrandMeta] = useState<{ storeName?: string; logoUrl?: string | null } | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
 
   const [selectedTabId, setSelectedTabId] = useState<string>("");
@@ -152,6 +154,8 @@ export default function DiningHallPage() {
         waiterCalls: WaiterCallDto[];
         waiterCallConfig?: { enabled: boolean; staffLabel: string };
         serviceChargeConfig?: { enabled: boolean; percent: number };
+        storeSlug?: string | null;
+        storeBranding?: { storeName?: string; logoUrl?: string | null } | null;
       }>("/api/v1/dining/overview", {}, session.accessToken);
       const [ovRes, catRes] = await Promise.all([
         ovResPromise,
@@ -159,6 +163,13 @@ export default function DiningHallPage() {
       ]);
 
       if (ovRes.ok && ovRes.data) {
+        if (ovRes.data.storeSlug) setSlug(ovRes.data.storeSlug);
+        if (ovRes.data.storeBranding) {
+          setStoreBrandMeta({
+            storeName: ovRes.data.storeBranding.storeName,
+            logoUrl: ovRes.data.storeBranding.logoUrl ?? null
+          });
+        }
         setSectors(ovRes.data.sectors);
         setTables(ovRes.data.tables);
         setOpenTabs(ovRes.data.openTabs);
@@ -1304,25 +1315,62 @@ export default function DiningHallPage() {
       )}
 
       {/* Modal QR Code da Mesa */}
-      {qrPreviewTable && (
-        <div role="dialog" aria-modal="true" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
+      {qrPreviewTable && (() => {
+        const cachedBrand = readCachedStoreBrandTheme();
+        const activeSlug = loadSession()?.storeSlug || slug;
+        const activeLogoUrl = storeBrandMeta?.logoUrl || cachedBrand?.logoUrl || null;
+        const activeStoreName = storeBrandMeta?.storeName || cachedBrand?.tradeName || "Cardápio da Loja";
+        const resolvedLogo = resolveMediaUrl(activeLogoUrl);
+        const mesaUrl = `${originUrl}/mesa/${activeSlug}/${qrPreviewTable.qrCodeToken}`;
+        return (
+        <div role="dialog" aria-modal="true" data-testid="salao-qr-modal" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
           <div className="w-full max-w-sm rounded-3xl bg-white p-6 text-center shadow-2xl">
+            {resolvedLogo && (
+              <div className="mb-3 flex items-center justify-center gap-2">
+                <img
+                  src={resolvedLogo}
+                  alt={`Logo ${activeStoreName}`}
+                  data-testid="salao-qr-store-logo"
+                  className="h-9 w-9 rounded-lg border border-slate-200 bg-white object-contain p-0.5"
+                />
+                <span className="text-sm font-extrabold text-slate-800">{activeStoreName}</span>
+              </div>
+            )}
             <h3 className="text-lg font-extrabold text-slate-900">QR Code · Mesa {qrPreviewTable.tableCode}</h3>
-            <p className="mt-1 text-xs text-slate-500">O cliente escaneia para ver a conta, pedir itens ou chamar o garçom.</p>
+            <p className="mt-1 text-xs text-slate-500">O cliente escaneia para abrir o cardápio de {activeStoreName}, pedir itens ou chamar atendimento.</p>
             <div className="my-5 flex justify-center">
-              <QrCodeMatrix value={`${originUrl}/mesa/${slug}/${qrPreviewTable.qrCodeToken}`} size={200} alt={`QR Mesa ${qrPreviewTable.tableCode}`} />
+              <QrCodeMatrix
+                value={mesaUrl}
+                size={200}
+                alt={`QR Mesa ${qrPreviewTable.tableCode}`}
+                logoUrl={activeLogoUrl}
+                logoAlt={`Logo ${activeStoreName}`}
+              />
             </div>
-            <button
-              type="button"
-              data-testid="salao-qr-close-btn"
-              onClick={() => setQrPreviewTable(null)}
-              className="w-full rounded-xl border border-slate-300 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
-            >
-              Fechar
-            </button>
+            <div className="flex gap-2">
+              <a
+                href={`/mesa/${activeSlug}/${qrPreviewTable.qrCodeToken}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="salao-qr-open-link"
+                style={{ backgroundColor: "var(--store-primary)" }}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-bold text-white shadow-sm hover:opacity-95"
+              >
+                <ExternalLink className="h-3.5 w-3.5" /> Abrir Mesa
+              </a>
+              <button
+                type="button"
+                data-testid="salao-qr-close-btn"
+                onClick={() => setQrPreviewTable(null)}
+                className="flex-1 rounded-xl border border-slate-300 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+              >
+                Fechar
+              </button>
+            </div>
           </div>
         </div>
-      )}
+        );
+      })()}
     </StoreBrandShell>
   );
 }

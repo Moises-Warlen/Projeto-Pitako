@@ -6,12 +6,19 @@ import { QrCodeMatrix } from "@/components/QrCodeMatrix";
 import { StoreBrandShell, StoreBrandTheme } from "@/components/StoreBrandShell";
 import { ModifierSelectionPayload, ProductCustomizationModal } from "@/components/storefront/ProductCustomizationModal";
 import { formatBrl, ProductMediaFrame } from "@/components/storefront/ProductMediaFrame";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, resolveMediaUrl } from "@/lib/api";
 import { MenuProduct, PublicMenuResponse } from "@/types/menu";
 
 interface QrSummaryDto {
   sessionToken: string;
   tableCode: string;
+  storeBranding?: {
+    storeName?: string;
+    logoUrl?: string | null;
+    primaryColorHex?: string;
+    secondaryColorHex?: string;
+    accentColorHex?: string;
+  } | null;
   waiterCallConfig?: {
     enabled: boolean;
     staffLabel: string;
@@ -66,18 +73,34 @@ export default function QrTableSelfServicePage({ params }: { params: { slug: str
       apiFetch<PublicMenuResponse>(`/api/v1/public/store/${params.slug}/menu`)
     ]);
 
-    if (storeRes.ok && storeRes.data) {
-      if (typeof document !== "undefined") document.title = `${storeRes.data.tradeName} | Autoatendimento na Mesa`;
+    const storeData = storeRes.ok && storeRes.data ? storeRes.data : null;
+    const sumData = sumRes.ok && sumRes.data ? sumRes.data : null;
+    const sumBrand = sumData?.storeBranding;
+    const resolvedTradeName = storeData?.tradeName || sumBrand?.storeName || `Mesa · ${params.slug}`;
+    const resolvedLogoUrl = storeData?.branding?.logoUrl || sumBrand?.logoUrl || null;
+
+    if (storeData || sumBrand) {
       setTheme({
-        tradeName: storeRes.data.tradeName,
-        formattedCnpj: storeRes.data.formattedCnpj,
-        logoUrl: storeRes.data.branding.logoUrl,
-        primaryColorHex: storeRes.data.branding.primaryColorHex,
-        secondaryColorHex: storeRes.data.branding.secondaryColorHex,
-        accentColorHex: storeRes.data.branding.accentColorHex
+        tradeName: resolvedTradeName,
+        formattedCnpj: storeData?.formattedCnpj || "",
+        logoUrl: resolvedLogoUrl,
+        primaryColorHex: storeData?.branding?.primaryColorHex || sumBrand?.primaryColorHex || "#4C1D95",
+        secondaryColorHex: storeData?.branding?.secondaryColorHex || sumBrand?.secondaryColorHex || "#FAF5FF",
+        accentColorHex: storeData?.branding?.accentColorHex || sumBrand?.accentColorHex || "#F59E0B"
       });
+
+      if (typeof document !== "undefined") {
+        const tableLabel = sumData?.tableCode ? `Mesa ${sumData.tableCode}` : "Mesa";
+        document.title = `${resolvedTradeName} · ${tableLabel}`;
+        const iconHref = resolveMediaUrl(resolvedLogoUrl);
+        if (iconHref) {
+          document.querySelectorAll('link[rel="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]').forEach((el) => {
+            el.setAttribute("href", iconHref);
+          });
+        }
+      }
     }
-    if (sumRes.ok && sumRes.data) setSummary(sumRes.data);
+    if (sumData) setSummary(sumData);
     if (menuRes.ok && menuRes.data) setMenu(menuRes.data);
   }, [params.slug, params.token]);
 
@@ -154,15 +177,25 @@ export default function QrTableSelfServicePage({ params }: { params: { slug: str
       : menu?.categories.find((c) => c.id === activeCatId)?.name || "Cardápio";
 
   return (
-    <StoreBrandShell theme={theme} hideOpsNav>
+    <StoreBrandShell theme={theme} hideOpsNav hideCnpjInHeader>
       <div className="mx-auto w-full max-w-5xl space-y-4 overflow-x-hidden sm:space-y-6">
         <section className="rounded-3xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
           <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-            <div className="min-w-0">
-              <span className="inline-block rounded-full bg-indigo-100 px-3 py-1 text-xs font-extrabold text-indigo-800">
-                Mesa {summary?.tableCode || params.token} · Comanda {summary?.tab.tabCode || "Ativa"}
-              </span>
-              <h1 className="mt-2 text-lg font-extrabold text-slate-900 sm:text-xl">Cardápio Digital &amp; Pagamento na Mesa</h1>
+            <div className="flex min-w-0 items-center gap-3">
+              {resolveMediaUrl(theme.logoUrl) && (
+                <img
+                  src={resolveMediaUrl(theme.logoUrl)!}
+                  alt={`Logo ${theme.tradeName}`}
+                  data-testid="mesa-store-logo"
+                  className="h-12 w-12 shrink-0 rounded-2xl border border-slate-200 bg-white object-contain p-1 shadow-xs"
+                />
+              )}
+              <div className="min-w-0">
+                <span className="inline-block rounded-full bg-indigo-100 px-3 py-1 text-xs font-extrabold text-indigo-800">
+                  {theme.tradeName} · Mesa {summary?.tableCode || params.token} · Comanda {summary?.tab.tabCode || "Ativa"}
+                </span>
+                <h1 className="mt-1.5 text-lg font-extrabold text-slate-900 sm:text-xl">Cardápio Digital &amp; Pagamento na Mesa</h1>
+              </div>
             </div>
             <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
               {(summary?.waiterCallConfig?.enabled ?? true) && (

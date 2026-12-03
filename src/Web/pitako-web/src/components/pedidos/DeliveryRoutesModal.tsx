@@ -46,6 +46,7 @@ import { usePitakoRealtime } from "@/lib/usePitakoRealtime";
 export interface PedidoOrderItem {
   id: string;
   orderNumber: string;
+  pickupCallCode?: string | null;
   isTestOrder?: boolean;
   channel: string;
   sourceKey?: string;

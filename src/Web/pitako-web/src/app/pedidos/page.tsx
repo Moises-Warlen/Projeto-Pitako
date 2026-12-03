@@ -196,6 +196,32 @@ function brl(val: number): string {
   return val.toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 }
 
+function isTotemOrder(o: PedidoOrderItem): boolean {
+  return o.channel === "SelfServiceTotem" || o.sourceKey === "totem";
+}
+
+function formatOrderFulfillmentBadge(o: PedidoOrderItem): { label: string; className: string } {
+  const modeLow = (o.fulfillmentMode || "").toLowerCase();
+  const isDelivery = o.fulfillmentModeCode === 1 || modeLow === "delivery";
+  const isPickup = o.fulfillmentModeCode === 2 || modeLow === "counterpickup";
+
+  if (isDelivery) {
+    return { label: "Delivery", className: "bg-slate-100 text-slate-700" };
+  }
+  if (isTotemOrder(o)) {
+    return isPickup
+      ? { label: "🛍️ Viagem", className: "border border-amber-300 bg-amber-100 text-amber-950 font-extrabold" }
+      : { label: "🍽️ Consumir Aqui", className: "border border-emerald-300 bg-emerald-100 text-emerald-950 font-extrabold" };
+  }
+  if (isPickup) {
+    return { label: "Retirada / Viagem", className: "bg-amber-50 text-amber-900" };
+  }
+  if (o.channel === "QrCodeTable" || o.channel === "TableWaiter") {
+    return { label: "Mesa / Salão", className: "bg-violet-50 text-violet-900" };
+  }
+  return { label: "Consumir no Local", className: "bg-emerald-50 text-emerald-900" };
+}
+
 function originBadgeClasses(category?: string): string {
   const low = (category || "").toLowerCase();
   if (low.includes("ifood")) return "border-red-200 bg-red-100 text-red-800";
@@ -585,7 +611,7 @@ export default function OrdersKanbanPage() {
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-700 bg-slate-950 px-5 py-3 text-white shadow-xl">
           <div className="flex flex-wrap items-center gap-3">
             <span className="inline-flex items-center gap-2 rounded-xl bg-violet-600 px-3 py-1 text-xs font-black uppercase tracking-wider">
-              <Tv className="h-4 w-4" /> {tvMode === "KDS" ? "Modo TV Cozinha (KDS)" : "Painel TV de Retirada"}
+              <Tv className="h-4 w-4" /> {tvMode === "KDS" ? "Modo TV Cozinha (KDS)" : "Painel de Senhas · Totem"}
             </span>
             <span className="text-sm font-bold text-slate-200">{storeMeta.tradeName}</span>
             {token && (
@@ -613,32 +639,48 @@ export default function OrdersKanbanPage() {
         </div>
       )}
 
-      {tvMode === "SENHAS" ? (
-        <div className="grid min-h-[78vh] gap-6 md:grid-cols-2">
+      {tvMode === "SENHAS" ? (() => {
+        const totemOrders = orders.filter(isTotemOrder);
+        const preparingTotemOrders = totemOrders.filter((o) => o.statusCode === 2 || o.statusCode === 3);
+        const readyTotemOrders = totemOrders.filter((o) => o.statusCode === 4);
+        return (
+        <div className="grid min-h-[78vh] gap-6 md:grid-cols-2" data-testid="painel-senhas-board">
           <section className="flex flex-col rounded-3xl border-2 border-amber-500/40 bg-slate-950 p-6 text-white shadow-2xl">
             <h2 className="mb-5 border-b border-slate-800 pb-4 text-center text-2xl font-black uppercase tracking-wider text-amber-400 2xl:text-4xl">
-              Em Preparo ({orders.filter((o) => o.statusCode === 2 || o.statusCode === 3).length})
+              Em Preparo ({preparingTotemOrders.length})
             </h2>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 2xl:grid-cols-3">
-              {orders
-                .filter((o) => o.statusCode === 2 || o.statusCode === 3)
+              {preparingTotemOrders
                 .slice(0, 18)
-                .map((o) => (
-                  <div
-                    key={o.id}
-                    className="flex flex-col items-center justify-center rounded-2xl border border-amber-400/30 bg-slate-900 p-5 text-center"
-                  >
-                    <span className="font-mono text-4xl font-black tracking-wider text-amber-300 2xl:text-5xl">
-                      {o.orderNumber}
-                    </span>
-                    <span className="mt-2 truncate text-base font-bold text-slate-200 2xl:text-xl">
-                      {(o.customerName || "Cliente").split(" ")[0]}
-                    </span>
-                  </div>
-                ))}
-              {orders.filter((o) => o.statusCode === 2 || o.statusCode === 3).length === 0 && (
+                .map((o) => {
+                  const fulfillment = formatOrderFulfillmentBadge(o);
+                  return (
+                    <div
+                      key={o.id}
+                      data-testid="senhas-card-preparing"
+                      data-channel={o.channel}
+                      className="flex flex-col items-center justify-center rounded-2xl border border-amber-400/30 bg-slate-900 p-5 text-center"
+                    >
+                      <span className="font-mono text-4xl font-black tracking-wider text-amber-300 2xl:text-5xl">
+                        {o.pickupCallCode || o.orderNumber}
+                      </span>
+                      {o.pickupCallCode && (
+                        <span className="mt-0.5 font-mono text-[11px] font-bold text-slate-400">
+                          {o.orderNumber}
+                        </span>
+                      )}
+                      <span className="mt-2 truncate text-base font-bold text-slate-200 2xl:text-xl">
+                        {(o.customerName || "Cliente").split(" ")[0]}
+                      </span>
+                      <span className="mt-2 rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-200">
+                        {fulfillment.label}
+                      </span>
+                    </div>
+                  );
+                })}
+              {preparingTotemOrders.length === 0 && (
                 <p className="col-span-full py-16 text-center text-lg font-semibold text-slate-500">
-                  Nenhum pedido em preparo no momento.
+                  Nenhum pedido do Totem em preparo no momento.
                 </p>
               )}
             </div>
@@ -646,34 +688,50 @@ export default function OrdersKanbanPage() {
 
           <section className="flex flex-col rounded-3xl border-2 border-emerald-500/50 bg-slate-950 p-6 text-white shadow-2xl">
             <h2 className="mb-5 border-b border-slate-800 pb-4 text-center text-2xl font-black uppercase tracking-wider text-emerald-400 2xl:text-4xl">
-              Pronto p/ Retirada ({orders.filter((o) => o.statusCode === 4).length})
+              Pronto p/ Retirada ({readyTotemOrders.length})
             </h2>
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 2xl:grid-cols-3">
-              {orders
-                .filter((o) => o.statusCode === 4)
+              {readyTotemOrders
                 .slice(0, 18)
-                .map((o) => (
-                  <div
-                    key={o.id}
-                    className="flex flex-col items-center justify-center rounded-2xl border-2 border-emerald-400 bg-emerald-950/60 p-6 text-center shadow-lg"
-                  >
-                    <span className="font-mono text-5xl font-black tracking-wider text-emerald-300 2xl:text-6xl">
-                      {o.orderNumber}
-                    </span>
-                    <span className="mt-2 truncate text-lg font-extrabold text-white 2xl:text-2xl">
-                      {(o.customerName || "Cliente").split(" ")[0]}
-                    </span>
-                  </div>
-                ))}
-              {orders.filter((o) => o.statusCode === 4).length === 0 && (
+                .map((o) => {
+                  const fulfillment = formatOrderFulfillmentBadge(o);
+                  return (
+                    <div
+                      key={o.id}
+                      data-testid="senhas-card-ready-blinking"
+                      data-channel={o.channel}
+                      className="animate-pulse flex flex-col items-center justify-center rounded-2xl border-2 border-emerald-400 bg-emerald-900/80 p-6 text-center ring-4 ring-emerald-400/50 shadow-2xl shadow-emerald-500/30"
+                    >
+                      <span className="mb-2 inline-flex items-center gap-1 rounded-full bg-emerald-400 px-2.5 py-0.5 text-[11px] font-black uppercase tracking-wider text-emerald-950">
+                        🔔 PRONTO · RETIRE AQUI
+                      </span>
+                      <span className="font-mono text-5xl font-black tracking-wider text-emerald-200 2xl:text-6xl">
+                        {o.pickupCallCode || o.orderNumber}
+                      </span>
+                      {o.pickupCallCode && (
+                        <span className="mt-0.5 font-mono text-[11px] font-bold text-emerald-300/80">
+                          {o.orderNumber}
+                        </span>
+                      )}
+                      <span className="mt-2 truncate text-lg font-extrabold text-white 2xl:text-2xl">
+                        {(o.customerName || "Cliente").split(" ")[0]}
+                      </span>
+                      <span className="mt-2 rounded-full bg-emerald-950/80 px-2.5 py-0.5 text-[11px] font-extrabold text-emerald-200">
+                        {fulfillment.label}
+                      </span>
+                    </div>
+                  );
+                })}
+              {readyTotemOrders.length === 0 && (
                 <p className="col-span-full py-16 text-center text-lg font-semibold text-slate-500">
-                  Aguardando pedidos prontos para chamada.
+                  Aguardando pedidos do Totem prontos para chamada.
                 </p>
               )}
             </div>
           </section>
         </div>
-      ) : (
+        );
+      })() : (
       <>
       {/* Banner Urgente de Campainha Contínua iFood para Novos Pedidos */}
       {token && pendingAcceptanceOrders.length > 0 && (
@@ -1054,6 +1112,11 @@ export default function OrdersKanbanPage() {
                             <span className={`font-mono font-bold text-slate-900 ${tvMode === "KDS" ? "text-base font-black" : "text-xs"}`}>
                               {o.orderNumber}
                             </span>
+                            {o.pickupCallCode && (
+                              <span className="rounded-md bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-black text-white">
+                                Senha {o.pickupCallCode}
+                              </span>
+                            )}
                             <span
                               className={`rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${originBadgeClasses(o.sourceCategory || o.channel)}`}
                             >
@@ -1063,9 +1126,17 @@ export default function OrdersKanbanPage() {
                               <Clock className="h-2.5 w-2.5" /> {elapsedMin}m
                             </span>
                           </div>
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
-                            {o.fulfillmentMode}
-                          </span>
+                          {(() => {
+                            const fulfillment = formatOrderFulfillmentBadge(o);
+                            return (
+                              <span
+                                data-testid="kanban-order-fulfillment-badge"
+                                className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${fulfillment.className}`}
+                              >
+                                {fulfillment.label}
+                              </span>
+                            );
+                          })()}
                         </div>
 
                         <div className="mt-1 flex flex-wrap items-center justify-between gap-1">

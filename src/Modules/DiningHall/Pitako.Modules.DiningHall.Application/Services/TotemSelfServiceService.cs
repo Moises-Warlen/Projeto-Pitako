@@ -243,6 +243,21 @@ public sealed class TotemSelfServiceService
         return remRes.IsFailure ? Result.Failure<TotemOrderSession>(remRes.Error) : Result.Success(session);
     }
 
+    public async Task<Result<TotemOrderSession>> UpdateFulfillmentChoiceAsync(
+        string sessionToken,
+        TotemFulfillmentChoice choice,
+        CancellationToken cancellationToken = default)
+    {
+        var loadRes = await LoadSessionAndTerminalAsync(sessionToken, cancellationToken);
+        if (loadRes.IsFailure)
+            return Result.Failure<TotemOrderSession>(loadRes.Error);
+
+        var (session, terminal) = loadRes.Value;
+        var res = session.UpdateFulfillmentChoice(choice, terminal.IdleTimeoutSeconds, _clock.UtcNow);
+        await _sessionRepo.SaveChangesAsync(cancellationToken);
+        return res.IsFailure ? Result.Failure<TotemOrderSession>(res.Error) : Result.Success(session);
+    }
+
     public async Task<Result<TotemConfirmationReceipt>> ConfirmCheckoutAsync(
         string sessionToken,
         TotemPaymentChoice paymentChoice,
@@ -251,7 +266,8 @@ public sealed class TotemSelfServiceService
         int installments = 1,
         string? cardLast4 = null,
         string? cardBrand = null,
-        bool isTestOrder = false)
+        bool isTestOrder = false,
+        TotemFulfillmentChoice? fulfillmentChoice = null)
     {
         TenantGuard.EnsureResolved(_tenantContext);
 
@@ -290,6 +306,13 @@ public sealed class TotemSelfServiceService
         if (session.Lines.Count == 0)
             return Result.Failure<TotemConfirmationReceipt>(Error.Validation("Totem.EmptyBasket", "Adicione ao menos um item antes de confirmar no totem."));
 
+        if (fulfillmentChoice.HasValue && session.FulfillmentChoice != fulfillmentChoice.Value)
+        {
+            var updRes = session.UpdateFulfillmentChoice(fulfillmentChoice.Value, terminal.IdleTimeoutSeconds, utcNow);
+            if (updRes.IsFailure)
+                return Result.Failure<TotemConfirmationReceipt>(updRes.Error);
+        }
+
         var nextSeq = await _sessionRepo.CountConfirmedAsync(cancellationToken) + 1;
         var pickupCode = isTestOrder ? $"TESTE-T{nextSeq:D3}" : $"T-{nextSeq:D4}";
         var fulfillmentCode = session.FulfillmentChoice == TotemFulfillmentChoice.DineIn ? "DineIn" : "CounterPickup";
@@ -313,17 +336,18 @@ public sealed class TotemSelfServiceService
             : session.ItemsSubtotal.Amount;
 
         var paymentMethodLabel = isTestOrder
-            ? "PEDIDO TESTE TOTEM · Sem cobrança (Sem estoque)"
+            ? "PEDIDO TESTE TOTEM · Sem cobrança"
             : paymentChoice switch
             {
-                TotemPaymentChoice.PixOnTotem => "PIX na Tela (Totem)",
+                TotemPaymentChoice.PixOnTotem => "Pix QR Code (Totem)",
                 TotemPaymentChoice.OnlineCreditCard => cleanInstallments > 1
-                    ? $"Cartão de Crédito Online{cardSuffix} ({cleanInstallments}x de R$ {installmentVal:0.00})"
-                    : $"Cartão de Crédito Online{cardSuffix} (À vista)",
-                TotemPaymentChoice.OnlineDebitCard => $"Cartão de Débito Online{cardSuffix}",
+                    ? $"Crédito Online ({cleanInstallments}x)"
+                    : "Crédito Online (À vista)",
+                TotemPaymentChoice.OnlineDebitCard => "Débito Online",
                 TotemPaymentChoice.CardTapOnTotem => cleanInstallments > 1
-                    ? $"Cartão Crédito Totem ({cleanInstallments}x)"
-                    : "Cartão no Totem",
+                    ? $"Crédito Totem ({cleanInstallments}x)"
+                    : "Crédito (Totem)",
+                TotemPaymentChoice.DebitTapOnTotem => "Débito (Totem)",
                 TotemPaymentChoice.PayAtCashier => "Pagar no Caixa",
                 _ => paymentChoice.ToString()
             };
