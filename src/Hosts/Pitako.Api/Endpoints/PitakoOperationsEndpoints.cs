@@ -494,6 +494,87 @@ public static class PitakoOperationsEndpoints
             return Results.Ok(res.Value.Select(s => new { s.PayerIndex, amount = s.Amount.Amount }));
         });
 
+        dining.MapPost("/tables/{id:guid}/release", async (
+            Guid id,
+            ApiSecurityGuard guard,
+            DiningHallManagementService svc,
+            IQrTableSessionRepository sessionRepo,
+            IWaiterCallRepository callRepo,
+            IClock clock,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.DiningHall, PermissionAction.Edit, ct);
+            if (err is not null) return err;
+
+            var res = await svc.ReleaseEmptyTableOrTabAsync(user!, id, null, ct);
+            if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            var utcNow = clock.UtcNow;
+            var activeSess = await sessionRepo.FindActiveByTableAsync(id, ct);
+            if (activeSess is not null)
+            {
+                activeSess.Close(utcNow);
+                await sessionRepo.SaveChangesAsync(ct);
+            }
+
+            var pendingCalls = (await callRepo.ListPendingAsync(ct)).Where(c => c.DiningTableId == id).ToList();
+            if (pendingCalls.Count > 0)
+            {
+                foreach (var pc in pendingCalls)
+                {
+                    var trackedCall = await callRepo.FindByIdAsync(pc.Id, ct);
+                    trackedCall?.Complete(user!.Id, utcNow);
+                }
+                await callRepo.SaveChangesAsync(ct);
+            }
+
+            return Results.Ok(new { releasedTableId = res.Value ?? id });
+        });
+
+        dining.MapPost("/tabs/{id:guid}/release", async (
+            Guid id,
+            ApiSecurityGuard guard,
+            DiningHallManagementService svc,
+            IQrTableSessionRepository sessionRepo,
+            IWaiterCallRepository callRepo,
+            IClock clock,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.DiningHall, PermissionAction.Edit, ct);
+            if (err is not null) return err;
+
+            var res = await svc.ReleaseEmptyTableOrTabAsync(user!, null, id, ct);
+            if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            var utcNow = clock.UtcNow;
+            if (res.Value.HasValue)
+            {
+                var activeSess = await sessionRepo.FindActiveByTableAsync(res.Value.Value, ct);
+                if (activeSess is not null)
+                {
+                    activeSess.Close(utcNow);
+                    await sessionRepo.SaveChangesAsync(ct);
+                }
+            }
+
+            var pendingCalls = (await callRepo.ListPendingAsync(ct))
+                .Where(c => c.DiningTabId == id || (res.Value.HasValue && c.DiningTableId == res.Value.Value))
+                .ToList();
+            if (pendingCalls.Count > 0)
+            {
+                foreach (var pc in pendingCalls)
+                {
+                    var trackedCall = await callRepo.FindByIdAsync(pc.Id, ct);
+                    trackedCall?.Complete(user!.Id, utcNow);
+                }
+                await callRepo.SaveChangesAsync(ct);
+            }
+
+            return Results.Ok(new { releasedTabId = id, releasedTableId = res.Value });
+        });
+
         dining.MapPost("/tabs/{id:guid}/pay", async (
             Guid id,
             PayTabReq req,
@@ -598,17 +679,16 @@ public static class PitakoOperationsEndpoints
 
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
             var serviceChargeCfg = await DiningServiceChargeConfigHelper.LoadAsync(settingRepo, tenant.Id, ct);
-            var defaultPct = serviceChargeCfg.Enabled ? serviceChargeCfg.Percent : 0m;
-            var res = await qrSvc.StartOrResumeByQrTokenAsync(token, defaultServiceChargePercent: defaultPct, cancellationToken: ct);
+            var res = await qrSvc.GetBrowseSummaryByQrTokenAsync(token, ct);
             if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
 
             var waiterCfg = await DiningWaiterCallConfigHelper.LoadAsync(settingRepo, tenant.Id, ct);
 
             return Results.Ok(new
             {
-                sessionToken = res.Value.Session.SessionToken,
+                sessionToken = res.Value.SessionToken,
                 tableCode = res.Value.Table.TableCode,
-                tab = ToTabDto(res.Value.OpenTab),
+                tab = res.Value.OpenTab is not null ? ToTabDto(res.Value.OpenTab) : null,
                 storeBranding = res.Value.StoreBranding,
                 waiterCallConfig = new
                 {

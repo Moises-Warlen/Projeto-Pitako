@@ -409,6 +409,78 @@ public sealed class DiningHallManagementService : IQrTableLookupService
         return Result.Success(table);
     }
 
+    public async Task<Result<Guid?>> ReleaseEmptyTableOrTabAsync(
+        User actor,
+        Guid? tableId,
+        Guid? tabId,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = ValidateTenantActor(actor, PermissionAction.Edit);
+        if (guard.IsFailure)
+            return Result.Failure<Guid?>(guard.Error);
+
+        var utcNow = _clock.UtcNow;
+        Guid? resolvedTableId = tableId;
+
+        if (tabId.HasValue && tabId.Value != Guid.Empty)
+        {
+            var tab = await _tabRepo.FindByIdAsync(tabId.Value, cancellationToken);
+            if (tab is null)
+                return Result.Failure<Guid?>(Error.NotFound("Tab.NotFound", "Comanda não encontrada."));
+
+            TenantGuard.EnsureOwnership(_tenantContext, tab);
+            DiningTable? linkedTable = tab.DiningTableId.HasValue
+                ? await _tableRepo.FindByIdAsync(tab.DiningTableId.Value, cancellationToken)
+                : null;
+            if (linkedTable is not null)
+            {
+                TenantGuard.EnsureOwnership(_tenantContext, linkedTable);
+                resolvedTableId = linkedTable.Id;
+            }
+
+            var cancelRes = tab.CancelWithoutConsumption(actor.Id, linkedTable, utcNow);
+            if (cancelRes.IsFailure)
+                return Result.Failure<Guid?>(cancelRes.Error);
+
+            await _tabRepo.SaveChangesAsync(cancellationToken);
+            return Result.Success(resolvedTableId);
+        }
+
+        if (tableId.HasValue && tableId.Value != Guid.Empty)
+        {
+            var table = await _tableRepo.FindByIdAsync(tableId.Value, cancellationToken);
+            if (table is null)
+                return Result.Failure<Guid?>(Error.NotFound("Dining.TableNotFound", "Mesa não encontrada."));
+
+            TenantGuard.EnsureOwnership(_tenantContext, table);
+
+            if (table.CurrentTabId.HasValue)
+            {
+                var tab = await _tabRepo.FindByIdAsync(table.CurrentTabId.Value, cancellationToken);
+                if (tab is not null && tab.Status is not (DiningTabStatus.Closed or DiningTabStatus.Cancelled))
+                {
+                    TenantGuard.EnsureOwnership(_tenantContext, tab);
+                    var cancelRes = tab.CancelWithoutConsumption(actor.Id, table, utcNow);
+                    if (cancelRes.IsFailure)
+                        return Result.Failure<Guid?>(cancelRes.Error);
+                }
+                else
+                {
+                    table.ReleaseToAvailable();
+                }
+            }
+            else if (table.Status != DiningTableStatus.Inactive)
+            {
+                table.ReleaseToAvailable();
+            }
+
+            await _tabRepo.SaveChangesAsync(cancellationToken);
+            return Result.Success<Guid?>(table.Id);
+        }
+
+        return Result.Failure<Guid?>(Error.Validation("Dining.ReleaseTargetRequired", "Informe a mesa ou comanda para liberar."));
+    }
+
     private Result<Guid> ValidateTenantActor(User actor, PermissionAction action)
     {
         ArgumentNullException.ThrowIfNull(actor);

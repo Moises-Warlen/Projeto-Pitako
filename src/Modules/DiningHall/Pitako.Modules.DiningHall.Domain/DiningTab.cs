@@ -475,6 +475,37 @@ public sealed class DiningTab : TenantScopedAggregateRoot
         return Result.Success();
     }
 
+    /// <summary>
+    /// Encerra comanda sem consumo (itens ativos zerados e sem pagamentos) e libera a mesa para Disponível.
+    /// </summary>
+    public Result CancelWithoutConsumption(Guid actorUserId, DiningTable? linkedTable, DateTimeOffset utcNow)
+    {
+        if (Status is DiningTabStatus.Closed or DiningTabStatus.Cancelled)
+            return Result.Failure(Error.Conflict("Tab.AlreadyClosed", "Comanda já encerrada."));
+        if (_items.Any(i => i.Status != DiningTabItemStatus.Cancelled) || PaidAmount.Amount > 0m)
+        {
+            return Result.Failure(Error.Conflict(
+                "Tab.HasConsumption",
+                "Esta comanda possui itens ativos ou pagamentos. Cancele os itens antes ou finalize o recebimento."));
+        }
+
+        Status = DiningTabStatus.Cancelled;
+        ClosedAtUtc = utcNow;
+        RecalculateTotals();
+        linkedTable?.ReleaseToAvailable();
+
+        _auditEvents.Add(new DiningTabAuditEvent(
+            Guid.NewGuid(),
+            TenantId,
+            Id,
+            "TabReleasedWithoutConsumption",
+            "Comanda liberada/cancelada sem consumo e mesa retornada para Livre.",
+            actorUserId == Guid.Empty ? null : actorUserId,
+            utcNow));
+
+        return Result.Success();
+    }
+
     private void RecalculateTotals()
     {
         var currency = ItemsSubtotal.Currency;

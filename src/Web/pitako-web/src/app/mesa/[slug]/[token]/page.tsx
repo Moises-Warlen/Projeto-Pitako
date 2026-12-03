@@ -27,7 +27,7 @@ interface QrSummaryDto {
     enabled: boolean;
     percent: number;
   };
-  tab: {
+  tab?: {
     id: string;
     tabCode: string;
     serviceChargePercent?: number;
@@ -36,7 +36,7 @@ interface QrSummaryDto {
     totalAmount: number;
     remainingBalance: number;
     items: Array<{ id: string; itemTitle: string; customizationSummary: string; quantity: number; lineSubtotal: number }>;
-  };
+  } | null;
 }
 
 const MESA_ITEMS_PER_PAGE = 6;
@@ -192,7 +192,7 @@ export default function QrTableSelfServicePage({ params }: { params: { slug: str
               )}
               <div className="min-w-0">
                 <span className="inline-block rounded-full bg-indigo-100 px-3 py-1 text-xs font-extrabold text-indigo-800">
-                  {theme.tradeName} · Mesa {summary?.tableCode || params.token} · Comanda {summary?.tab.tabCode || "Ativa"}
+                  {theme.tradeName} · Mesa {summary?.tableCode || params.token} · {summary?.tab?.tabCode ? `Comanda ${summary.tab.tabCode}` : "Sem pedido aberto"}
                 </span>
                 <h1 className="mt-1.5 text-lg font-extrabold text-slate-900 sm:text-xl">Cardápio Digital &amp; Pagamento na Mesa</h1>
               </div>
@@ -343,10 +343,10 @@ export default function QrTableSelfServicePage({ params }: { params: { slug: str
           <aside id="conta-mesa" className="min-w-0 space-y-4 rounded-3xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
             <h3 className="text-base font-extrabold text-slate-900">Conta da Mesa</h3>
             <div className="space-y-2 text-xs">
-              {(summary?.tab.items ?? []).length === 0 ? (
-                <p className="text-slate-500">Nenhum item lançado ainda nesta comanda.</p>
+              {(summary?.tab?.items ?? []).length === 0 ? (
+                <p className="text-slate-500">Nenhum item lançado ainda nesta mesa. Escolha algo no cardápio para abrir sua comanda.</p>
               ) : (
-                summary?.tab.items.map((it) => (
+                (summary?.tab?.items ?? []).map((it) => (
                   <div key={it.id} className="flex justify-between gap-2 border-b border-slate-100 pb-2">
                     <span>{it.quantity}x {it.itemTitle}</span>
                     <span className="font-mono font-bold">{formatBrl(it.lineSubtotal)}</span>
@@ -356,18 +356,18 @@ export default function QrTableSelfServicePage({ params }: { params: { slug: str
             </div>
             {summary && (
               <div className="space-y-1.5 border-t pt-3 text-xs">
-                <div className="flex justify-between text-slate-600"><span>Consumo</span><span className="font-mono">{formatBrl(summary.tab.itemsSubtotal)}</span></div>
-                {((summary.tab.serviceChargePercent ?? 0) > 0 || summary.tab.serviceChargeAmount > 0) && (
+                <div className="flex justify-between text-slate-600"><span>Consumo</span><span className="font-mono">{formatBrl(summary.tab?.itemsSubtotal ?? 0)}</span></div>
+                {((summary.tab?.serviceChargePercent ?? 0) > 0 || (summary.tab?.serviceChargeAmount ?? 0) > 0) && (
                   <div className="flex justify-between text-slate-600">
-                    <span>Gorjeta / Serviço ({summary.tab.serviceChargePercent ?? summary.serviceChargeConfig?.percent ?? 10}%)</span>
-                    <span className="font-mono">{formatBrl(summary.tab.serviceChargeAmount)}</span>
+                    <span>Gorjeta / Serviço ({summary.tab?.serviceChargePercent ?? summary.serviceChargeConfig?.percent ?? 10}%)</span>
+                    <span className="font-mono">{formatBrl(summary.tab?.serviceChargeAmount ?? 0)}</span>
                   </div>
                 )}
-                <div className="flex justify-between text-base font-extrabold text-slate-900"><span>Saldo Atual</span><span className="font-mono">{formatBrl(summary.tab.remainingBalance)}</span></div>
+                <div className="flex justify-between text-base font-extrabold text-slate-900"><span>Saldo Atual</span><span className="font-mono">{formatBrl(summary.tab?.remainingBalance ?? 0)}</span></div>
               </div>
             )}
 
-            {summary && summary.tab.remainingBalance > 0 && (
+            {summary && (summary.tab?.remainingBalance ?? 0) > 0 && (
               <div className="space-y-3 border-t border-slate-200 pt-4 text-xs">
                 <div className="flex items-center justify-between">
                   <span className="font-bold text-slate-700">Dividir conta:</span>
@@ -377,7 +377,7 @@ export default function QrTableSelfServicePage({ params }: { params: { slug: str
                     className="rounded-lg border border-slate-200 px-2 py-1 font-bold"
                   >
                     {[1, 2, 3, 4, 5, 6].map((n) => (
-                      <option key={n} value={n}>{n}x ({formatBrl(summary.tab.remainingBalance / n)} cada)</option>
+                      <option key={n} value={n}>{n}x ({formatBrl((summary.tab?.remainingBalance ?? 0) / n)} cada)</option>
                     ))}
                   </select>
                 </div>
@@ -455,17 +455,17 @@ export default function QrTableSelfServicePage({ params }: { params: { slug: str
               <div className="mb-4 rounded-2xl border border-slate-200 bg-slate-50 p-3 text-xs">
                 <div className="flex justify-between text-slate-600">
                   <span>Consumo</span>
-                  <span className="font-mono font-bold">{formatBrl(summary.tab.itemsSubtotal)}</span>
+                  <span className="font-mono font-bold">{formatBrl(summary.tab?.itemsSubtotal ?? 0)}</span>
                 </div>
-                {((summary.tab.serviceChargePercent ?? 0) > 0 || summary.tab.serviceChargeAmount > 0) && (
+                {((summary.tab?.serviceChargePercent ?? 0) > 0 || (summary.tab?.serviceChargeAmount ?? 0) > 0) && (
                   <div className="mt-1 flex justify-between text-slate-600">
-                    <span>Gorjeta / Serviço ({summary.tab.serviceChargePercent ?? 0}%)</span>
-                    <span className="font-mono font-bold">{formatBrl(summary.tab.serviceChargeAmount)}</span>
+                    <span>Gorjeta / Serviço ({summary.tab?.serviceChargePercent ?? 0}%)</span>
+                    <span className="font-mono font-bold">{formatBrl(summary.tab?.serviceChargeAmount ?? 0)}</span>
                   </div>
                 )}
                 <div className="mt-1.5 flex justify-between border-t border-slate-200 pt-1.5 text-sm font-extrabold text-slate-900">
                   <span>Total a Pagar</span>
-                  <span className="font-mono text-emerald-700">{formatBrl(summary.tab.remainingBalance)}</span>
+                  <span className="font-mono text-emerald-700">{formatBrl(summary.tab?.remainingBalance ?? 0)}</span>
                 </div>
               </div>
             )}

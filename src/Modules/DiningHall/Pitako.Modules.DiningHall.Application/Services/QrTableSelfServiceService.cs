@@ -16,6 +16,12 @@ public sealed record QrTableSessionSummary(
     DiningTab OpenTab,
     SelfServiceStoreBranding StoreBranding);
 
+public sealed record QrTableBrowseSummary(
+    string SessionToken,
+    DiningTable Table,
+    DiningTab? OpenTab,
+    SelfServiceStoreBranding StoreBranding);
+
 /// <summary>
 /// Serviço de autoatendimento por QR Code na mesa: abertura/retomada segura da comanda da mesa,
 /// lançamento com recálculo autoritativo no servidor (Catálogo e Açaí), chamado de garçom e pedido de conta (Seção 25).
@@ -58,6 +64,49 @@ public sealed class QrTableSelfServiceService
         _orderDispatcher = orderDispatcher;
         _tenantContext = tenantContext;
         _clock = clock;
+    }
+
+    /// <summary>
+    /// Consulta somente leitura ao escanear o QR Code da mesa: mostra comanda existente se já houver consumo/atendimento,
+    /// sem marcar a mesa como ocupada enquanto o cliente apenas visualiza o cardápio.
+    /// </summary>
+    public async Task<Result<QrTableBrowseSummary>> GetBrowseSummaryByQrTokenAsync(
+        string qrCodeToken,
+        CancellationToken cancellationToken = default)
+    {
+        var tenantId = TenantGuard.EnsureResolved(_tenantContext);
+        if (string.IsNullOrWhiteSpace(qrCodeToken))
+            return Result.Failure<QrTableBrowseSummary>(Error.Validation("QrSession.TokenRequired", "Token de QR Code da mesa é obrigatório."));
+
+        var table = await _tableRepo.FindByQrTokenAsync(qrCodeToken.Trim(), cancellationToken);
+        if (table is null)
+            return Result.Failure<QrTableBrowseSummary>(Error.NotFound("Dining.TableNotFound", "Mesa não encontrada para o QR Code informado."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, table);
+        if (table.Status == DiningTableStatus.Inactive)
+            return Result.Failure<QrTableBrowseSummary>(Error.Conflict("Dining.TableInactive", "Mesa desativada no momento."));
+
+        DiningTab? openTab = null;
+        if (table.CurrentTabId.HasValue)
+        {
+            var existingTab = await _tabRepo.FindByIdAsync(table.CurrentTabId.Value, cancellationToken);
+            if (existingTab is not null)
+            {
+                TenantGuard.EnsureOwnership(_tenantContext, existingTab);
+                if (existingTab.Status is not (DiningTabStatus.Closed or DiningTabStatus.Cancelled))
+                    openTab = existingTab;
+            }
+        }
+
+        var existingSession = openTab is not null
+            ? await _sessionRepo.FindActiveByTableAsync(table.Id, cancellationToken)
+            : null;
+        var resolvedToken = existingSession is not null && !existingSession.IsExpired(_clock.UtcNow) && existingSession.DiningTabId == openTab!.Id
+            ? existingSession.SessionToken
+            : qrCodeToken.Trim();
+
+        var branding = await ResolveStoreOnlyBrandingAsync(tenantId, cancellationToken);
+        return Result.Success(new QrTableBrowseSummary(resolvedToken, table, openTab, branding));
     }
 
     public async Task<Result<QrTableSessionSummary>> StartOrResumeByQrTokenAsync(

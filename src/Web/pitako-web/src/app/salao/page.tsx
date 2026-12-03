@@ -350,6 +350,24 @@ export default function DiningHallPage() {
     }
   }
 
+  async function handleReleaseEmptyTable(tableId: string, tableCode: string, tabId?: string) {
+    const res = await apiFetch<{ releasedTableId?: string }>(
+      `/api/v1/dining/tables/${tableId}/release`,
+      { method: "POST" },
+      token
+    );
+    if (res.ok) {
+      setMsg(`Mesa ${tableCode} liberada para Livre (sem consumo)!`);
+      if (tabId && selectedTabId === tabId) {
+        setComandaModalOpen(false);
+        setSelectedTabId("");
+      }
+      await reloadAll();
+    } else {
+      setMsg(res.errorMessage || "Não foi possível liberar a mesa.");
+    }
+  }
+
   async function handleCreateSector(e: React.FormEvent) {
     e.preventDefault();
     const res = await apiFetch("/api/v1/dining/sectors", { method: "POST", body: JSON.stringify({ name: newSectorName, displayOrder: sectors.length + 1 }) }, token);
@@ -665,7 +683,10 @@ export default function DiningHallPage() {
             <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3 2xl:grid-cols-4 min-[1920px]:grid-cols-6">
               {tables.map((t) => {
                 const tab = openTabs.find((x) => x.id === t.currentTabId || x.diningTableId === t.id);
-                const occupied = Boolean(tab);
+                const occupied = Boolean(tab) || t.status === "Occupied" || t.status === "AwaitingPayment";
+                const canReleaseWithoutConsumption =
+                  (tab && tab.itemsSubtotal <= 0 && tab.paidAmount <= 0 && tab.items.length === 0) ||
+                  (!tab && t.status !== "Available" && t.status !== "Inactive");
                 const tableCalls = waiterCalls.filter((w) => w.diningTableId === t.id);
                 const hasCall = tableCalls.length > 0;
                 const isInactive = t.status === "Inactive";
@@ -754,6 +775,17 @@ export default function DiningHallPage() {
                           className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-800 hover:border-violet-400 hover:bg-violet-50 disabled:opacity-50"
                         >
                           + Abrir Comanda
+                        </button>
+                      )}
+                      {canReleaseWithoutConsumption && (
+                        <button
+                          type="button"
+                          data-testid={`salao-release-table-${t.tableCode}`}
+                          onClick={() => void handleReleaseEmptyTable(t.id, t.tableCode, tab?.id)}
+                          title="Cliente foi embora sem consumir? Liberar mesa agora"
+                          className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 font-bold text-emerald-800 hover:bg-emerald-100"
+                        >
+                          Liberar Mesa
                         </button>
                       )}
                       <button
@@ -1222,14 +1254,33 @@ export default function DiningHallPage() {
                   <p className="text-[11px] font-medium text-emerald-900">
                     Ao quitar: baixa automática de estoque, registro no Histórico de Vendas e status Pago no Kanban.
                   </p>
-                  <button
-                    type="submit"
-                    data-testid="salao-confirm-pay-btn"
-                    disabled={payingTab || activeTabPreviewRemaining <= 0}
-                    className="rounded-xl bg-emerald-700 px-6 py-3 text-xs font-extrabold text-white shadow-sm transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {payingTab ? "Recebendo..." : "Confirmar Recebimento"}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {activeTab.items.length === 0 && activeTab.paidAmount <= 0 && activeTab.totalAmount <= 0 && activeTab.diningTableId && (
+                      <button
+                        type="button"
+                        data-testid="salao-modal-release-btn"
+                        onClick={() => {
+                          const linkedT = tables.find((tbl) => tbl.id === activeTab.diningTableId);
+                          void handleReleaseEmptyTable(
+                            activeTab.diningTableId!,
+                            linkedT?.tableCode || activeTab.tabCode,
+                            activeTab.id
+                          );
+                        }}
+                        className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-extrabold text-amber-900 hover:bg-amber-100"
+                      >
+                        Liberar Mesa (Sem Consumo)
+                      </button>
+                    )}
+                    <button
+                      type="submit"
+                      data-testid="salao-confirm-pay-btn"
+                      disabled={payingTab || activeTabPreviewRemaining <= 0}
+                      className="rounded-xl bg-emerald-700 px-6 py-3 text-xs font-extrabold text-white shadow-sm transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {payingTab ? "Recebendo..." : "Confirmar Recebimento"}
+                    </button>
+                  </div>
                 </div>
               </form>
             </div>
