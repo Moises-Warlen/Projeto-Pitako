@@ -550,7 +550,7 @@ export default function DiningHallPage() {
     <StoreBrandShell activeSection="/salao" wideLayout>
       <StorePageHeader
         icon={<UtensilsCrossed className="h-6 w-6" />}
-        title="Salão, Mesas, Comandas & QR Code"
+        title="Salão, Mesas, Comandas."
         subtitle="Reservas sem conflito, transferência de mesas, divisão exata em centavos e autoatendimento por QR Code."
         rightSlot={
           <button
