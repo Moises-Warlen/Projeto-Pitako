@@ -77,7 +77,7 @@ services:
           memory: 550M
 
   evolution-api:
-    image: atendai/evolution-api:v2.2.3
+    image: evoapicloud/evolution-api:v2.3.8
     container_name: pitako_evolution_api
     restart: unless-stopped
     depends_on:
