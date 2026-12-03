@@ -27,6 +27,7 @@ using Pitako.Modules.Orders.Application.Services;
 using Pitako.Modules.Orders.Domain;
 using Pitako.Modules.PdvCashier.Application.Abstractions;
 using Pitako.Modules.PdvCashier.Application.Services;
+using Pitako.Modules.PdvCashier.Domain;
 using Pitako.Modules.Security.Application.Abstractions;
 using Pitako.Modules.Security.Application.Services;
 using Pitako.Modules.Security.Domain;
@@ -508,14 +509,40 @@ public static class PitakoOperationsEndpoints
     {
         var pdv = v1.MapGroup("/pdv");
 
-        pdv.MapGet("/sessions/open", async (ApiSecurityGuard guard, ICashRegisterRepository regRepo, IPdvSaleRepository saleRepo, HttpContext http, CancellationToken ct) =>
+        pdv.MapGet("/sessions/open", async (
+            ApiSecurityGuard guard,
+            ICashRegisterRepository regRepo,
+            IPdvSaleRepository saleRepo,
+            IUserRepository userRepo,
+            HttpContext http,
+            CancellationToken ct) =>
         {
-            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Pdv, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Pdv, ct);
             if (err is not null) return err;
 
             var open = await regRepo.ListOpenAsync(ct);
             var active = open.FirstOrDefault();
             var sales = active is null ? [] : await saleRepo.ListBySessionAsync(active.Id, ct);
+
+            Dictionary<Guid, string> operatorMap = [];
+            if (active is not null && user?.TenantId is { } tid)
+            {
+                var users = await userRepo.ListByTenantAsync(tid, ct);
+                operatorMap = users.ToDictionary(u => u.Id, u => u.FullName);
+            }
+
+            var totalSupply = active is null
+                ? 0m
+                : active.Movements.Where(m => m.MovementType == CashMovementType.CashSupply).Sum(m => m.Amount.Amount);
+            var totalCashSales = active is null
+                ? 0m
+                : active.Movements.Where(m => m.MovementType == CashMovementType.SalePayment && m.PaymentMethod == PaymentMethod.Cash).Sum(m => m.Amount.Amount);
+            var totalWithdrawals = active is null
+                ? 0m
+                : active.Movements.Where(m => m.MovementType == CashMovementType.CashWithdrawal).Sum(m => m.Amount.Amount);
+            var totalReversals = active is null
+                ? 0m
+                : active.Movements.Where(m => m.MovementType == CashMovementType.PaymentReversal && m.PaymentMethod == PaymentMethod.Cash).Sum(m => m.Amount.Amount);
 
             return Results.Ok(new
             {
@@ -526,7 +553,40 @@ public static class PitakoOperationsEndpoints
                     active.OpenedAtUtc,
                     openingBalance = active.OpeningBalance.Amount,
                     expectedCashBalance = active.ExpectedCashBalance.Amount,
-                    movementsCount = active.Movements.Count
+                    movementsCount = active.Movements.Count,
+                    totalSupply,
+                    totalCashSales,
+                    totalInflows = totalSupply + totalCashSales,
+                    totalWithdrawals,
+                    totalReversals,
+                    movements = active.Movements
+                        .OrderByDescending(m => m.OccurredAtUtc)
+                        .Select(m =>
+                        {
+                            var isFundoTroco = m.MovementType == CashMovementType.CashSupply &&
+                                m.Reason.Contains("troco", StringComparison.OrdinalIgnoreCase);
+                            var typeLabel = m.MovementType switch
+                            {
+                                CashMovementType.CashSupply => isFundoTroco ? "Fundo de Troco" : "Suprimento",
+                                CashMovementType.CashWithdrawal => "Sangria",
+                                CashMovementType.SalePayment => m.PaymentMethod == PaymentMethod.Cash ? "Venda (Dinheiro)" : $"Venda ({m.PaymentMethod})",
+                                CashMovementType.PaymentReversal => "Estorno",
+                                _ => m.MovementType.ToString()
+                            };
+                            var isOutflow = m.MovementType == CashMovementType.CashWithdrawal || m.MovementType == CashMovementType.PaymentReversal;
+                            return new
+                            {
+                                m.Id,
+                                movementType = m.MovementType.ToString(),
+                                typeLabel,
+                                paymentMethod = m.PaymentMethod.ToString(),
+                                amount = m.Amount.Amount,
+                                signedAmount = isOutflow ? -m.Amount.Amount : m.Amount.Amount,
+                                m.Reason,
+                                actorName = operatorMap.TryGetValue(m.ActorUserId, out var opName) ? opName : "Operador",
+                                m.OccurredAtUtc
+                            };
+                        })
                 },
                 sales = sales.Select(s => new
                 {

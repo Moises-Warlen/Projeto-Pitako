@@ -14,6 +14,7 @@ using Pitako.Modules.Inventory.Application.Abstractions;
 using Pitako.Modules.Inventory.Application.Services;
 using Pitako.Modules.Inventory.Domain;
 using Pitako.Modules.MasterPanel.Application.Abstractions;
+using Pitako.Modules.MasterPanel.Domain;
 using Pitako.Modules.Orders.Application.Abstractions;
 using Pitako.Modules.Orders.Application.Services;
 using Pitako.Modules.Orders.Domain;
@@ -67,13 +68,57 @@ public static class PitakoUniversalMenuEndpoints
             SetStorePauseReq req,
             ApiSecurityGuard guard,
             StoreBrandingService brandingSvc,
+            IGlobalSettingRepository settingRepo,
             HttpContext http,
             CancellationToken ct) =>
         {
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Tenants, ct);
             if (err is not null) return err;
 
-            return ToHttp(await brandingSvc.SetTemporaryPauseAsync(user!, user!.TenantId!.Value, req.IsPaused, req.Reason, ct));
+            var normalizedMode = (req.StatusMode ?? "").Trim().ToLowerInvariant() switch
+            {
+                "open" => "open",
+                "closed" => "closed",
+                "paused" => "paused",
+                _ => req.IsPaused ? "paused" : "open"
+            };
+            var effectivePaused = normalizedMode != "open";
+            var effectiveReason = normalizedMode switch
+            {
+                "open" => null,
+                "closed" => string.IsNullOrWhiteSpace(req.Reason) ? "Loja fechada manualmente" : req.Reason.Trim(),
+                _ => string.IsNullOrWhiteSpace(req.Reason) ? "Pausada temporariamente pelo painel" : req.Reason.Trim()
+            };
+
+            var res = await brandingSvc.SetTemporaryPauseAsync(user!, user!.TenantId!.Value, effectivePaused, effectiveReason, ct);
+            if (res.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            var statusKey = $"store_status_mode:{user.TenantId.Value:N}";
+            var existingSetting = await settingRepo.FindByKeyAsync(statusKey, ct);
+            if (existingSetting is null)
+            {
+                await settingRepo.AddAsync(
+                    new GlobalPlatformSetting(Guid.NewGuid(), statusKey, normalizedMode, "Status operacional manual da loja (open|paused|closed)"),
+                    ct);
+            }
+            else
+            {
+                existingSetting.UpdateValue(normalizedMode, "Status operacional manual da loja (open|paused|closed)");
+            }
+            await settingRepo.SaveChangesAsync(ct);
+
+            var op = res.Value;
+            return Results.Ok(new
+            {
+                op.IsOpenNow,
+                op.StatusLabel,
+                op.DetailText,
+                op.IsTemporarilyPaused,
+                op.PauseReason,
+                op.Schedule,
+                storeStatusMode = normalizedMode
+            });
         });
     }
 
@@ -1437,7 +1482,7 @@ public static class PitakoUniversalMenuEndpoints
 }
 
 public sealed record UpdateStoreProfileReq(string LegalName, string TradeName, string? Address = null, string? ContactPhone = null, string? ContactEmail = null);
-public sealed record SetStorePauseReq(bool IsPaused, string? Reason = null);
+public sealed record SetStorePauseReq(bool IsPaused, string? Reason = null, string? StatusMode = null);
 public sealed record PublicQuoteProductReq(Guid ProductId, Guid? VariationId = null, IReadOnlyList<CatalogModifierSelection>? Modifiers = null);
 public sealed record PublicAddCartItemReq(string? Kind = "catalog", Guid? ProductId = null, Guid? VariationId = null, IReadOnlyList<CatalogModifierSelection>? Modifiers = null, Guid? ComboId = null, AcaiCupBuildRequest? AcaiCup = null, int Quantity = 1, string? Notes = null, bool ForceSeparateLine = false);
 public sealed record PublicUpdateCartItemReq(int Quantity = 1, Guid? VariationId = null, IReadOnlyList<CatalogModifierSelection>? Modifiers = null, string? CustomerNotes = null);

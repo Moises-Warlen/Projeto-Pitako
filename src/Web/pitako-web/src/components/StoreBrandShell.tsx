@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Bell, Check, ChevronDown, LogOut, Menu, MessageCircle, Power, Radio, Send, ShieldCheck, Store, UtensilsCrossed, Volume2, VolumeX, X } from "lucide-react";
+import { Bell, Check, ChevronDown, LogOut, Menu, MessageCircle, Radio, Send, ShieldCheck, Store, UtensilsCrossed, Volume2, VolumeX, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { apiFetch, AuthSession, loadSession, logoutSession, resolveMediaUrl, saveSession } from "@/lib/api";
 import { STORE_PERMISSION_MODULES, STORE_ROLES } from "@/lib/permissionsCatalog";
@@ -45,10 +45,13 @@ export interface CachedHeaderUser {
   effectiveModules: string[];
 }
 
+export type StoreStatusMode = "open" | "paused" | "closed";
+
 interface ShellHeaderCache {
   cacheKey: string;
   theme?: StoreBrandTheme;
   isPaused?: boolean;
+  statusMode?: StoreStatusMode;
   statusKnown?: boolean;
   isCourierRole?: boolean;
   currentUser?: CachedHeaderUser | null;
@@ -123,6 +126,7 @@ export function readCachedStoreBrandTheme(options?: { memoryOnly?: boolean }): S
 export function seedStoreShellCache(partial: {
   theme?: StoreBrandTheme;
   isPaused?: boolean;
+  statusMode?: StoreStatusMode;
   statusKnown?: boolean;
   isCourierRole?: boolean;
   currentUser?: CachedHeaderUser | null;
@@ -180,10 +184,14 @@ export function StoreBrandShell({
     if (theme || hideOpsNav) return null;
     return readMemoryShellCacheForActiveSession()?.theme ?? null;
   });
-  const [isPaused, setIsPaused] = useState<boolean>(() => {
-    if (hideOpsNav) return false;
-    return readMemoryShellCacheForActiveSession()?.isPaused ?? false;
+  const [statusMode, setStatusMode] = useState<StoreStatusMode>(() => {
+    if (hideOpsNav) return "open";
+    const cached = readMemoryShellCacheForActiveSession();
+    return cached?.statusMode ?? (cached?.isPaused ? "paused" : "open");
   });
+  const [statusMenuOpen, setStatusMenuOpen] = useState(false);
+  const [statusUpdating, setStatusUpdating] = useState(false);
+  const statusMenuRef = useRef<HTMLDivElement | null>(null);
   const [statusKnown, setStatusKnown] = useState<boolean>(() => {
     if (hideOpsNav) return false;
     return readMemoryShellCacheForActiveSession()?.statusKnown ?? false;
@@ -244,7 +252,8 @@ export function StoreBrandShell({
     if (!theme && cached.theme) setLoadedTheme(cached.theme);
     if (cached.statusKnown) {
       setStatusKnown(true);
-      setIsPaused(Boolean(cached.isPaused));
+      const resolvedCachedPaused = Boolean(cached.isPaused);
+      setStatusMode(cached.statusMode ?? (resolvedCachedPaused ? "paused" : "open"));
     }
     if (cached.isCourierRole !== undefined) setIsCourierRole(cached.isCourierRole);
     if (cached.currentUser) setCurrentUser(cached.currentUser);
@@ -474,7 +483,7 @@ export function StoreBrandShell({
   }, [hideOpsNav, pollLiveAlerts]);
 
   useEffect(() => {
-    if (!chatInboxOpen && !userMenuOpen) return;
+    if (!chatInboxOpen && !userMenuOpen && !statusMenuOpen) return;
     const handleOutside = (ev: MouseEvent) => {
       if (chatInboxOpen && chatBoxRef.current && !chatBoxRef.current.contains(ev.target as Node)) {
         setChatInboxOpen(false);
@@ -482,10 +491,13 @@ export function StoreBrandShell({
       if (userMenuOpen && userMenuRef.current && !userMenuRef.current.contains(ev.target as Node)) {
         setUserMenuOpen(false);
       }
+      if (statusMenuOpen && statusMenuRef.current && !statusMenuRef.current.contains(ev.target as Node)) {
+        setStatusMenuOpen(false);
+      }
     };
     document.addEventListener("mousedown", handleOutside);
     return () => document.removeEventListener("mousedown", handleOutside);
-  }, [chatInboxOpen, userMenuOpen]);
+  }, [chatInboxOpen, userMenuOpen, statusMenuOpen]);
 
   const loadHeaderStatus = useCallback(async () => {
     const session = loadSession();
@@ -570,12 +582,14 @@ export function StoreBrandShell({
         tradeName?: string;
         legalName?: string;
         cnpj?: string;
+        storeStatusMode?: StoreStatusMode;
         draft?: {
           logoUrl?: string | null;
           primaryColorHex?: string;
           secondaryColorHex?: string;
           accentColorHex?: string;
           isTemporarilyPaused?: boolean;
+          pauseReason?: string | null;
         };
       }>("/api/v1/store/branding", {}, session.accessToken),
       !hideOpsNav && canViewOrders
@@ -589,6 +603,13 @@ export function StoreBrandShell({
         saveSession({ ...session, storeSlug: d.slug });
       }
       const nextPaused = Boolean(d.draft?.isTemporarilyPaused);
+      const nextMode: StoreStatusMode = !nextPaused
+        ? "open"
+        : d.storeStatusMode === "closed" || d.storeStatusMode === "paused"
+          ? d.storeStatusMode
+          : d.draft?.pauseReason?.toLowerCase().includes("fechad")
+            ? "closed"
+            : "paused";
       if (!theme) {
         const resolvedStoreTheme: StoreBrandTheme = {
           tradeName: d.tradeName || d.legalName || "Estabelecimento",
@@ -599,11 +620,11 @@ export function StoreBrandShell({
           accentColorHex: d.draft?.accentColorHex || "#0F766E"
         };
         setLoadedTheme(resolvedStoreTheme);
-        writeShellCache({ theme: resolvedStoreTheme, isPaused: nextPaused, statusKnown: true });
+        writeShellCache({ theme: resolvedStoreTheme, isPaused: nextPaused, statusMode: nextMode, statusKnown: true });
       } else {
-        writeShellCache({ isPaused: nextPaused, statusKnown: true });
+        writeShellCache({ isPaused: nextPaused, statusMode: nextMode, statusKnown: true });
       }
-      setIsPaused(nextPaused);
+      setStatusMode(nextMode);
       setStatusKnown(true);
     }
 
@@ -648,20 +669,31 @@ export function StoreBrandShell({
     return () => clearInterval(ringId);
   }, [hideOpsNav, receivedOrdersCount, alarmMuted]);
 
-  async function toggleStoreOpenFromHeader() {
+  async function updateStoreStatusFromHeader(nextMode: StoreStatusMode) {
     const session = loadSession();
-    if (!session || session.scope !== "Establishment") return;
-    const nextPaused = !isPaused;
-    const res = await apiFetch(
+    if (!session || session.scope !== "Establishment" || statusUpdating) return;
+    const nextPaused = nextMode !== "open";
+    const reason =
+      nextMode === "open"
+        ? null
+        : nextMode === "closed"
+          ? "Loja fechada manualmente no painel"
+          : "Pausada temporariamente no painel";
+    setStatusUpdating(true);
+    const res = await apiFetch<{ isTemporarilyPaused?: boolean; storeStatusMode?: StoreStatusMode }>(
       "/api/v1/store/pause",
-      { method: "POST", body: JSON.stringify({ isPaused: nextPaused, reason: nextPaused ? "Pausada no topo do painel" : null }) },
+      { method: "POST", body: JSON.stringify({ isPaused: nextPaused, statusMode: nextMode, reason }) },
       session.accessToken
     );
+    setStatusUpdating(false);
     if (res.ok) {
-      setIsPaused(nextPaused);
+      const appliedMode = res.data?.storeStatusMode ?? nextMode;
+      const appliedPaused = appliedMode !== "open";
+      setStatusMode(appliedMode);
       setStatusKnown(true);
-      writeShellCache({ isPaused: nextPaused, statusKnown: true });
-      onStoreStatusChanged?.(nextPaused);
+      setStatusMenuOpen(false);
+      writeShellCache({ isPaused: appliedPaused, statusMode: appliedMode, statusKnown: true });
+      onStoreStatusChanged?.(appliedPaused);
     }
   }
 
@@ -842,19 +874,85 @@ export function StoreBrandShell({
           {!hideOpsNav && (
             <div className="order-3 flex flex-wrap items-center gap-2.5">
               {statusKnown && !isCourierRole && (
-                <button
-                  type="button"
-                  onClick={() => void toggleStoreOpenFromHeader()}
-                  title="Clique para abrir ou fechar o cardápio digital agora"
-                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-extrabold shadow-sm transition ${
-                    !isPaused
-                      ? "bg-emerald-500 text-white hover:bg-emerald-400"
-                      : "bg-rose-500 text-white hover:bg-rose-400"
-                  }`}
-                >
-                  <Power className="h-3.5 w-3.5" />
-                  {!isPaused ? "LOJA ABERTA" : "LOJA FECHADA"}
-                </button>
+                <div ref={statusMenuRef} className="relative">
+                  <button
+                    type="button"
+                    data-testid="store-status-dropdown-trigger"
+                    disabled={statusUpdating}
+                    onClick={() => setStatusMenuOpen((prev) => !prev)}
+                    title="Selecionar status operacional da loja (Aberta, Pausada ou Fechada)"
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold shadow-sm transition ${
+                      statusMode === "open"
+                        ? "border-emerald-300/60 bg-white text-slate-800 hover:bg-emerald-50"
+                        : statusMode === "paused"
+                          ? "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                          : "border-rose-300 bg-rose-50 text-rose-900 hover:bg-rose-100"
+                    }`}
+                  >
+                    <span
+                      className={`h-2 w-2 rounded-full ${
+                        statusMode === "open"
+                          ? "bg-emerald-500"
+                          : statusMode === "paused"
+                            ? "bg-amber-500"
+                            : "bg-rose-500"
+                      }`}
+                    />
+                    <span className="text-[11px] font-semibold text-slate-500">Status da Loja:</span>
+                    <span
+                      className={`font-extrabold ${
+                        statusMode === "open"
+                          ? "text-emerald-600"
+                          : statusMode === "paused"
+                            ? "text-amber-700"
+                            : "text-rose-700"
+                      }`}
+                    >
+                      {statusMode === "open" ? "Aberta" : statusMode === "paused" ? "Pausada" : "Fechada"}
+                    </span>
+                    <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
+                  </button>
+
+                  {statusMenuOpen && (
+                    <div
+                      data-testid="store-status-dropdown-menu"
+                      className="absolute left-0 top-full z-50 mt-2 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 text-slate-900 shadow-2xl"
+                    >
+                      <div className="border-b border-slate-100 bg-slate-50 px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                        Operação do Cardápio
+                      </div>
+                      {(
+                        [
+                          { mode: "open" as StoreStatusMode, label: "Aberta", desc: "Recebendo pedidos", dot: "bg-emerald-500" },
+                          { mode: "paused" as StoreStatusMode, label: "Pausada", desc: "Pausa temporária", dot: "bg-amber-500" },
+                          { mode: "closed" as StoreStatusMode, label: "Fechada", desc: "Encerrada manualmente", dot: "bg-rose-500" }
+                        ]
+                      ).map((opt) => {
+                        const selected = statusMode === opt.mode;
+                        return (
+                          <button
+                            key={opt.mode}
+                            type="button"
+                            data-testid={`store-status-option-${opt.mode}`}
+                            onClick={() => void updateStoreStatusFromHeader(opt.mode)}
+                            className={`flex w-full items-center justify-between px-3 py-2 text-left text-xs transition ${
+                              selected ? "bg-violet-50 font-bold text-violet-950" : "hover:bg-slate-50"
+                            }`}
+                          >
+                            <div className="flex items-center gap-2">
+                              <span className={`h-2.5 w-2.5 rounded-full ${opt.dot}`} />
+                              <div>
+                                <div className="font-bold text-slate-900">{opt.label}</div>
+                                <div className="text-[10px] font-normal text-slate-500">{opt.desc}</div>
+                              </div>
+                            </div>
+                            {selected && <Check className="h-3.5 w-3.5 text-violet-700" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
               )}
 
               {!isCourierRole && (

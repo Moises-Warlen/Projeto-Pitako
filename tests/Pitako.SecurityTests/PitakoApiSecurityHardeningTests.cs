@@ -1395,4 +1395,110 @@ public sealed class PitakoApiSecurityHardeningTests : IAsyncLifetime
         });
         Assert.Equal(HttpStatusCode.Conflict, blockedCallRes.StatusCode);
     }
+
+    [Fact]
+    public async Task StoreStatusMode_And_PdvSessionMovements_ShouldPersistAndReturnRealMovements()
+    {
+        var loginA = await _client!.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "acai-demo",
+            email = "admin@tropicalexpress.com.br",
+            password = "Store@12345"
+        });
+        Assert.Equal(HttpStatusCode.OK, loginA.StatusCode);
+        var tokenA = (await loginA.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        // 1. Paused -> storeStatusMode = "paused" & persisted on /store/branding
+        using (var pauseReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/store/pause"))
+        {
+            pauseReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            pauseReq.Content = JsonContent.Create(new { isPaused = true, statusMode = "paused", reason = "Pausa cozinha" });
+            var pauseRes = await _client.SendAsync(pauseReq);
+            Assert.Equal(HttpStatusCode.OK, pauseRes.StatusCode);
+            var pauseJson = await pauseRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("paused", pauseJson.GetProperty("storeStatusMode").GetString());
+            Assert.True(pauseJson.GetProperty("isTemporarilyPaused").GetBoolean());
+        }
+
+        using (var brandReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/store/branding"))
+        {
+            brandReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            var brandRes = await _client.SendAsync(brandReq);
+            Assert.Equal(HttpStatusCode.OK, brandRes.StatusCode);
+            var brandJson = await brandRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("paused", brandJson.GetProperty("storeStatusMode").GetString());
+        }
+
+        // 2. Closed -> storeStatusMode = "closed", then Open -> "open"
+        using (var closeStoreReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/store/pause"))
+        {
+            closeStoreReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            closeStoreReq.Content = JsonContent.Create(new { isPaused = true, statusMode = "closed" });
+            var closeStoreRes = await _client.SendAsync(closeStoreReq);
+            Assert.Equal(HttpStatusCode.OK, closeStoreRes.StatusCode);
+            var closeJson = await closeStoreRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("closed", closeJson.GetProperty("storeStatusMode").GetString());
+        }
+
+        using (var openStoreReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/store/pause"))
+        {
+            openStoreReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            openStoreReq.Content = JsonContent.Create(new { isPaused = false, statusMode = "open" });
+            var openStoreRes = await _client.SendAsync(openStoreReq);
+            Assert.Equal(HttpStatusCode.OK, openStoreRes.StatusCode);
+            var openJson = await openStoreRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("open", openJson.GetProperty("storeStatusMode").GetString());
+            Assert.False(openJson.GetProperty("isTemporarilyPaused").GetBoolean());
+        }
+
+        // 3. PDV open session -> Fundo de Troco + Sangria -> GET /pdv/sessions/open returns real movements & totals
+        Guid sessionId;
+        using (var openReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/pdv/sessions/open"))
+        {
+            openReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            openReq.Content = JsonContent.Create(new { terminalCode = "PDV-MOV-01", openingBalance = 150.00m });
+            var openRes = await _client.SendAsync(openReq);
+            if (openRes.StatusCode == HttpStatusCode.Conflict)
+            {
+                using var existingReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/pdv/sessions/open");
+                existingReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+                var existingJson = await (await _client.SendAsync(existingReq)).Content.ReadFromJsonAsync<JsonElement>();
+                sessionId = existingJson.GetProperty("activeSession").GetProperty("id").GetGuid();
+            }
+            else
+            {
+                Assert.Equal(HttpStatusCode.Created, openRes.StatusCode);
+                var createdJson = await openRes.Content.ReadFromJsonAsync<JsonElement>();
+                sessionId = createdJson.GetProperty("id").GetGuid();
+            }
+        }
+
+        using (var trocoReq = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/pdv/sessions/{sessionId}/supply"))
+        {
+            trocoReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            trocoReq.Content = JsonContent.Create(new { amount = 50.00m, reason = "Fundo de Troco - Turno Noite" });
+            Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(trocoReq)).StatusCode);
+        }
+
+        using (var sangriaReq = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/pdv/sessions/{sessionId}/withdrawal"))
+        {
+            sangriaReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            sangriaReq.Content = JsonContent.Create(new { amount = 25.00m, reason = "Sangria Gelo" });
+            Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(sangriaReq)).StatusCode);
+        }
+
+        using (var sessReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/pdv/sessions/open"))
+        {
+            sessReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            var sessRes = await _client.SendAsync(sessReq);
+            Assert.Equal(HttpStatusCode.OK, sessRes.StatusCode);
+            var sessJson = await sessRes.Content.ReadFromJsonAsync<JsonElement>();
+            var active = sessJson.GetProperty("activeSession");
+            Assert.True(active.GetProperty("totalSupply").GetDecimal() >= 50.00m);
+            Assert.True(active.GetProperty("totalWithdrawals").GetDecimal() >= 25.00m);
+            var movements = active.GetProperty("movements").EnumerateArray().ToList();
+            Assert.Contains(movements, m => m.GetProperty("typeLabel").GetString() == "Fundo de Troco");
+            Assert.Contains(movements, m => m.GetProperty("typeLabel").GetString() == "Sangria" && !string.IsNullOrWhiteSpace(m.GetProperty("actorName").GetString()));
+        }
+    }
 }

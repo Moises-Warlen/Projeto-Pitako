@@ -16,14 +16,14 @@ import {
   IdCard,
   Monitor,
   Package,
+  Pencil,
   Plus,
   Printer,
   QrCode,
   RefreshCw,
-  Scale,
   Search,
+  Settings,
   ShoppingCart,
-  Trash2,
   TrendingUp,
   User as UserIcon,
   Wallet,
@@ -43,6 +43,18 @@ async function authedApi<T>(path: string, options: RequestInit = {}): Promise<T>
   return res.data as T;
 }
 
+interface CashMovementItemDto {
+  id: string;
+  movementType: string;
+  typeLabel: string;
+  paymentMethod: string;
+  amount: number;
+  signedAmount: number;
+  reason: string;
+  actorName: string;
+  occurredAtUtc: string;
+}
+
 interface PdvSessionDto {
   id: string;
   terminalCode: string;
@@ -50,6 +62,12 @@ interface PdvSessionDto {
   openingBalance: number;
   expectedCashBalance: number;
   movementsCount: number;
+  totalSupply?: number;
+  totalCashSales?: number;
+  totalInflows?: number;
+  totalWithdrawals?: number;
+  totalReversals?: number;
+  movements?: CashMovementItemDto[];
 }
 
 interface PdvSaleSummaryDto {
@@ -120,6 +138,7 @@ interface BasketLine {
   imgSrc?: string | null;
   title: string;
   detail: string;
+  note?: string;
   quantity: number;
   unitPrice: number;
   total: number;
@@ -248,6 +267,7 @@ function parseSnapshotItems(json?: string | null): BasketLine[] {
       imgSrc: x.imgSrc ?? null,
       title: x.title || "Item de venda",
       detail: x.detail || "",
+      note: x.note || undefined,
       quantity: Number(x.quantity ?? 1),
       unitPrice: Number(x.unitPrice ?? 0),
       total: Number(x.total ?? 0),
@@ -321,14 +341,20 @@ export default function PdvPage() {
   const [customerCpf, setCustomerCpf] = useState("");
   const [customerName, setCustomerName] = useState("");
   const [payments, setPayments] = useState<PaymentAllocationDraft[]>([
-    { id: "pay-1", method: 2, amount: "" },
+    { id: "pay-1", method: 1, amount: "" },
   ]);
   const [lastReceipt, setLastReceipt] = useState<ReceiptData | null>(null);
+  const [editingNoteLineId, setEditingNoteLineId] = useState<string | null>(null);
+  const [editingNoteText, setEditingNoteText] = useState("");
+  const [finalizingSale, setFinalizingSale] = useState(false);
 
-  // Cash movements & closing
+  // Cash movements modal & closing
+  const [cashModalOpen, setCashModalOpen] = useState(false);
+  const [cashModalTab, setCashModalTab] = useState<"resumo" | "supply" | "change" | "withdrawal" | "close">("resumo");
   const [movementAmount, setMovementAmount] = useState("50.00");
   const [movementReason, setMovementReason] = useState("Troco / Reposição de caixa");
   const [closeCountedCash, setCloseCountedCash] = useState("");
+  const [closeNotes, setCloseNotes] = useState("Fechamento regular de turno no PDV");
   const [closeReport, setCloseReport] = useState<{
     terminalCode: string;
     openingBalance: number;
@@ -391,6 +417,59 @@ export default function PdvPage() {
     () => Math.max(0, Number((basketGross - discountVal).toFixed(2))),
     [basketGross, discountVal]
   );
+
+  const paymentSummary = useMemo(() => {
+    const isSingle = payments.length === 1;
+    const rows = payments.map((p, idx) => {
+      const parsedAmount = Number(p.amount.replace(",", "."));
+      const hasAmountInput = p.amount.trim().length > 0;
+      const allocated =
+        hasAmountInput && Number.isFinite(parsedAmount)
+          ? Math.max(0, Number(parsedAmount.toFixed(2)))
+          : isSingle && idx === 0
+            ? basketNet
+            : 0;
+      const rawTenderedStr = (p.tenderedAmount ?? "").trim();
+      const parsedTendered = Number(rawTenderedStr.replace(",", "."));
+      const hasTenderedInput = p.method === 1 && rawTenderedStr.length > 0 && Number.isFinite(parsedTendered);
+      const cashInsufficient = p.method === 1 && hasTenderedInput && parsedTendered < allocated - 0.009;
+      const tendered = p.method === 1 && hasTenderedInput ? parsedTendered : allocated;
+      const change = p.method === 1 && hasTenderedInput && parsedTendered >= allocated
+        ? Number((parsedTendered - allocated).toFixed(2))
+        : 0;
+      return { id: p.id, method: p.method, allocated, tendered, change, cashInsufficient };
+    });
+
+    const sumAllocated = Number(rows.reduce((sum, r) => sum + r.allocated, 0).toFixed(2));
+    const totalCashChange = Number(rows.reduce((sum, r) => sum + r.change, 0).toFixed(2));
+    const hasCashUnderpayment = rows.some((r) => r.cashInsufficient);
+    const hasAllocationMismatch = basketNet > 0 && Math.abs(sumAllocated - basketNet) > 0.01;
+
+    const cpfDigits = customerCpf.replace(/\D/g, "");
+    let blockReason: string | null = null;
+    if (!authenticated) {
+      blockReason = "Faça login para operar o PDV.";
+    } else if (!activeSession) {
+      blockReason = "Abra uma sessão de caixa para liberar o fechamento da venda.";
+    } else if (basket.length === 0) {
+      blockReason = "Adicione ao menos 1 item ao cupom para finalizar.";
+    } else if (informCpf && cpfDigits.length !== 11) {
+      blockReason = "Informe os 11 dígitos do CPF ou selecione 'Não informar CPF'.";
+    } else if (hasCashUnderpayment) {
+      blockReason = "Valor recebido em dinheiro está menor que o valor cobrado.";
+    } else if (hasAllocationMismatch) {
+      blockReason = `Soma das formas de pagamento (${brl(sumAllocated)}) difere do total (${brl(basketNet)}).`;
+    }
+
+    return {
+      rows,
+      sumAllocated,
+      totalCashChange,
+      hasCashUnderpayment,
+      hasAllocationMismatch,
+      blockReason,
+    };
+  }, [payments, basketNet, authenticated, activeSession, basket.length, informCpf, customerCpf]);
 
   const storeHeaderName = branding?.tradeName || branding?.legalName || "SUA LOJA";
   const storeSlogan = branding?.draft?.slogan || "";
@@ -498,21 +577,42 @@ export default function PdvPage() {
     return () => clearInterval(interval);
   }, [authenticated, activeTab, scaleStatus?.hasScale]);
 
+  const shortcutActionsRef = useRef({
+    focusDiscount: () => {
+      discountInputRef.current?.focus();
+      discountInputRef.current?.select();
+    },
+    splitPayment: () => {
+      setPayments((prev) => [...prev, { id: `pay-${Date.now()}`, method: 1, amount: "" }]);
+    },
+    printFirst: () => {},
+    reprintLast: () => {},
+    newSaleOrCloseModal: () => {},
+  });
+
   useEffect(() => {
     function handlePdvShortcut(ev: KeyboardEvent) {
       if (ev.key === "F2") {
         ev.preventDefault();
         searchInputRef.current?.focus();
+      } else if (ev.key === "F3") {
+        ev.preventDefault();
+        shortcutActionsRef.current.printFirst();
       } else if (ev.key === "F4") {
         ev.preventDefault();
-        discountInputRef.current?.focus();
-        discountInputRef.current?.select();
+        shortcutActionsRef.current.reprintLast();
+      } else if (ev.key === "F6") {
+        ev.preventDefault();
+        shortcutActionsRef.current.focusDiscount();
       } else if (ev.key === "F8") {
         ev.preventDefault();
-        setPayments((prev) => [...prev, { id: `pay-${Date.now()}`, method: 1, amount: "" }]);
+        shortcutActionsRef.current.splitPayment();
       } else if (ev.key === "F12") {
         ev.preventDefault();
         document.querySelector<HTMLButtonElement>('[data-testid="pdv-finalize-btn"]')?.click();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        shortcutActionsRef.current.newSaleOrCloseModal();
       }
     }
     window.addEventListener("keydown", handlePdvShortcut);
@@ -561,20 +661,47 @@ export default function PdvPage() {
     }
   }
 
-  async function handleCashMovement(kind: "supply" | "withdrawal") {
+  function openCashManagementModal(tab: "resumo" | "supply" | "change" | "withdrawal" | "close" = "resumo") {
+    setCashModalTab(tab);
+    if (tab === "change") {
+      setMovementAmount("50.00");
+      setMovementReason("Fundo de Troco - Reposição de caixa");
+    } else if (tab === "supply") {
+      setMovementAmount("100.00");
+      setMovementReason("Suprimento / Reforço de caixa");
+    } else if (tab === "withdrawal") {
+      setMovementAmount("50.00");
+      setMovementReason("Sangria de caixa");
+    }
+    setCashModalOpen(true);
+    void loadPdvState();
+  }
+
+  async function handleCashMovement(kind: "supply" | "withdrawal", explicitReason?: string) {
     if (!activeSession) return;
+    const numericAmt = Number(movementAmount.replace(",", "."));
+    if (!Number.isFinite(numericAmt) || numericAmt <= 0) {
+      setMsg({ type: "err", text: "Informe um valor maior que R$ 0,00 para movimentar o caixa." });
+      return;
+    }
     try {
       await authedApi(`/api/v1/pdv/sessions/${activeSession.id}/${kind}`, {
         method: "POST",
         body: JSON.stringify({
-          amount: Number(movementAmount.replace(",", ".")) || 0,
-          reason: movementReason.trim() || (kind === "supply" ? "Suprimento" : "Sangria"),
+          amount: numericAmt,
+          reason:
+            (explicitReason ?? movementReason).trim() ||
+            (kind === "supply" ? "Suprimento" : "Sangria"),
         }),
       });
       setMsg({
         type: "ok",
-        text: kind === "supply" ? "Suprimento registrado no caixa." : "Sangria registrada no caixa.",
+        text:
+          kind === "supply"
+            ? `${(explicitReason ?? movementReason).toLowerCase().includes("troco") ? "Fundo de troco" : "Suprimento"} de ${brl(numericAmt)} registrado!`
+            : `Sangria de ${brl(numericAmt)} registrada!`,
       });
+      setCashModalTab("resumo");
       await loadPdvState();
     } catch (err) {
       setMsg({ type: "err", text: err instanceof Error ? err.message : "Falha na movimentação." });
@@ -594,7 +721,7 @@ export default function PdvPage() {
         method: "POST",
         body: JSON.stringify({
           countedCashAmount: Number(closeCountedCash.replace(",", ".")) || 0,
-          notes: "Fechamento regular de turno no PDV",
+          notes: closeNotes.trim() || "Fechamento regular de turno no PDV",
         }),
       });
       setCloseReport({
@@ -604,6 +731,7 @@ export default function PdvPage() {
         countedCashBalance: readMoney(report.countedCashBalance),
         cashVariance: readMoney(report.cashVariance),
       });
+      setCashModalOpen(false);
       setMsg({ type: "ok", text: "Caixa fechado e conferido!" });
       await loadPdvState();
     } catch (err) {
@@ -684,6 +812,74 @@ export default function PdvPage() {
 
   function removeBasketLine(id: string) {
     setBasket((prev) => prev.filter((l) => l.id !== id));
+    if (editingNoteLineId === id) {
+      setEditingNoteLineId(null);
+      setEditingNoteText("");
+    }
+  }
+
+  function startEditLineNote(line: BasketLine) {
+    if (editingNoteLineId === line.id) {
+      setEditingNoteLineId(null);
+      setEditingNoteText("");
+      return;
+    }
+    setEditingNoteLineId(line.id);
+    setEditingNoteText(line.note ?? "");
+  }
+
+  function saveLineNote(id: string) {
+    const cleaned = editingNoteText.trim();
+    setBasket((prev) =>
+      prev.map((l) => (l.id === id ? { ...l, note: cleaned || undefined } : l))
+    );
+    setEditingNoteLineId(null);
+    setEditingNoteText("");
+  }
+
+  function handleStartNewSale() {
+    setLastReceipt(null);
+    setBasket([]);
+    setDiscountStr("0");
+    setInformCpf(false);
+    setCustomerCpf("");
+    setCustomerName("");
+    setPayments([{ id: `pay-${Date.now()}`, method: 1, amount: "" }]);
+    setEditingNoteLineId(null);
+    setEditingNoteText("");
+    setActiveTab("pdv");
+    setMsg({ type: "info", text: "Novo cupom iniciado." });
+    setTimeout(() => searchInputRef.current?.focus(), 40);
+  }
+
+  function handlePrintFirstCopy() {
+    if (!lastReceipt && basket.length === 0) {
+      setMsg({ type: "info", text: "Monte uma venda ou emita um cupom para imprimir a 1ª via." });
+      return;
+    }
+    window.print();
+  }
+
+  async function handleReprintLastReceipt() {
+    if (lastReceipt) {
+      setTimeout(() => window.print(), 80);
+      return;
+    }
+    try {
+      const res = await authedApi<PdvHistoryResponseDto>(
+        "/api/v1/pdv/sales/history?periodPreset=this_month&page=1&pageSize=1"
+      );
+      if (res.items && res.items.length > 0) {
+        const rebuilt = buildReceiptFromHistory(res.items[0]);
+        setLastReceipt(rebuilt);
+        setMsg({ type: "ok", text: `Último cupom #${rebuilt.receiptNumber} carregado para reimpressão.` });
+        setTimeout(() => window.print(), 140);
+      } else {
+        setMsg({ type: "info", text: "Nenhum cupom finalizado ainda para reimprimir." });
+      }
+    } catch {
+      setMsg({ type: "info", text: "Não foi possível carregar o último cupom." });
+    }
   }
 
   function updateLineQty(id: string, delta: number) {
@@ -710,44 +906,19 @@ export default function PdvPage() {
   }
 
   async function handleFinalizeSale() {
-    if (!activeSession) {
-      setMsg({ type: "err", text: "Abra uma sessão de caixa antes de finalizar a venda." });
+    if (paymentSummary.blockReason) {
+      setMsg({ type: "err", text: paymentSummary.blockReason });
       return;
     }
-    if (basket.length === 0) {
-      setMsg({ type: "err", text: "Adicione pelo menos um item ao cupom." });
-      return;
-    }
+    if (!activeSession) return;
 
-    const cpfDigits = customerCpf.replace(/\D/g, "");
-    if (informCpf && cpfDigits.length !== 11) {
-      setMsg({ type: "err", text: "Informe os 11 dígitos do CPF do consumidor ou selecione 'Não informar CPF'." });
-      return;
-    }
+    const allocatedPayments = paymentSummary.rows.map((p) => ({
+      method: p.method,
+      allocatedAmount: p.allocated,
+      tenderedAmount: p.tendered,
+    }));
 
-    const allocatedPayments = payments.map((p, idx) => {
-      const parsed = Number(p.amount.replace(",", "."));
-      const amt = parsed > 0 ? parsed : idx === 0 && payments.length === 1 ? basketNet : 0;
-      const tendered =
-        p.method === 1 && p.tenderedAmount
-          ? Math.max(amt, Number(p.tenderedAmount.replace(",", ".")) || amt)
-          : amt;
-      return {
-        method: p.method,
-        allocatedAmount: amt,
-        tenderedAmount: tendered,
-      };
-    });
-
-    const sumPaid = allocatedPayments.reduce((s, p) => s + p.allocatedAmount, 0);
-    if (Math.abs(sumPaid - basketNet) > 0.01) {
-      setMsg({
-        type: "err",
-        text: `Soma dos pagamentos (${brl(sumPaid)}) difere do total líquido (${brl(basketNet)}). Ajuste ou deixe 1 forma em branco para preencher automático.`,
-      });
-      return;
-    }
-
+    setFinalizingSale(true);
     try {
       const currentLines = [...basket];
       const soldCountsMap = new Map<string, { productId: string; quantity: number; variationId?: string }>();
@@ -771,6 +942,7 @@ export default function PdvPage() {
           imgSrc: l.imgSrc ?? null,
           title: l.title,
           detail: l.detail,
+          note: l.note ?? null,
           quantity: l.quantity,
           unitPrice: l.unitPrice,
           total: l.total,
@@ -830,11 +1002,15 @@ export default function PdvPage() {
       setInformCpf(false);
       setCustomerCpf("");
       setCustomerName("");
-      setPayments([{ id: `pay-${Date.now()}`, method: 2, amount: "" }]);
+      setPayments([{ id: `pay-${Date.now()}`, method: 1, amount: "" }]);
+      setEditingNoteLineId(null);
+      setEditingNoteText("");
       setMsg({ type: "ok", text: `Venda concluída! Cupom ${r.receiptNumber} emitido.` });
       await loadPdvState();
     } catch (err) {
       setMsg({ type: "err", text: err instanceof Error ? err.message : "Erro ao finalizar venda no PDV." });
+    } finally {
+      setFinalizingSale(false);
     }
   }
 
@@ -941,6 +1117,7 @@ export default function PdvPage() {
                     <div className="truncate font-semibold text-slate-900">
                       {l.quantity}x {l.title}
                     </div>
+                    {l.note && <div className="truncate text-[10px] font-medium text-slate-600">Obs: {l.note}</div>}
                     {l.detail && <div className="truncate text-[10px] text-slate-500">{l.detail}</div>}
                   </div>
                   <span className="shrink-0 font-bold text-slate-900">{brl(l.total)}</span>
@@ -995,6 +1172,32 @@ export default function PdvPage() {
     );
   }
 
+  shortcutActionsRef.current.printFirst = () => {
+    if (lastReceipt || basket.length > 0) {
+      window.print();
+    } else {
+      setMsg({ type: "info", text: "Monte uma venda ou emita um cupom para imprimir a 1ª via." });
+    }
+  };
+  shortcutActionsRef.current.reprintLast = () => {
+    void handleReprintLastReceipt();
+  };
+  shortcutActionsRef.current.newSaleOrCloseModal = () => {
+    if (cashModalOpen) {
+      setCashModalOpen(false);
+      return;
+    }
+    if (receiptModalSale) {
+      setReceiptModalSale(null);
+      return;
+    }
+    if (cancelTargetSale) {
+      setCancelTargetSale(null);
+      return;
+    }
+    handleStartNewSale();
+  };
+
   return (
     <StoreBrandShell activeSection="/pdv" showCurrentUserMenu wideLayout>
       <StorePageHeader
@@ -1013,31 +1216,85 @@ export default function PdvPage() {
             >
               Entrar para operar Caixa (/login)
             </Link>
-          ) : activeSession ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-bold text-emerald-800">
-              <span className="h-2 w-2 rounded-full bg-emerald-500" />
-              Caixa Aberto: {activeSession.terminalCode} · Saldo Dinheiro {brl(activeSession.expectedCashBalance)}
-            </span>
           ) : (
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <input
-                value={terminalCode}
-                onChange={(e) => setTerminalCode(e.target.value)}
-                className="w-24 rounded-full border border-slate-300 bg-white px-3 py-1.5 text-xs"
-                placeholder="PDV-01"
-              />
-              <input
-                value={openingBalance}
-                onChange={(e) => setOpeningBalance(e.target.value)}
-                className="w-24 rounded-full border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono"
-                placeholder="200.00"
-              />
-              <button
-                onClick={() => void handleOpenRegister()}
-                className="rounded-full bg-slate-900 px-4 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-slate-800"
+            <div className="flex flex-col items-end gap-1.5">
+              {activeSession ? (
+                <span
+                  data-testid="pdv-session-summary-pill"
+                  className="inline-flex items-center gap-2 rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-bold text-emerald-900 shadow-xs"
+                >
+                  <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                  <span>
+                    Sessão: <strong className="font-extrabold">{activeSession.terminalCode}</strong> | Caixa: Aberto | Saldo Dinheiro:{" "}
+                    <strong className="font-mono font-extrabold text-emerald-800">
+                      {brl(activeSession.expectedCashBalance)}
+                    </strong>
+                  </span>
+                </span>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <input
+                    value={terminalCode}
+                    onChange={(e) => setTerminalCode(e.target.value)}
+                    className="w-24 rounded-full border border-slate-300 bg-white px-3 py-1.5 text-xs"
+                    placeholder="PDV-01"
+                  />
+                  <input
+                    value={openingBalance}
+                    onChange={(e) => setOpeningBalance(e.target.value)}
+                    className="w-24 rounded-full border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono"
+                    placeholder="200.00"
+                  />
+                  <button
+                    onClick={() => void handleOpenRegister()}
+                    className="rounded-full bg-slate-900 px-4 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-slate-800"
+                  >
+                    Abrir Caixa
+                  </button>
+                </div>
+              )}
+
+              <div
+                data-testid="pdv-scale-auto-pill"
+                className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-[11px] font-semibold shadow-xs transition ${
+                  scaleStatus?.connected
+                    ? "border-emerald-200 bg-emerald-50/90 text-emerald-900"
+                    : "border-slate-200 bg-white text-slate-600"
+                }`}
+                title={scaleStatus?.message || "Configurar balança em Integrações"}
               >
-                Abrir Caixa
-              </button>
+                <span
+                  className={`h-2 w-2 rounded-full ${scaleStatus?.connected ? "bg-emerald-500" : "bg-slate-400"}`}
+                />
+                <span>
+                  Status Balança:{" "}
+                  <strong className="font-bold">
+                    {scaleStatus?.hasScale
+                      ? scaleStatus.connected
+                        ? `Conectada (${((scaleStatus.weightGrams ?? 0) / 1000).toFixed(3)} kg)`
+                        : "Desconectada"
+                      : "Desconectada"}
+                  </strong>
+                </span>
+                {scaleStatus?.connected && (
+                  <button
+                    type="button"
+                    onClick={() => void handlePullConnectedScaleWeight()}
+                    className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-emerald-700"
+                  >
+                    + Puxar
+                  </button>
+                )}
+                <Link
+                  href="/integracoes"
+                  data-testid="pdv-scale-settings-link"
+                  aria-label="Configurar balança em Integrações"
+                  title="Configurar balança em Integrações"
+                  className="inline-flex h-5 w-5 items-center justify-center rounded-full text-slate-500 transition hover:bg-slate-200/80 hover:text-slate-900"
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                </Link>
+              </div>
             </div>
           )
         }
@@ -1073,38 +1330,6 @@ export default function PdvPage() {
             Histórico de Vendas
           </button>
         </div>
-
-        {/* Unobtrusive automatic scale connection indicator */}
-        {authenticated && (
-          <div className="mb-2 flex items-center gap-2 text-xs">
-            <Link
-              href="/integracoes"
-              data-testid="pdv-scale-auto-pill"
-              className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-semibold transition ${
-                scaleStatus?.connected
-                  ? "border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
-                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-              }`}
-              title={scaleStatus?.message || "Configurar balança em Integrações"}
-            >
-              <Scale className="h-3.5 w-3.5" />
-              {scaleStatus?.hasScale
-                ? scaleStatus.connected
-                  ? `Balança Conectada (${((scaleStatus.weightGrams ?? 0) / 1000).toFixed(3)} kg)`
-                  : `Balança Desconectada (${scaleStatus.deviceName || "Configurar"})`
-                : "Balança: Configurar em Integrações"}
-            </Link>
-            {scaleStatus?.connected && (
-              <button
-                type="button"
-                onClick={() => void handlePullConnectedScaleWeight()}
-                className="rounded-full bg-emerald-600 px-3 py-1 font-bold text-white shadow-xs hover:bg-emerald-700"
-              >
-                + Puxar Peso
-              </button>
-            )}
-          </div>
-        )}
       </div>
 
       {msg && (
@@ -1245,7 +1470,7 @@ export default function PdvPage() {
               ) : bestSellerProducts.length === 0 ? (
                 <p className="text-xs text-slate-500">Nenhum produto ativo disponível no catálogo desta loja.</p>
               ) : (
-                <div data-testid="pdv-bestsellers-grid" className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div data-testid="pdv-bestsellers-grid" className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   {bestSellerProducts.map((p) => {
                     const { label, displayPrice, displayCode, trackStock, availableStock, imgSrc } =
                       resolveProductDisplay(p);
@@ -1255,7 +1480,7 @@ export default function PdvPage() {
                         type="button"
                         data-testid="pdv-bestseller-card"
                         onClick={() => addCatalogItem(p)}
-                        className="group flex items-center gap-2.5 rounded-xl border border-slate-200 bg-white p-2.5 text-left transition hover:border-violet-600 hover:bg-violet-50/40"
+                        className="group flex items-center gap-3 rounded-xl border border-slate-200/90 bg-white p-3 text-left transition hover:border-violet-600 hover:bg-violet-50/40 hover:shadow-xs"
                       >
                         {imgSrc ? (
                           <img
@@ -1291,63 +1516,29 @@ export default function PdvPage() {
               )}
             </section>
 
-            {authenticated && activeSession && (
-              <section className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm">
-                <div className="mb-3 flex items-center gap-2">
-                  <DollarSign className="h-4 w-4 text-amber-600" />
-                  <h2 className="text-sm font-extrabold text-slate-900">Movimentação & Fechamento de Caixa</h2>
-                </div>
-                <div className="grid grid-cols-2 gap-2.5 text-xs">
-                  <label className="block">
-                    <span className="mb-1 block text-[11px] font-semibold text-slate-600">Valor (R$)</span>
-                    <input
-                      value={movementAmount}
-                      onChange={(e) => setMovementAmount(e.target.value)}
-                      placeholder="R$ 0,00"
-                      className="w-full rounded-lg border border-slate-300 px-2.5 py-2 font-mono"
-                    />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      Troco / Reposição de Caixa
-                    </span>
-                    <input
-                      value={movementReason}
-                      onChange={(e) => setMovementReason(e.target.value)}
-                      placeholder="Motivo"
-                      className="w-full rounded-lg border border-slate-300 px-2.5 py-2"
-                    />
-                  </label>
+            {authenticated && (
+              <section className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm">
+                {activeSession ? (
                   <button
                     type="button"
-                    onClick={() => void handleCashMovement("supply")}
-                    className="rounded-lg border border-emerald-600 bg-emerald-50/50 py-2 font-bold text-emerald-700 transition hover:bg-emerald-100"
+                    data-testid="pdv-manage-cash-btn"
+                    onClick={() => openCashManagementModal("resumo")}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#2E1065] px-4 py-3.5 text-xs font-extrabold text-white shadow-sm transition hover:bg-violet-900"
                   >
-                    + Suprimento
+                    <Wallet className="h-4 w-4" />
+                    Gerenciar Movimentação de Caixa
                   </button>
+                ) : (
                   <button
                     type="button"
-                    onClick={() => void handleCashMovement("withdrawal")}
-                    className="rounded-lg border border-rose-500 bg-rose-50/50 py-2 font-bold text-rose-700 transition hover:bg-rose-100"
+                    data-testid="pdv-open-cash-btn"
+                    onClick={() => void handleOpenRegister()}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-700 px-4 py-3.5 text-xs font-extrabold text-white shadow-sm transition hover:bg-emerald-800"
                   >
-                    - Sangria
+                    <Wallet className="h-4 w-4" />
+                    Abrir Caixa ({terminalCode || "PDV-01"})
                   </button>
-                </div>
-                <div className="mt-3 flex gap-2 border-t border-slate-100 pt-3 text-xs">
-                  <input
-                    value={closeCountedCash}
-                    onChange={(e) => setCloseCountedCash(e.target.value)}
-                    placeholder="Dinheiro contado"
-                    className="w-32 rounded-lg border border-slate-300 px-2.5 py-2 font-mono"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void handleCloseSession()}
-                    className="flex-1 rounded-lg bg-violet-900 py-2 font-bold text-white transition hover:bg-violet-800"
-                  >
-                    Fechar Caixa & Conferir
-                  </button>
-                </div>
+                )}
               </section>
             )}
           </div>
@@ -1380,76 +1571,106 @@ export default function PdvPage() {
                 Clique em um produto ao lado para montar a venda ou puxe o peso da balança automática.
               </p>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-100 text-[11px] font-bold text-slate-500">
-                      <th className="pb-2">Produto</th>
-                      <th className="pb-2 text-center">Qtd.</th>
-                      <th className="pb-2 text-right">Valor Unit.</th>
-                      <th className="pb-2 text-right">Valor Total</th>
-                      <th className="pb-2 text-right"></th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {basket.map((line) => (
-                      <tr key={line.id}>
-                        <td className="py-2.5 pr-2">
-                          <div className="flex items-center gap-2">
-                            {line.imgSrc ? (
-                              <img
-                                src={line.imgSrc}
-                                alt={line.title}
-                                className="h-9 w-9 shrink-0 rounded-lg border border-slate-200 object-cover"
-                              />
-                            ) : (
-                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-400">
-                                <Package className="h-4 w-4" />
-                              </div>
-                            )}
-                            <div className="min-w-0">
-                              <div className="truncate font-bold text-slate-900">{line.title}</div>
-                              <div className="truncate text-[11px] text-slate-500">{line.detail}</div>
-                            </div>
+              <div className="divide-y divide-slate-100">
+                {basket.map((line) => (
+                  <div key={line.id} data-testid="pdv-basket-row" className="py-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                        {line.imgSrc ? (
+                          <img
+                            src={line.imgSrc}
+                            alt={line.title}
+                            className="h-9 w-9 shrink-0 rounded-lg border border-slate-200 object-cover"
+                          />
+                        ) : (
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-slate-400">
+                            <Package className="h-4 w-4" />
                           </div>
-                        </td>
-                        <td className="py-2.5 text-center">
-                          <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50">
-                            <button
-                              type="button"
-                              onClick={() => updateLineQty(line.id, -1)}
-                              className="px-2 py-1 font-bold text-slate-700 hover:bg-slate-200/70"
-                            >
-                              -
-                            </button>
-                            <span className="w-6 text-center font-mono font-bold">{line.quantity}</span>
-                            <button
-                              type="button"
-                              onClick={() => updateLineQty(line.id, 1)}
-                              className="px-2 py-1 font-bold text-slate-700 hover:bg-slate-200/70"
-                            >
-                              +
-                            </button>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="truncate font-bold text-slate-900">{line.title}</div>
+                          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                            <span className="font-mono font-semibold text-slate-700">{brl(line.total)}</span>
+                            <span className="text-slate-300">·</span>
+                            <span>{line.detail}</span>
                           </div>
-                        </td>
-                        <td className="py-2.5 text-right font-mono text-slate-700">{brl(line.unitPrice)}</td>
-                        <td className="py-2.5 text-right font-mono font-extrabold text-slate-900">
-                          {brl(line.total)}
-                        </td>
-                        <td className="py-2.5 pl-2 text-right">
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50">
                           <button
                             type="button"
-                            onClick={() => removeBasketLine(line.id)}
-                            className="inline-flex h-7 w-7 items-center justify-center rounded-lg bg-rose-50 text-rose-600 transition hover:bg-rose-100"
-                            title="Remover item"
+                            onClick={() => updateLineQty(line.id, -1)}
+                            className="px-2 py-1 font-bold text-slate-700 hover:bg-slate-200/70"
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            -
                           </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                          <span className="w-6 text-center font-mono font-bold">{line.quantity}</span>
+                          <button
+                            type="button"
+                            onClick={() => updateLineQty(line.id, 1)}
+                            className="px-2 py-1 font-bold text-slate-700 hover:bg-slate-200/70"
+                          >
+                            +
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          data-testid="pdv-item-note-btn"
+                          onClick={() => startEditLineNote(line)}
+                          title={line.note ? `Editar observação: ${line.note}` : "Adicionar observação no item"}
+                          className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] transition ${
+                            line.note || editingNoteLineId === line.id
+                              ? "border-violet-300 bg-violet-50 font-semibold text-violet-800"
+                              : "border-slate-200 bg-white text-slate-600 hover:border-violet-300 hover:text-violet-700"
+                          }`}
+                        >
+                          <Pencil className="h-3 w-3 shrink-0" />
+                          {line.note && <span className="max-w-[96px] truncate">{line.note}</span>}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => removeBasketLine(line.id)}
+                          aria-label="Remover item"
+                          title="Remover item"
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {editingNoteLineId === line.id && (
+                      <div className="mt-2 flex items-center gap-2 pl-11">
+                        <input
+                          data-testid="pdv-item-note-input"
+                          value={editingNoteText}
+                          onChange={(e) => setEditingNoteText(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              saveLineNote(line.id);
+                            }
+                          }}
+                          placeholder="Observação do item (ex: sem granola, menos açúcar)"
+                          className="flex-1 rounded-lg border border-violet-300 bg-violet-50/40 px-2.5 py-1.5 text-xs focus:border-violet-600 focus:bg-white focus:outline-none"
+                          autoFocus
+                        />
+                        <button
+                          type="button"
+                          data-testid="pdv-item-note-save"
+                          onClick={() => saveLineNote(line.id)}
+                          className="rounded-lg bg-violet-800 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-violet-900"
+                        >
+                          Salvar
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
               </div>
             )}
 
@@ -1463,7 +1684,7 @@ export default function PdvPage() {
                 <span className="font-semibold text-slate-700">
                   Desconto ({discountMode === "amount" ? "R$" : "%"})
                   <kbd className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-500">
-                    F4
+                    F6
                   </kbd>
                 </span>
                 <div className="flex items-center gap-2">
@@ -1581,92 +1802,170 @@ export default function PdvPage() {
                 </button>
               </div>
 
-              {payments.map((p, idx) => (
-                <div key={p.id} className="grid grid-cols-12 gap-2">
-                  <select
-                    value={p.method}
-                    onChange={(e) =>
-                      setPayments((prev) =>
-                        prev.map((row) => (row.id === p.id ? { ...row, method: Number(e.target.value) } : row))
-                      )
-                    }
-                    className="col-span-5 rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-semibold"
-                  >
-                    {PAYMENT_METHODS.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    value={p.amount}
-                    onChange={(e) =>
-                      setPayments((prev) =>
-                        prev.map((row) => (row.id === p.id ? { ...row, amount: e.target.value } : row))
-                      )
-                    }
-                    placeholder={payments.length === 1 ? `R$ ${basketNet.toFixed(2)}` : "Valor"}
-                    className="col-span-3 rounded-lg border border-slate-300 px-2.5 py-2 font-mono font-semibold"
-                  />
-                  {p.method === 1 ? (
-                    <input
-                      value={p.tenderedAmount ?? ""}
-                      onChange={(e) =>
-                        setPayments((prev) =>
-                          prev.map((row) => (row.id === p.id ? { ...row, tenderedAmount: e.target.value } : row))
-                        )
-                      }
-                      placeholder="Recebido"
-                      className="col-span-3 rounded-lg border border-slate-300 px-2.5 py-2 font-mono"
-                    />
-                  ) : (
-                    <div className="col-span-3 flex items-center justify-center rounded-lg bg-slate-50 text-[10px] font-semibold text-slate-400">
-                      Valor exato
+              {payments.map((p, idx) => {
+                const rowSummary = paymentSummary.rows[idx];
+                return (
+                  <div key={p.id} className="space-y-2 rounded-xl border border-slate-200/80 bg-slate-50/40 p-2.5">
+                    <div className="grid grid-cols-12 items-center gap-2">
+                      <select
+                        data-testid={`pdv-payment-method-${idx}`}
+                        value={p.method}
+                        onChange={(e) =>
+                          setPayments((prev) =>
+                            prev.map((row) => (row.id === p.id ? { ...row, method: Number(e.target.value) } : row))
+                          )
+                        }
+                        className="col-span-6 rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-semibold"
+                      >
+                        {PAYMENT_METHODS.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.label}
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        data-testid={`pdv-payment-amount-${idx}`}
+                        value={p.amount}
+                        onChange={(e) =>
+                          setPayments((prev) =>
+                            prev.map((row) => (row.id === p.id ? { ...row, amount: e.target.value } : row))
+                          )
+                        }
+                        placeholder={payments.length === 1 ? `R$ ${basketNet.toFixed(2)}` : "Valor (R$)"}
+                        className={`${idx > 0 ? "col-span-5" : "col-span-6"} rounded-lg border border-slate-300 bg-white px-2.5 py-2 font-mono font-semibold`}
+                      />
+                      {idx > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setPayments((prev) => prev.filter((row) => row.id !== p.id))}
+                          className="col-span-1 text-center font-bold text-rose-600 hover:text-rose-800"
+                          title="Remover pagamento"
+                        >
+                          ×
+                        </button>
+                      )}
                     </div>
-                  )}
-                  {idx > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setPayments((prev) => prev.filter((row) => row.id !== p.id))}
-                      className="col-span-1 font-bold text-rose-600"
-                    >
-                      ×
-                    </button>
-                  )}
-                </div>
-              ))}
+
+                    {p.method === 1 && (
+                      <div className="grid grid-cols-12 items-center gap-2">
+                        <div className="col-span-6">
+                          <span className="mb-1 block text-[11px] font-semibold text-slate-600">
+                            Valor Recebido (R$)
+                          </span>
+                          <input
+                            data-testid="pdv-cash-tendered-input"
+                            value={p.tenderedAmount ?? ""}
+                            onChange={(e) =>
+                              setPayments((prev) =>
+                                prev.map((row) => (row.id === p.id ? { ...row, tenderedAmount: e.target.value } : row))
+                              )
+                            }
+                            placeholder={`R$ ${(rowSummary?.allocated ?? basketNet).toFixed(2)}`}
+                            className={`w-full rounded-lg border bg-white px-2.5 py-1.5 font-mono text-xs ${
+                              rowSummary?.cashInsufficient
+                                ? "border-rose-400 text-rose-700"
+                                : "border-slate-300"
+                            }`}
+                          />
+                        </div>
+                        <div className="col-span-6">
+                          <span className="mb-1 block text-[11px] font-semibold text-slate-600">Troco</span>
+                          <div
+                            data-testid="pdv-cash-change-display"
+                            className={`rounded-lg border px-2.5 py-1.5 font-mono text-xs font-bold ${
+                              rowSummary?.cashInsufficient
+                                ? "border-rose-200 bg-rose-50 text-rose-700"
+                                : (rowSummary?.change ?? 0) > 0
+                                  ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                                  : "border-slate-200 bg-white text-slate-600"
+                            }`}
+                          >
+                            {rowSummary?.cashInsufficient
+                              ? "Valor insuficiente"
+                              : `Troco: ${brl(rowSummary?.change ?? 0)} (calculado)`}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
 
             <button
               type="button"
               data-testid="pdv-finalize-btn"
+              disabled={Boolean(paymentSummary.blockReason) || finalizingSale}
               onClick={() => void handleFinalizeSale()}
-              className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-slate-950 py-3.5 text-xs font-extrabold text-white shadow-sm transition hover:bg-slate-800"
+              className={`mt-4 flex w-full items-center justify-center gap-2 rounded-xl py-3.5 text-xs font-extrabold transition ${
+                paymentSummary.blockReason || finalizingSale
+                  ? "cursor-not-allowed bg-slate-200 text-slate-500"
+                  : "bg-slate-950 text-white shadow-sm hover:bg-violet-900"
+              }`}
             >
               <CreditCard className="h-4 w-4" />
-              Finalizar Venda & Emitir Cupom Não Fiscal (F12)
+              {finalizingSale
+                ? "Finalizando venda..."
+                : "Finalizar Venda & Emitir Cupom Não Fiscal (F12)"}
             </button>
+            {paymentSummary.blockReason && (
+              <p
+                data-testid="pdv-finalize-guard-hint"
+                className="mt-1.5 text-center text-[11px] font-medium text-slate-500"
+              >
+                {paymentSummary.blockReason}
+              </p>
+            )}
           </section>
 
-          {/* Right Column: Cupom Não Fiscal (Fixed Store Logo + Image 2 Layout) */}
+          {/* Right Column: Área de Conferência e Ação Pós-Venda [9] */}
           <section className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm lg:col-span-3 print:col-span-12 print:border-0 print:p-0 print:shadow-none">
-            <div className="mb-3 flex items-center justify-between print:hidden">
+            <div className="mb-3 print:hidden">
               <div className="flex items-center gap-2">
-                <Printer className="h-4 w-4 text-violet-700" />
-                <h2 className="text-base font-extrabold text-slate-900">Cupom Não Fiscal</h2>
+                <UserIcon className="h-4 w-4 text-violet-700" />
+                <h2 className="text-base font-extrabold text-slate-900">Área de Conferência e Ação Pós-Venda</h2>
               </div>
-              {lastReceipt && (
-                <button
-                  type="button"
-                  onClick={() => window.print()}
-                  className="inline-flex items-center gap-1 rounded-full border border-slate-300 px-3 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50"
-                >
-                  <Printer className="h-3 w-3" /> Imprimir
-                </button>
-              )}
+              <p className="mt-1 text-center text-xs font-extrabold text-slate-700">Cupom Não Fiscal</p>
             </div>
 
             {renderThermalReceiptContent(lastReceipt, basket)}
+
+            <div className="mt-4 space-y-2.5 print:hidden">
+              <button
+                type="button"
+                data-testid="pdv-print-first-btn"
+                disabled={!lastReceipt && basket.length === 0}
+                onClick={() => handlePrintFirstCopy()}
+                className={`flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-xs font-extrabold transition ${
+                  !lastReceipt && basket.length === 0
+                    ? "cursor-not-allowed bg-violet-200/70 text-violet-900/50"
+                    : "bg-[#2E1065] text-white shadow-sm hover:bg-violet-900"
+                }`}
+              >
+                <Printer className="h-4 w-4" />
+                Imprimir 1ª Via (F3)
+              </button>
+
+              <button
+                type="button"
+                data-testid="pdv-reprint-last-btn"
+                onClick={() => void handleReprintLastReceipt()}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#2E1065] px-4 py-3 text-xs font-extrabold text-white shadow-sm transition hover:bg-violet-900"
+              >
+                <Printer className="h-4 w-4" />
+                Reimprimir Último Cupom (F4)
+              </button>
+
+              <button
+                type="button"
+                data-testid="pdv-new-sale-btn"
+                onClick={() => handleStartNewSale()}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#2E1065] px-4 py-3 text-xs font-extrabold text-white shadow-sm transition hover:bg-violet-900"
+              >
+                <Plus className="h-4 w-4" />
+                Nova Venda (Esc)
+              </button>
+            </div>
           </section>
         </div>
       )}
@@ -2385,6 +2684,325 @@ export default function PdvPage() {
               >
                 Confirmar Cancelamento
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Gerenciamento de Movimentação de Caixa Modal (Image 3) */}
+      {cashModalOpen && activeSession && (
+        <div
+          data-testid="pdv-cash-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs print:hidden"
+        >
+          <div className="w-full max-w-2xl overflow-hidden rounded-2xl bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-5 py-4">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#2E1065] text-white">
+                  <Wallet className="h-4 w-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900">
+                    Gerenciamento de Movimentação de Caixa ({activeSession.terminalCode})
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Aberto em {new Date(activeSession.openedAtUtc).toLocaleString("pt-BR")}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Fechar modal de caixa"
+                onClick={() => setCashModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-500 transition hover:bg-slate-200/70 hover:text-slate-900"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Modal Sub-tabs */}
+            <div className="flex flex-wrap border-b border-slate-200 bg-white px-5 pt-2 text-xs">
+              {(
+                [
+                  { id: "resumo", label: "Resumo do Caixa" },
+                  { id: "supply", label: "Suprimento" },
+                  { id: "change", label: "Fundo de Troco" },
+                  { id: "withdrawal", label: "Sangria" },
+                  { id: "close", label: "Fechar Caixa & Conferir" },
+                ] as const
+              ).map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  data-testid={`pdv-cash-tab-${t.id}`}
+                  onClick={() => {
+                    setCashModalTab(t.id);
+                    if (t.id === "change") setMovementReason("Fundo de Troco");
+                    else if (t.id === "supply") setMovementReason("Suprimento / Reforço de caixa");
+                    else if (t.id === "withdrawal") setMovementReason("Sangria de caixa");
+                  }}
+                  className={`border-b-2 px-3.5 py-2.5 font-bold transition ${
+                    cashModalTab === t.id
+                      ? "border-[#2E1065] text-[#2E1065]"
+                      : "border-transparent text-slate-500 hover:text-slate-800"
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="p-5">
+              {cashModalTab === "resumo" && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                      <div className="text-[11px] font-semibold text-slate-500">Saldo Inicial</div>
+                      <div className="mt-1 font-mono text-sm font-extrabold text-slate-900">
+                        {brl(activeSession.openingBalance)}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-3">
+                      <div className="text-[11px] font-semibold text-emerald-700">Entradas</div>
+                      <div className="mt-1 font-mono text-sm font-extrabold text-emerald-800">
+                        {brl(activeSession.totalInflows ?? 0)}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3">
+                      <div className="text-[11px] font-semibold text-rose-700">Sangrias</div>
+                      <div className="mt-1 font-mono text-sm font-extrabold text-rose-700">
+                        {brl(activeSession.totalWithdrawals ?? 0)}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-violet-200 bg-violet-50 p-3">
+                      <div className="text-[11px] font-semibold text-violet-800">Saldo Atual em Caixa</div>
+                      <div className="mt-1 font-mono text-sm font-extrabold text-violet-950">
+                        {brl(activeSession.expectedCashBalance)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="mb-2 flex items-center justify-between text-xs">
+                      <span className="font-extrabold text-slate-800">Movimentos da Sessão</span>
+                      <span className="text-[11px] text-slate-500">
+                        {activeSession.movements?.length ?? activeSession.movementsCount} lançamento(s)
+                      </span>
+                    </div>
+                    <div className="max-h-60 overflow-y-auto rounded-xl border border-slate-200">
+                      <table className="w-full text-left text-xs">
+                        <thead className="sticky top-0 bg-slate-50 text-[11px] font-bold text-slate-600">
+                          <tr className="border-b border-slate-200">
+                            <th className="px-3 py-2.5">Tipo de Movimento</th>
+                            <th className="px-3 py-2.5 text-right">Valor (R$)</th>
+                            <th className="px-3 py-2.5">Hora</th>
+                            <th className="px-3 py-2.5">Responsável</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {activeSession.movements && activeSession.movements.length > 0 ? (
+                            activeSession.movements.map((mv) => (
+                              <tr key={mv.id} className="hover:bg-slate-50/70">
+                                <td className="px-3 py-2">
+                                  <div className="font-bold text-slate-900">{mv.typeLabel}</div>
+                                  {mv.reason && (
+                                    <div className="truncate text-[10px] text-slate-500">{mv.reason}</div>
+                                  )}
+                                </td>
+                                <td
+                                  className={`px-3 py-2 text-right font-mono font-bold ${
+                                    mv.signedAmount < 0 ? "text-rose-600" : "text-emerald-700"
+                                  }`}
+                                >
+                                  {mv.signedAmount < 0 ? "-" : ""}
+                                  {brl(Math.abs(mv.signedAmount))}
+                                </td>
+                                <td className="px-3 py-2 font-mono text-slate-600">
+                                  {new Date(mv.occurredAtUtc).toLocaleTimeString("pt-BR", {
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                  })}
+                                </td>
+                                <td className="px-3 py-2 font-medium text-slate-700">{mv.actorName}</td>
+                              </tr>
+                            ))
+                          ) : (
+                            <tr>
+                              <td colSpan={4} className="px-3 py-6 text-center text-xs text-slate-500">
+                                Nenhuma movimentação registrada ainda nesta sessão.
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap justify-between gap-2 border-t border-slate-100 pt-3">
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMovementReason("Suprimento / Reforço de caixa");
+                          setCashModalTab("supply");
+                        }}
+                        className="rounded-xl border border-emerald-600 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100"
+                      >
+                        + Suprimento
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMovementReason("Sangria de caixa");
+                          setCashModalTab("withdrawal");
+                        }}
+                        className="rounded-xl border border-rose-500 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                      >
+                        - Sangria
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setCashModalTab("close")}
+                      className="rounded-xl bg-[#2E1065] px-5 py-2 text-xs font-extrabold text-white hover:bg-violet-900"
+                    >
+                      Gerenciar / Fechar Caixa
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {(cashModalTab === "supply" || cashModalTab === "change" || cashModalTab === "withdrawal") && (
+                <div className="space-y-4 text-xs">
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-slate-700">
+                    {cashModalTab === "supply" &&
+                      "Suprimento adiciona dinheiro manualmente na gaveta (aumenta o saldo em dinheiro esperado)."}
+                    {cashModalTab === "change" &&
+                      "Fundo de Troco reforça a gaveta com cédulas/moedas para troco no atendimento."}
+                    {cashModalTab === "withdrawal" &&
+                      "Sangria registra retirada em dinheiro da gaveta (pagamento de fornecedor, depósito ou alívio de gaveta)."}
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="block">
+                      <span className="mb-1 block font-bold text-slate-700">Valor (R$)</span>
+                      <input
+                        data-testid="pdv-cash-modal-amount"
+                        value={movementAmount}
+                        onChange={(e) => setMovementAmount(e.target.value)}
+                        placeholder="50.00"
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2.5 font-mono text-sm font-bold"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1 block font-bold text-slate-700">Motivo / Descrição</span>
+                      <input
+                        data-testid="pdv-cash-modal-reason"
+                        value={movementReason}
+                        onChange={(e) => setMovementReason(e.target.value)}
+                        placeholder="Informe o motivo"
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-xs"
+                      />
+                    </label>
+                  </div>
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setCashModalTab("resumo")}
+                      className="rounded-xl border border-slate-300 px-4 py-2.5 font-bold text-slate-700 hover:bg-slate-50"
+                    >
+                      Voltar ao Resumo
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="pdv-cash-modal-submit"
+                      onClick={() =>
+                        void handleCashMovement(
+                          cashModalTab === "withdrawal" ? "withdrawal" : "supply",
+                          cashModalTab === "change" && !movementReason.toLowerCase().includes("troco")
+                            ? `Fundo de Troco - ${movementReason}`
+                            : movementReason
+                        )
+                      }
+                      className={`rounded-xl px-5 py-2.5 font-extrabold text-white shadow-sm ${
+                        cashModalTab === "withdrawal"
+                          ? "bg-rose-600 hover:bg-rose-700"
+                          : "bg-emerald-700 hover:bg-emerald-800"
+                      }`}
+                    >
+                      {cashModalTab === "withdrawal"
+                        ? "- Registrar Sangria"
+                        : cashModalTab === "change"
+                          ? "+ Registrar Fundo de Troco"
+                          : "+ Registrar Suprimento"}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {cashModalTab === "close" && (
+                <div className="space-y-4 text-xs">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+                      <div className="text-[11px] font-semibold text-slate-500">Saldo Esperado em Dinheiro</div>
+                      <div className="mt-1 font-mono text-base font-extrabold text-slate-900">
+                        {brl(activeSession.expectedCashBalance)}
+                      </div>
+                    </div>
+                    <div className="rounded-xl border border-violet-200 bg-violet-50 p-3">
+                      <div className="text-[11px] font-semibold text-violet-700">Diferença Estimada</div>
+                      {(() => {
+                        const counted = Number(closeCountedCash.replace(",", ".")) || 0;
+                        const diff = Number((counted - activeSession.expectedCashBalance).toFixed(2));
+                        return (
+                          <div
+                            className={`mt-1 font-mono text-base font-extrabold ${
+                              Math.abs(diff) < 0.01 ? "text-emerald-700" : "text-rose-700"
+                            }`}
+                          >
+                            {brl(diff)}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="block">
+                      <span className="mb-1 block font-bold text-slate-700">Dinheiro Contado na Gaveta (R$)</span>
+                      <input
+                        data-testid="pdv-cash-close-counted"
+                        value={closeCountedCash}
+                        onChange={(e) => setCloseCountedCash(e.target.value)}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2.5 font-mono text-sm font-bold"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1 block font-bold text-slate-700">Observações de Fechamento</span>
+                      <input
+                        value={closeNotes}
+                        onChange={(e) => setCloseNotes(e.target.value)}
+                        className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-xs"
+                      />
+                    </label>
+                  </div>
+                  <div className="flex justify-end gap-2 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setCashModalTab("resumo")}
+                      className="rounded-xl border border-slate-300 px-4 py-2.5 font-bold text-slate-700 hover:bg-slate-50"
+                    >
+                      Voltar
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="pdv-cash-close-submit"
+                      onClick={() => void handleCloseSession()}
+                      className="rounded-xl bg-[#2E1065] px-5 py-2.5 font-extrabold text-white shadow-sm hover:bg-violet-900"
+                    >
+                      Fechar Caixa & Conferir
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>

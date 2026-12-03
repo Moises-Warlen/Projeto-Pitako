@@ -2197,6 +2197,7 @@ public static class PitakoV1Endpoints
             ApiSecurityGuard guard,
             StoreBrandingService brandingSvc,
             ITenantRepository tenantRepo,
+            IGlobalSettingRepository settingRepo,
             HttpContext http,
             CancellationToken ct) =>
         {
@@ -2209,6 +2210,15 @@ public static class PitakoV1Endpoints
             if (preview.IsFailure)
                 return ApiSecurityGuard.ProblemFromError(preview.Error);
 
+            var statusSetting = await settingRepo.FindByKeyAsync($"store_status_mode:{user.TenantId.Value:N}", ct);
+            var storeStatusMode = !preview.Value.IsTemporarilyPaused
+                ? "open"
+                : statusSetting?.Value is "closed" or "paused"
+                    ? statusSetting.Value
+                    : (preview.Value.PauseReason?.Contains("fechad", StringComparison.OrdinalIgnoreCase) == true
+                        ? "closed"
+                        : "paused");
+
             return Results.Ok(new
             {
                 tenantId = tenant?.Id,
@@ -2220,6 +2230,7 @@ public static class PitakoV1Endpoints
                 tenant?.ContactPhone,
                 tenant?.ContactEmail,
                 cnpj = tenant?.Cnpj.Formatted,
+                storeStatusMode,
                 draft = preview.Value
             });
         });

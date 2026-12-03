@@ -235,6 +235,7 @@ export default function AdminStorePage() {
         address?: string;
         contactPhone?: string;
         contactEmail?: string;
+        storeStatusMode?: "open" | "paused" | "closed";
         draft: {
           logoUrl?: string;
           coverImageUrl?: string;
@@ -293,6 +294,7 @@ export default function AdminStorePage() {
       seedStoreShellCache({
         theme: resolvedTheme,
         isPaused: Boolean(d.isTemporarilyPaused),
+        statusMode: brandRes.data.storeStatusMode ?? (d.isTemporarilyPaused ? "paused" : "open"),
         statusKnown: true
       });
       if (brandRes.data.cnpj) setFormattedCnpj(brandRes.data.cnpj);
@@ -378,7 +380,14 @@ export default function AdminStorePage() {
     const nextPaused = !isPaused;
     const res = await apiFetch(
       "/api/v1/store/pause",
-      { method: "POST", body: JSON.stringify({ isPaused: nextPaused, reason: nextPaused ? "Pausada temporariamente pelo gestor" : null }) },
+      {
+        method: "POST",
+        body: JSON.stringify({
+          isPaused: nextPaused,
+          statusMode: nextPaused ? "paused" : "open",
+          reason: nextPaused ? "Pausada temporariamente pelo gestor" : null
+        })
+      },
       token
     );
     if (res.ok) {
