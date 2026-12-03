@@ -20,7 +20,6 @@ import {
   Wallet,
   X
 } from "lucide-react";
-import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { QrCodeMatrix } from "@/components/QrCodeMatrix";
 import { StoreBrandShell } from "@/components/StoreBrandShell";
@@ -1342,12 +1341,14 @@ export default function DiningHallPage() {
             <div className="my-5 flex justify-center">
               <QrCodeMatrix value={`${originUrl}/mesa/${slug}/${qrPreviewTable.qrCodeToken}`} size={200} alt={`QR Mesa ${qrPreviewTable.tableCode}`} />
             </div>
-            <div className="flex gap-2">
-              <Link href={`/mesa/${slug}/${qrPreviewTable.qrCodeToken}`} className="flex-1 rounded-xl bg-indigo-700 py-2.5 text-xs font-bold text-white">
-                Testar Autoatendimento
-              </Link>
-              <button type="button" onClick={() => setQrPreviewTable(null)} className="rounded-xl border px-4 py-2.5 text-xs font-bold">Fechar</button>
-            </div>
+            <button
+              type="button"
+              data-testid="salao-qr-close-btn"
+              onClick={() => setQrPreviewTable(null)}
+              className="w-full rounded-xl border border-slate-300 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+            >
+              Fechar
+            </button>
           </div>
         </div>
       )}

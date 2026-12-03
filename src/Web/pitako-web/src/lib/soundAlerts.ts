@@ -2,6 +2,7 @@
 
 let sharedAudioCtx: AudioContext | null = null;
 let listenersAttached = false;
+let activeContinuousRingNodes: Array<{ osc: OscillatorNode; gain: GainNode }> = [];
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === "undefined") return null;
@@ -29,10 +30,14 @@ export function primeAlertAudio(): void {
   window.addEventListener("keydown", unlock, { passive: true });
 }
 
-function playToneSequence(notes: Array<{ freq: number; delayMs: number; durationMs: number; type?: OscillatorType; gain?: number }>) {
+function playToneSequence(
+  notes: Array<{ freq: number; delayMs: number; durationMs: number; type?: OscillatorType; gain?: number }>,
+  trackForStop = false
+) {
   try {
     const ctx = getAudioContext();
     if (!ctx) return;
+    if (trackForStop) stopContinuousOrderRing();
     const baseTime = ctx.currentTime;
     for (const n of notes) {
       const osc = ctx.createOscillator();
@@ -44,12 +49,43 @@ function playToneSequence(notes: Array<{ freq: number; delayMs: number; duration
       gainNode.gain.exponentialRampToValueAtTime(0.001, baseTime + n.delayMs / 1000 + n.durationMs / 1000);
       osc.connect(gainNode);
       gainNode.connect(ctx.destination);
+      const entry = { osc, gain: gainNode };
+      if (trackForStop) {
+        activeContinuousRingNodes.push(entry);
+        osc.onended = () => {
+          activeContinuousRingNodes = activeContinuousRingNodes.filter((item) => item !== entry);
+        };
+      }
       osc.start(baseTime + n.delayMs / 1000);
       osc.stop(baseTime + n.delayMs / 1000 + n.durationMs / 1000 + 0.03);
     }
   } catch {
     // Silencioso caso bloqueado pelo navegador antes de interação
   }
+}
+
+export function stopContinuousOrderRing(): void {
+  const nodes = activeContinuousRingNodes;
+  activeContinuousRingNodes = [];
+  for (const { osc, gain } of nodes) {
+    try {
+      gain.gain.cancelScheduledValues(0);
+      gain.gain.setValueAtTime(0.0001, sharedAudioCtx?.currentTime ?? 0);
+      osc.stop();
+      osc.disconnect();
+      gain.disconnect();
+    } catch {
+      // Oscillator already ended
+    }
+  }
+}
+
+export function broadcastOrdersReceivedCount(count: number): void {
+  if (typeof window === "undefined") return;
+  if (count <= 0) {
+    stopContinuousOrderRing();
+  }
+  window.dispatchEvent(new CustomEvent("pitako:orders-received-sync", { detail: { count: Math.max(0, count) } }));
 }
 
 export function playNewOrderSound(): void {
@@ -70,7 +106,7 @@ export function playContinuousOrderRingPulse(): void {
     { freq: 1318.51, delayMs: 310, durationMs: 220, type: "triangle", gain: 0.3 },
     { freq: 880, delayMs: 580, durationMs: 130, type: "triangle", gain: 0.26 },
     { freq: 1318.51, delayMs: 730, durationMs: 240, type: "triangle", gain: 0.28 }
-  ]);
+  ], true);
 }
 
 export function playNewMessageSound(): void {
@@ -109,6 +145,7 @@ export function getOrderAlarmMuted(): boolean {
 
 export function setOrderAlarmMuted(muted: boolean): void {
   inMemoryAlarmMuted = muted;
+  if (muted) stopContinuousOrderRing();
   if (typeof window === "undefined") return;
   try {
     window.sessionStorage.setItem("pitako_order_alarm_muted", muted ? "1" : "0");

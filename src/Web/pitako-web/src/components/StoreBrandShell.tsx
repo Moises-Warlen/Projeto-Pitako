@@ -14,6 +14,7 @@ import {
   playWaiterCallSound,
   primeAlertAudio,
   setOrderAlarmMuted,
+  stopContinuousOrderRing,
   subscribeOrderAlarmMute
 } from "@/lib/soundAlerts";
 import { usePitakoRealtime } from "@/lib/usePitakoRealtime";
@@ -481,11 +482,20 @@ export function StoreBrandShell({
     const onRefreshAlerts = () => {
       void pollLiveAlerts();
     };
+    const onOrdersReceivedSync = (ev: Event) => {
+      const nextCount = Number((ev as CustomEvent<{ count?: number }>).detail?.count ?? 0);
+      setReceivedOrdersCount(nextCount);
+      if (nextCount <= 0) {
+        stopContinuousOrderRing();
+      }
+    };
     window.addEventListener("pitako:open-chat-inbox", onOpenInbox);
     window.addEventListener("pitako:refresh-alerts", onRefreshAlerts);
+    window.addEventListener("pitako:orders-received-sync", onOrdersReceivedSync);
     return () => {
       window.removeEventListener("pitako:open-chat-inbox", onOpenInbox);
       window.removeEventListener("pitako:refresh-alerts", onRefreshAlerts);
+      window.removeEventListener("pitako:orders-received-sync", onOrdersReceivedSync);
     };
   }, [hideOpsNav, pollLiveAlerts]);
 
@@ -667,14 +677,22 @@ export function StoreBrandShell({
     return () => clearInterval(id);
   }, [hideOpsNav, pollLiveAlerts]);
 
+  const shouldRingOrderAlarm = !hideOpsNav && receivedOrdersCount > 0 && !alarmMuted;
+
   useEffect(() => {
-    if (hideOpsNav || receivedOrdersCount <= 0 || alarmMuted) return;
+    if (!shouldRingOrderAlarm) {
+      stopContinuousOrderRing();
+      return;
+    }
     playContinuousOrderRingPulse();
     const ringId = setInterval(() => {
       playContinuousOrderRingPulse();
     }, 3600);
-    return () => clearInterval(ringId);
-  }, [hideOpsNav, receivedOrdersCount, alarmMuted]);
+    return () => {
+      clearInterval(ringId);
+      stopContinuousOrderRing();
+    };
+  }, [shouldRingOrderAlarm]);
 
   async function updateStoreStatusFromHeader(nextMode: StoreStatusMode) {
     const session = loadSession();

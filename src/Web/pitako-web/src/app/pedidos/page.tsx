@@ -43,9 +43,11 @@ import {
 import { ThermalComandaModal } from "@/components/pedidos/ThermalComandaModal";
 import { apiFetch, loadSession, saveSession } from "@/lib/api";
 import {
+  broadcastOrdersReceivedCount,
   getOrderAlarmMuted,
   playContinuousOrderRingPulse,
   setOrderAlarmMuted,
+  stopContinuousOrderRing,
   subscribeOrderAlarmMute
 } from "@/lib/soundAlerts";
 import { usePitakoRealtime } from "@/lib/usePitakoRealtime";
@@ -324,6 +326,7 @@ export default function OrdersKanbanPage() {
 
       if (ordersRes.ok && ordersRes.data) {
         setOrders(ordersRes.data);
+        broadcastOrdersReceivedCount(ordersRes.data.filter((o) => o.statusCode === 1).length);
         setMsg((prev) => (prev?.type === "err" ? null : prev));
       } else if (!hasLoadedOnceRef.current) {
         setMsg({ type: "err", text: ordersRes.errorMessage || "Erro ao carregar pedidos." });
@@ -507,6 +510,11 @@ export default function OrdersKanbanPage() {
       token
     );
     if (res.ok) {
+      const remainingReceived = orders.filter((o) => o.id !== orderId && o.statusCode === 1).length;
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, statusCode: nextStatus } : o)));
+      broadcastOrdersReceivedCount(remainingReceived);
+      if (remainingReceived === 0) stopContinuousOrderRing();
+      if (typeof window !== "undefined") window.dispatchEvent(new Event("pitako:refresh-alerts"));
       setMsg({ type: "ok", text: "Status do pedido atualizado no Kanban." });
       await loadBoardData();
     } else {
@@ -563,6 +571,10 @@ export default function OrdersKanbanPage() {
         apiFetch(`/api/v1/orders/${o.id}/status`, { method: "POST", body: JSON.stringify({ nextStatus: 2, reason: "Aceite em lote no Gestor de Pedidos" }) }, token)
       )
     );
+    setOrders((prev) => prev.map((o) => (o.statusCode === 1 ? { ...o, statusCode: 2 } : o)));
+    broadcastOrdersReceivedCount(0);
+    stopContinuousOrderRing();
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("pitako:refresh-alerts"));
     setMsg({ type: "ok", text: `${pendingAcceptanceOrders.length} pedido(s) aceito(s)!` });
     await loadBoardData();
   }
@@ -1014,12 +1026,15 @@ export default function OrdersKanbanPage() {
                     return (
                       <article
                         key={o.id}
-                        className={`relative overflow-hidden rounded-xl border p-3 shadow-sm ${
+                        data-testid={o.statusCode === 1 ? "kanban-card-new-blinking" : undefined}
+                        className={`relative overflow-hidden rounded-xl p-3 transition ${
                           tvMode === "KDS" ? "text-sm" : "text-xs"
                         } ${
-                          o.isTestOrder || o.orderNumber.toUpperCase().startsWith("TESTE-")
-                            ? "border-amber-400 bg-amber-50/40"
-                            : "border-slate-200 bg-white"
+                          o.statusCode === 1
+                            ? "animate-pulse border-2 border-rose-500 bg-rose-50/75 ring-2 ring-rose-300 shadow-md"
+                            : o.isTestOrder || o.orderNumber.toUpperCase().startsWith("TESTE-")
+                              ? "border border-amber-400 bg-amber-50/40 shadow-sm"
+                              : "border border-slate-200 bg-white shadow-sm"
                         }`}
                       >
                         {(o.isTestOrder || o.orderNumber.toUpperCase().startsWith("TESTE-")) && (
