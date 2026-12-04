@@ -611,11 +611,35 @@ export default function EntregadorDashboardPage() {
     const merged = Array.from(new Set([...seenState.seenOccIds, ...allOccIds]));
     persistSeenState({ ...seenState, seenOccIds: merged });
   }, [activeTab, data?.occurrences, seenState, persistSeenState]);
+  function buildStopTarget(stop: CourierStopDto, originLat: number, originLng: number) {
+    const hasDistinctCoords =
+      typeof stop.destinationLatitude === "number" &&
+      typeof stop.destinationLongitude === "number" &&
+      Number.isFinite(stop.destinationLatitude) &&
+      Number.isFinite(stop.destinationLongitude) &&
+      (Math.abs(stop.destinationLatitude - originLat) > 0.00005 ||
+        Math.abs(stop.destinationLongitude - originLng) > 0.00005);
+
+    const coordPair = hasDistinctCoords
+      ? `${stop.destinationLatitude},${stop.destinationLongitude}`
+      : null;
+
+    return {
+      mapsWaypoint: coordPair ?? encodeURIComponent(stop.destinationAddress),
+      googleMapsUrl: `https://www.google.com/maps/dir/?api=1&destination=${coordPair ?? encodeURIComponent(stop.destinationAddress)}`,
+      wazeUrl: coordPair
+        ? `https://waze.com/ul?ll=${coordPair}&navigate=yes`
+        : `https://waze.com/ul?q=${encodeURIComponent(stop.destinationAddress)}&navigate=yes`
+    };
+  }
+
+  const nextPendingStop = activeRun?.stops.find((s) => s.status === "Pending") ?? null;
+
   const fullMapsUrl =
     activeRun && data
       ? `https://www.google.com/maps/dir/${data.originLatitude},${data.originLongitude}/${activeRun.stops
           .filter((s) => s.status === "Pending")
-          .map((s) => encodeURIComponent(s.destinationAddress))
+          .map((s) => buildStopTarget(s, data.originLatitude, data.originLongitude).mapsWaypoint)
           .join("/")}`
       : "#";
 
@@ -1027,11 +1051,66 @@ export default function EntregadorDashboardPage() {
                     </div>
                   </div>
 
+                  {nextPendingStop && (() => {
+                    const nextNav = buildStopTarget(nextPendingStop, data.originLatitude, data.originLongitude);
+                    return (
+                      <div
+                        data-testid="courier-next-stop-card"
+                        className="rounded-2xl border-2 border-amber-400 bg-amber-50 p-4 shadow-sm"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-400 px-2.5 py-0.5 text-[11px] font-black uppercase tracking-wide text-slate-950">
+                            <Navigation className="h-3 w-3" /> Próxima Parada #{nextPendingStop.stopSequence}
+                          </span>
+                          <span className={`text-xs font-extrabold ${nextPendingStop.isPaymentConfirmed ? "text-emerald-700" : "text-rose-700"}`}>
+                            {nextPendingStop.isPaymentConfirmed
+                              ? "Pago Online"
+                              : `COBRAR R$ ${nextPendingStop.totalAmount.toFixed(2)} (${nextPendingStop.paymentMethod || "Combinado"})`}
+                          </span>
+                        </div>
+                        <p className="mt-2 text-base font-extrabold text-slate-950">
+                          {nextPendingStop.orderNumber} · {nextPendingStop.customerName}
+                        </p>
+                        <p className="mt-0.5 flex items-start gap-1 text-xs font-medium text-slate-700">
+                          <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
+                          {nextPendingStop.destinationAddress}
+                        </p>
+                        <div className="mt-3 flex flex-wrap gap-2 text-xs">
+                          <a
+                            href={nextNav.wazeUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-600 px-3.5 py-2 font-extrabold text-white shadow-xs hover:bg-cyan-700"
+                          >
+                            <Navigation className="h-3.5 w-3.5" /> Navegar Waze
+                          </a>
+                          <a
+                            href={nextNav.googleMapsUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-xl bg-sky-600 px-3.5 py-2 font-extrabold text-white shadow-xs hover:bg-sky-700"
+                          >
+                            <Navigation className="h-3.5 w-3.5" /> Google Maps
+                          </a>
+                          {nextPendingStop.customerPhone && (
+                            <a
+                              href={`tel:${nextPendingStop.customerPhone.replace(/\D/g, "")}`}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 font-bold text-slate-800 hover:bg-slate-100"
+                            >
+                              <Phone className="h-3.5 w-3.5" /> Ligar
+                            </a>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   {activeRun.stops.map((stop) => {
                     const isPending = stop.status === "Pending";
-                    const stopMapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(stop.destinationAddress)}`;
+                    const isNextStop = nextPendingStop?.id === stop.id;
+                    const stopNav = buildStopTarget(stop, data.originLatitude, data.originLongitude);
                     return (
-                      <div key={stop.id} className={`space-y-3 rounded-2xl border bg-white p-4 shadow-sm ${isPending ? "border-slate-200" : "border-emerald-200 opacity-85"}`}>
+                      <div key={stop.id} className={`space-y-3 rounded-2xl border bg-white p-4 shadow-sm ${isNextStop ? "border-amber-400 ring-2 ring-amber-200" : isPending ? "border-slate-200" : "border-emerald-200 opacity-85"}`}>
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div>
                             <div className="flex flex-wrap items-center gap-2">
@@ -1056,8 +1135,11 @@ export default function EntregadorDashboardPage() {
                         </div>
 
                         <div className="flex flex-wrap gap-2 text-xs">
-                          <a href={stopMapsUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-xl bg-sky-600 px-3 py-1.5 font-extrabold text-white hover:bg-sky-700">
-                            <Navigation className="h-3.5 w-3.5" /> Abrir GPS Maps
+                          <a href={stopNav.wazeUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-xl bg-cyan-600 px-3 py-1.5 font-extrabold text-white hover:bg-cyan-700">
+                            <Navigation className="h-3.5 w-3.5" /> Waze
+                          </a>
+                          <a href={stopNav.googleMapsUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-xl bg-sky-600 px-3 py-1.5 font-extrabold text-white hover:bg-sky-700">
+                            <Navigation className="h-3.5 w-3.5" /> Google Maps
                           </a>
                           {stop.customerPhone && (
                             <a href={`tel:${stop.customerPhone.replace(/\D/g, "")}`} className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-bold text-slate-700 hover:bg-slate-50">

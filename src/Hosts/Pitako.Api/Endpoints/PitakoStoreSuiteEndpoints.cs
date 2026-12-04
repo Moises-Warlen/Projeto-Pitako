@@ -2167,8 +2167,12 @@ public static partial class PitakoStoreSuiteEndpoints
             var fulfillmentLabel = order.FulfillmentMode switch
             {
                 FulfillmentMode.Delivery => "Delivery",
-                FulfillmentMode.CounterPickup => order.Channel == OrderChannel.SelfServiceTotem ? "Viagem" : "Retirada Balcão",
-                _ => order.Channel == OrderChannel.SelfServiceTotem ? "Consumir Aqui" : "Mesa / Salão"
+                FulfillmentMode.CounterPickup => order.Channel is OrderChannel.SelfServiceTotem or OrderChannel.PdvCounter
+                    ? "PARA VIAGEM"
+                    : "Retirada Balcão",
+                _ => order.Channel is OrderChannel.SelfServiceTotem or OrderChannel.PdvCounter
+                    ? "CONSUMIR NO LOCAL"
+                    : "Mesa / Salão"
             };
 
             var ticketLines = order.Items.Select(i => new TicketLineInput(
@@ -2184,7 +2188,7 @@ public static partial class PitakoStoreSuiteEndpoints
                 order.OrderNumber,
                 $"{order.Channel} ({fulfillmentLabel})",
                 string.IsNullOrWhiteSpace(order.CustomerName) ? "Consumidor" : order.CustomerName,
-                order.Channel == OrderChannel.SelfServiceTotem
+                order.Channel is OrderChannel.SelfServiceTotem or OrderChannel.PdvCounter
                     ? fulfillmentLabel
                     : (order.FulfillmentMode == FulfillmentMode.DineIn ? "Mesa / Salão" : null),
                 user.FullName,
@@ -2202,6 +2206,18 @@ public static partial class PitakoStoreSuiteEndpoints
                 extraBlock.AppendLine(divider);
                 extraBlock.AppendLine("*** MODO TESTE — SEM VALOR FISCAL ***");
                 extraBlock.AppendLine("*** SEM COBRANCA / SEM BAIXA ESTOQUE ***");
+                extraBlock.AppendLine(divider);
+            }
+            if (order.FulfillmentMode == FulfillmentMode.CounterPickup)
+            {
+                extraBlock.AppendLine(new string('=', cols));
+                extraBlock.AppendLine(widthMm == 58 ? "*** PREPARAR PARA VIAGEM ***" : "*** ATENCAO COZINHA: PREPARAR PARA VIAGEM ***");
+                extraBlock.AppendLine(new string('=', cols));
+            }
+            else if (order.Channel == OrderChannel.PdvCounter && order.FulfillmentMode == FulfillmentMode.DineIn)
+            {
+                extraBlock.AppendLine(divider);
+                extraBlock.AppendLine("*** CONSUMO NO LOCAL (BALCAO) ***");
                 extraBlock.AppendLine(divider);
             }
             extraBlock.Append(renderedText);

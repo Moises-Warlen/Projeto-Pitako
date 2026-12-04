@@ -282,36 +282,25 @@ public sealed class DeliveryDispatchRun : TenantScopedAggregateRoot
                 return Result.Failure<DeliveryDispatchRun>(coordRes.Error);
         }
 
-        // Ordenação gulosa pelo vizinho mais próximo (Nearest Neighbor) partindo da loja
+        // Ordenação por vizinho mais próximo (Haversine) + refinamento 2-opt sem cruzamento de rota
         var runId = Guid.NewGuid();
+        var optimizedInputs = OptimizeNearestNeighborWithTwoOpt(
+            storeOrigin,
+            pending,
+            s => new GeoCoordinate(s.DestinationLatitude, s.DestinationLongitude));
+
         var current = storeOrigin;
-        var orderedStops = new List<DeliveryRunStop>();
-        var remaining = new List<DispatchStopInput>(pending);
+        var orderedStops = new List<DeliveryRunStop>(optimizedInputs.Count);
         decimal totalDistanceKm = 0m;
         var totalCommission = Money.Zero(pending[0].DeliveryFee.Currency);
         var sequence = 1;
 
-        while (remaining.Count > 0)
+        foreach (var chosen in optimizedInputs)
         {
-            var bestIndex = 0;
-            var bestKm = decimal.MaxValue;
-
-            for (var i = 0; i < remaining.Count; i++)
-            {
-                var candidateCoord = new GeoCoordinate(remaining[i].DestinationLatitude, remaining[i].DestinationLongitude);
-                var km = GeoDistanceCalculator.CalculateKilometers(current, candidateCoord);
-                if (km < bestKm)
-                {
-                    bestKm = km;
-                    bestIndex = i;
-                }
-            }
-
-            var chosen = remaining[bestIndex];
-            remaining.RemoveAt(bestIndex);
-
-            totalDistanceKm += bestKm;
-            var stopCommission = courier.CalculateCommissionForStop(chosen.DeliveryFee, bestKm);
+            var coord = new GeoCoordinate(chosen.DestinationLatitude, chosen.DestinationLongitude);
+            var legKm = GeoDistanceCalculator.CalculateKilometers(current, coord);
+            totalDistanceKm += legKm;
+            var stopCommission = courier.CalculateCommissionForStop(chosen.DeliveryFee, legKm);
             totalCommission = totalCommission.Add(stopCommission);
 
             orderedStops.Add(new DeliveryRunStop(
@@ -325,11 +314,11 @@ public sealed class DeliveryDispatchRun : TenantScopedAggregateRoot
                 chosen.DestinationLatitude,
                 chosen.DestinationLongitude,
                 sequence++,
-                bestKm,
+                legKm,
                 chosen.DeliveryFee,
                 stopCommission));
 
-            current = new GeoCoordinate(chosen.DestinationLatitude, chosen.DestinationLongitude);
+            current = coord;
         }
 
         var run = new DeliveryDispatchRun(
@@ -535,16 +524,36 @@ public sealed class DeliveryDispatchRun : TenantScopedAggregateRoot
             ? new GeoCoordinate(lastDone.DestinationLatitude, lastDone.DestinationLongitude)
             : storeOrigin;
 
-        var optimizedPending = new List<DeliveryRunStop>();
+        var optimizedPending = OptimizeNearestNeighborWithTwoOpt(
+            current,
+            remaining,
+            s => new GeoCoordinate(s.DestinationLatitude, s.DestinationLongitude));
+
+        _stops.Clear();
+        _stops.AddRange(nonPending);
+        _stops.AddRange(optimizedPending);
+        RecalculateRouteMetrics(storeOrigin, courier);
+    }
+
+    private static List<T> OptimizeNearestNeighborWithTwoOpt<T>(
+        GeoCoordinate startOrigin,
+        IReadOnlyList<T> items,
+        Func<T, GeoCoordinate> coordSelector)
+    {
+        if (items.Count <= 1)
+            return [.. items];
+
+        var remaining = new List<T>(items);
+        var ordered = new List<T>(items.Count);
+        var current = startOrigin;
+
         while (remaining.Count > 0)
         {
             var bestIdx = 0;
             var bestKm = decimal.MaxValue;
             for (var i = 0; i < remaining.Count; i++)
             {
-                var km = GeoDistanceCalculator.CalculateKilometers(
-                    current,
-                    new GeoCoordinate(remaining[i].DestinationLatitude, remaining[i].DestinationLongitude));
+                var km = GeoDistanceCalculator.CalculateKilometers(current, coordSelector(remaining[i]));
                 if (km < bestKm)
                 {
                     bestKm = km;
@@ -553,14 +562,55 @@ public sealed class DeliveryDispatchRun : TenantScopedAggregateRoot
             }
             var chosen = remaining[bestIdx];
             remaining.RemoveAt(bestIdx);
-            optimizedPending.Add(chosen);
-            current = new GeoCoordinate(chosen.DestinationLatitude, chosen.DestinationLongitude);
+            ordered.Add(chosen);
+            current = coordSelector(chosen);
         }
 
-        _stops.Clear();
-        _stops.AddRange(nonPending);
-        _stops.AddRange(optimizedPending);
-        RecalculateRouteMetrics(storeOrigin, courier);
+        if (ordered.Count <= 2)
+            return ordered;
+
+        var coords = ordered.Select(coordSelector).ToArray();
+        for (var pass = 0; pass < 32; pass++)
+        {
+            var improved = false;
+            for (var i = 0; i < ordered.Count - 1; i++)
+            {
+                var prevCoord = i == 0 ? startOrigin : coords[i - 1];
+                for (var j = i + 1; j < ordered.Count; j++)
+                {
+                    var currentEdges = GeoDistanceCalculator.CalculateKilometers(prevCoord, coords[i]);
+                    var swappedEdges = GeoDistanceCalculator.CalculateKilometers(prevCoord, coords[j]);
+
+                    if (j + 1 < ordered.Count)
+                    {
+                        currentEdges += GeoDistanceCalculator.CalculateKilometers(coords[j], coords[j + 1]);
+                        swappedEdges += GeoDistanceCalculator.CalculateKilometers(coords[i], coords[j + 1]);
+                    }
+
+                    if (swappedEdges + 0.0001m < currentEdges)
+                    {
+                        ReverseRange(ordered, i, j);
+                        ReverseRange(coords, i, j);
+                        improved = true;
+                    }
+                }
+            }
+
+            if (!improved)
+                break;
+        }
+
+        return ordered;
+    }
+
+    private static void ReverseRange<T>(IList<T> list, int left, int right)
+    {
+        while (left < right)
+        {
+            (list[left], list[right]) = (list[right], list[left]);
+            left++;
+            right--;
+        }
     }
 
     private void RecalculateRouteMetrics(GeoCoordinate storeOrigin, DeliveryCourier courier)

@@ -55,6 +55,7 @@ public sealed record AddAdjustmentReq(Guid CourierId, DeliveryAdjustmentKind Kin
 public sealed record CloseSettlementReq(Guid CourierId, DateTimeOffset PeriodStartUtc, DateTimeOffset PeriodEndUtc, string? Notes = null);
 public sealed record MarkSettlementPaidReq(string? Notes = null);
 public sealed record GeocodeAddressReq(string Address, string? Neighborhood = null, string? City = null, string? ZipCode = null, Guid? OrderId = null);
+public sealed record SetOrderCoordinatesReq(double Latitude, double Longitude);
 public sealed record RouteWaypointReq(double Latitude, double Longitude);
 public sealed record ComputeRouteGeometryReq(double OriginLatitude, double OriginLongitude, IReadOnlyList<RouteWaypointReq> Waypoints);
 public sealed record SaveMasterMapsSettingsReq(string? GoogleMapsApiKey, string? ProviderMode = "GoogleWithOsmFallback");
@@ -1158,6 +1159,37 @@ public static class PitakoDeliveryFleetEndpoints
             }
 
             return Results.Ok(new { found = true, latitude = result.Value.Latitude, longitude = result.Value.Longitude, provider = result.Value.Provider });
+        });
+
+        delivery.MapPost("/orders/{orderId:guid}/coordinates", async (
+            Guid orderId,
+            SetOrderCoordinatesReq req,
+            ApiSecurityGuard guard,
+            IOrderRepository orderRepo,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Delivery, PermissionAction.Edit, ct);
+            if (err is not null) return err;
+
+            var coordRes = GeoCoordinate.Create(req.Latitude, req.Longitude);
+            if (coordRes.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(coordRes.Error);
+
+            var ord = await orderRepo.FindByIdAsync(orderId, ct);
+            if (ord is null || ord.TenantId != user!.TenantId)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Order.NotFound", "Pedido de entrega não encontrado."));
+
+            ord.SetDestinationCoordinates(coordRes.Value.Latitude, coordRes.Value.Longitude);
+            await orderRepo.SaveChangesAsync(ct);
+
+            return Results.Ok(new
+            {
+                orderId = ord.Id,
+                orderNumber = ord.OrderNumber,
+                latitude = ord.DestinationLatitude,
+                longitude = ord.DestinationLongitude
+            });
         });
 
         delivery.MapPost("/route-geometry", async (

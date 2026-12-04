@@ -162,6 +162,7 @@ interface ReceiptData {
   grossAmount: number;
   discountAmount: number;
   netTotalAmount: number;
+  fulfillmentMode?: 2 | 3;
   customerName?: string | null;
   customerCpf?: string | null;
   operatorName?: string | null;
@@ -359,6 +360,7 @@ export default function PdvPage() {
   } | null>(null);
   const [couponFeedback, setCouponFeedback] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [validatingCoupon, setValidatingCoupon] = useState(false);
+  const [fulfillmentMode, setFulfillmentMode] = useState<2 | 3>(3);
   const [informCpf, setInformCpf] = useState(false);
   const [customerCpf, setCustomerCpf] = useState("");
   const [customerName, setCustomerName] = useState("");
@@ -1158,6 +1160,7 @@ export default function PdvPage() {
           customerName: informCpf && customerName.trim() ? customerName.trim() : null,
           customerCpf: informCpf ? formatCpfMask(customerCpf) : null,
           itemsSnapshotJson,
+          fulfillmentMode,
           appliedCouponCode: appliedCoupon?.code ?? null,
           couponBasketItems: appliedCoupon
             ? currentLines.map((l) => ({
@@ -1177,6 +1180,7 @@ export default function PdvPage() {
         grossAmount: readMoney(r.grossAmount),
         discountAmount: readMoney(r.discountAmount),
         netTotalAmount: readMoney(r.netTotalAmount),
+        fulfillmentMode,
         totalChangeGiven: readMoney(r.totalChangeGiven),
         customerName: r.customerName,
         customerCpf: r.customerCpf,
@@ -1193,6 +1197,7 @@ export default function PdvPage() {
       setAppliedCoupon(null);
       setCouponCodeInput("");
       setCouponFeedback(null);
+      setFulfillmentMode(3);
       setInformCpf(false);
       setCustomerCpf("");
       setCustomerName("");
@@ -1300,6 +1305,24 @@ export default function PdvPage() {
             Consumidor: {receiptCustomer}
           </div>
         )}
+        {(() => {
+          const mode = receipt?.fulfillmentMode ?? fulfillmentMode;
+          const isTakeout = mode === 2;
+          return (
+            <div
+              data-testid="pdv-receipt-fulfillment-banner"
+              className={`mt-1.5 rounded border px-2 py-1 text-center text-[10px] font-extrabold uppercase tracking-wide ${
+                isTakeout
+                  ? "border-amber-500 bg-amber-100 text-amber-950"
+                  : "border-emerald-300 bg-emerald-50 text-emerald-900"
+              }`}
+            >
+              {isTakeout
+                ? "*** PREPARAR PARA VIAGEM ***"
+                : "CONSUMIR NO LOCAL"}
+            </div>
+          );
+        })()}
         <hr className="my-2.5 border-dashed border-slate-400" />
 
         {activeLines.length > 0 ? (
@@ -1956,6 +1979,48 @@ export default function PdvPage() {
               <div className="flex items-center justify-between rounded-xl bg-emerald-50 px-3.5 py-2.5">
                 <span className="text-sm font-extrabold text-emerald-950">Total Líquido a Pagar</span>
                 <span className="font-mono text-lg font-extrabold text-emerald-700">{brl(basketNet)}</span>
+              </div>
+            </div>
+
+            {/* Modo de Consumo / Aviso de Preparo para Viagem */}
+            <div className="mt-4 rounded-xl border border-amber-200/80 bg-amber-50/40 p-3.5 text-xs">
+              <div className="mb-2 flex items-center justify-between gap-2 font-bold text-slate-800">
+                <span>Preparo / Tipo de Consumo</span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                    fulfillmentMode === 2
+                      ? "bg-amber-200 text-amber-950"
+                      : "bg-emerald-100 text-emerald-900"
+                  }`}
+                >
+                  {fulfillmentMode === 2 ? "Para Viagem (Kanban + Nota)" : "Consumir no Local"}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  data-testid="pdv-fulfillment-dinein"
+                  onClick={() => setFulfillmentMode(3)}
+                  className={`flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 font-bold transition ${
+                    fulfillmentMode === 3
+                      ? "border-emerald-600 bg-white text-emerald-950 shadow-xs"
+                      : "border-transparent bg-white/70 text-slate-600 hover:bg-white"
+                  }`}
+                >
+                  <span>🍽️</span> Consumir no Local
+                </button>
+                <button
+                  type="button"
+                  data-testid="pdv-fulfillment-takeout"
+                  onClick={() => setFulfillmentMode(2)}
+                  className={`flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 font-bold transition ${
+                    fulfillmentMode === 2
+                      ? "border-amber-500 bg-amber-100 text-amber-950 shadow-xs"
+                      : "border-transparent bg-white/70 text-slate-600 hover:bg-white"
+                  }`}
+                >
+                  <span>🛍️</span> Para Viagem
+                </button>
               </div>
             </div>
 

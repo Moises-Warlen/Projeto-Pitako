@@ -279,6 +279,12 @@ public sealed class PdvSale : TenantScopedAggregateRoot
         return Result.Success(sale);
     }
 
+    public void LinkOrder(Guid orderId)
+    {
+        if (orderId != Guid.Empty && OrderId is null)
+            OrderId = orderId;
+    }
+
     public Result CancelAndReverseInSession(CashRegisterSession session, Guid actorUserId, string reason, DateTimeOffset utcNow)
     {
         ArgumentNullException.ThrowIfNull(session);

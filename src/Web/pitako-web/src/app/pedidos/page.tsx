@@ -209,13 +209,13 @@ function formatOrderFulfillmentBadge(o: PedidoOrderItem): { label: string; class
   if (isDelivery) {
     return { label: "Delivery", className: "bg-slate-100 text-slate-700" };
   }
-  if (isTotemOrder(o)) {
+  if (isTotemOrder(o) || o.channel === "PdvCounter") {
     return isPickup
-      ? { label: "🛍️ Viagem", className: "border border-amber-300 bg-amber-100 text-amber-950 font-extrabold" }
-      : { label: "🍽️ Consumir Aqui", className: "border border-emerald-300 bg-emerald-100 text-emerald-950 font-extrabold" };
+      ? { label: "🛍️ PARA VIAGEM", className: "border border-amber-400 bg-amber-100 text-amber-950 font-extrabold" }
+      : { label: "🍽️ Consumir no Local", className: "border border-emerald-300 bg-emerald-100 text-emerald-950 font-extrabold" };
   }
   if (isPickup) {
-    return { label: "Retirada / Viagem", className: "bg-amber-50 text-amber-900" };
+    return { label: "🛍️ PARA VIAGEM", className: "border border-amber-400 bg-amber-100 text-amber-950 font-extrabold" };
   }
   if (o.channel === "QrCodeTable" || o.channel === "TableWaiter") {
     return { label: "Mesa / Salão", className: "bg-violet-50 text-violet-900" };
@@ -1269,6 +1269,15 @@ export default function OrdersKanbanPage() {
                         {o.deliveryAddressSummary && (
                           <div className="mt-1 rounded bg-slate-50 p-1.5 text-[11px] text-slate-600">
                             {o.deliveryAddressSummary}
+                          </div>
+                        )}
+                        {(o.fulfillmentModeCode === 2 || (o.fulfillmentMode || "").toLowerCase() === "counterpickup") && (
+                          <div
+                            data-testid="kanban-takeout-warning"
+                            className="mt-1.5 flex items-center gap-1.5 rounded-lg border-2 border-amber-400 bg-amber-100 px-2.5 py-1 text-[11px] font-black text-amber-950"
+                          >
+                            <span>🛍️</span>
+                            <span>PREPARAR PARA VIAGEM (EMBALAR)</span>
                           </div>
                         )}
 

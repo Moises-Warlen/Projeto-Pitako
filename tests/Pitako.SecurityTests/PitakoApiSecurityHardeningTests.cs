@@ -1288,6 +1288,7 @@ public sealed class PitakoApiSecurityHardeningTests : IAsyncLifetime
         }
 
         Guid saleId;
+        Guid pdvOrderId;
         using (var saleReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/pdv/sales"))
         {
             saleReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
@@ -1296,6 +1297,7 @@ public sealed class PitakoApiSecurityHardeningTests : IAsyncLifetime
                 cashRegisterSessionId = sessionId,
                 grossAmount = 39.80m,
                 discountAmount = 0m,
+                fulfillmentMode = 2, // Para Viagem (CounterPickup)
                 payments = new[] { new { method = 2, allocatedAmount = 39.80m, tenderedAmount = 39.80m } },
                 customerName = "João da Silva",
                 customerCpf = "12345678900",
@@ -1305,7 +1307,33 @@ public sealed class PitakoApiSecurityHardeningTests : IAsyncLifetime
             Assert.Equal(HttpStatusCode.Created, saleRes.StatusCode);
             var saleJson = await saleRes.Content.ReadFromJsonAsync<JsonElement>();
             saleId = saleJson.GetProperty("sale").GetProperty("id").GetGuid();
+            pdvOrderId = saleJson.GetProperty("sale").GetProperty("orderId").GetGuid();
+            Assert.NotEqual(Guid.Empty, pdvOrderId);
             Assert.Equal("123.456.789-00", saleJson.GetProperty("receipt").GetProperty("customerCpf").GetString());
+        }
+
+        // Pedido do PDV entra no Kanban Em Preparo (3) e imprime aviso PREPARAR PARA VIAGEM na nota da cozinha
+        using (var ordersReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/orders/all"))
+        {
+            ordersReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            var ordersRes = await _client.SendAsync(ordersReq);
+            Assert.Equal(HttpStatusCode.OK, ordersRes.StatusCode);
+            var ordersJson = await ordersRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Contains(ordersJson.EnumerateArray(), o =>
+                o.GetProperty("id").GetGuid() == pdvOrderId &&
+                o.GetProperty("channel").GetString() == "PdvCounter" &&
+                o.GetProperty("fulfillmentModeCode").GetInt32() == 2 &&
+                o.GetProperty("statusCode").GetInt32() == 3);
+        }
+
+        using (var printReq = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/orders/{pdvOrderId}/print-ticket?paperWidthMm=80&sector=Kitchen"))
+        {
+            printReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            var printRes = await _client.SendAsync(printReq);
+            Assert.Equal(HttpStatusCode.OK, printRes.StatusCode);
+            var printJson = await printRes.Content.ReadFromJsonAsync<JsonElement>();
+            var ticketText = printJson.GetProperty("previewTicketText").GetString() ?? string.Empty;
+            Assert.Contains("PREPARAR PARA VIAGEM", ticketText, StringComparison.OrdinalIgnoreCase);
         }
 
         using (var histReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/pdv/sales/history?periodPreset=today&customerCpf=12345678900"))
@@ -1314,7 +1342,7 @@ public sealed class PitakoApiSecurityHardeningTests : IAsyncLifetime
             var histRes = await _client.SendAsync(histReq);
             Assert.Equal(HttpStatusCode.OK, histRes.StatusCode);
             var histJson = await histRes.Content.ReadFromJsonAsync<JsonElement>();
-            Assert.True(histJson.GetProperty("summary").GetProperty("totalSales").GetInt32() >= 1);
+            Assert.Equal(1, histJson.GetProperty("summary").GetProperty("totalSales").GetInt32());
             Assert.Contains(histJson.GetProperty("items").EnumerateArray(), x =>
                 x.GetProperty("id").GetGuid() == saleId &&
                 x.GetProperty("customerName").GetString() == "João da Silva");
@@ -1328,6 +1356,18 @@ public sealed class PitakoApiSecurityHardeningTests : IAsyncLifetime
             Assert.Equal(HttpStatusCode.OK, cancelRes.StatusCode);
             var cancelJson = await cancelRes.Content.ReadFromJsonAsync<JsonElement>();
             Assert.Equal("Cancelled", cancelJson.GetProperty("status").GetString());
+        }
+
+        // Cancelar a venda no PDV também cancela o pedido vinculado no Kanban
+        using (var ordersAfterCancelReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/orders/all"))
+        {
+            ordersAfterCancelReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+            var resAfter = await _client.SendAsync(ordersAfterCancelReq);
+            Assert.Equal(HttpStatusCode.OK, resAfter.StatusCode);
+            var jsonAfter = await resAfter.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Contains(jsonAfter.EnumerateArray(), o =>
+                o.GetProperty("id").GetGuid() == pdvOrderId &&
+                o.GetProperty("statusCode").GetInt32() == 7);
         }
     }
 

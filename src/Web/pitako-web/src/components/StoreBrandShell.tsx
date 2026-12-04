@@ -888,7 +888,7 @@ export function StoreBrandShell({
           </div>
 
           {!hideOpsNav && showCurrentUserMenu && currentUser && (
-            <div ref={userMenuRef} className="relative order-2 ml-auto shrink-0 lg:order-4 lg:ml-0">
+            <div ref={userMenuRef} className="relative order-2 flex w-full justify-start shrink-0 lg:order-4 lg:ml-0 lg:w-auto lg:justify-normal">
               <button
                 type="button"
                 data-testid="pdv-user-menu-btn"
@@ -914,7 +914,7 @@ export function StoreBrandShell({
               {userMenuOpen && (
                 <div
                   data-testid="pdv-user-menu-dropdown"
-                  className="absolute right-0 top-full z-50 mt-2 w-72 overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 shadow-2xl"
+                  className="absolute left-0 top-full z-50 mt-2 w-72 overflow-hidden rounded-xl border border-slate-200 bg-white text-slate-900 shadow-2xl lg:left-auto lg:right-0"
                 >
                   <div className="flex items-center gap-3 border-b border-slate-100 bg-slate-50 px-4 py-3">
                     {currentUser.avatarUrl && resolveMediaUrl(currentUser.avatarUrl) ? (

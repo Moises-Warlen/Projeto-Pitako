@@ -7,15 +7,18 @@ import {
   ChevronDown,
   Clock,
   Copy,
+  Crosshair,
   Edit2,
   ExternalLink,
   History,
   Link2,
   MapPin,
+  Maximize2,
   MessageSquare,
   Minimize2,
   Monitor,
   Navigation,
+  Play,
   Plus,
   Printer,
   Radio,
@@ -273,6 +276,72 @@ function latLngToTileFloat(lat: number, lng: number, zoom: number): { tx: number
   return { tx, ty };
 }
 
+function tileFloatToLatLng(tx: number, ty: number, zoom: number): { lat: number; lng: number } {
+  const n = Math.pow(2, zoom);
+  const lng = (tx / n) * 360 - 180;
+  const latRad = Math.atan(Math.sinh(Math.PI * (1 - (2 * ty) / n)));
+  const lat = (latRad * 180) / Math.PI;
+  return {
+    lat: Number(Math.max(-85, Math.min(85, lat)).toFixed(6)),
+    lng: Number(Math.max(-180, Math.min(180, lng)).toFixed(6))
+  };
+}
+
+function partitionOrdersByProximity<T>(
+  originLat: number,
+  originLng: number,
+  items: T[],
+  getCoords: (item: T) => { lat: number; lng: number },
+  bucketCount: number
+): T[][] {
+  if (items.length === 0 || bucketCount <= 0) return [];
+  if (bucketCount === 1 || items.length === 1) return [items];
+
+  const k = Math.min(bucketCount, items.length);
+  const cosLat = Math.cos((originLat * Math.PI) / 180);
+  const projected = items
+    .map((item, idx) => {
+      const { lat, lng } = getCoords(item);
+      const dLat = lat - originLat;
+      const dLng = (lng - originLng) * cosLat;
+      return {
+        item,
+        angle: Math.atan2(dLat, dLng),
+        distSq: dLat * dLat + dLng * dLng,
+        idx
+      };
+    })
+    .sort((a, b) => a.angle - b.angle || a.distSq - b.distSq || a.idx - b.idx);
+
+  let bestCut = 0;
+  let largestGap = -1;
+  for (let i = 0; i < projected.length; i++) {
+    const next = (i + 1) % projected.length;
+    let gap = projected[next].angle - projected[i].angle;
+    if (next === 0) gap += 2 * Math.PI;
+    if (gap > largestGap) {
+      largestGap = gap;
+      bestCut = next;
+    }
+  }
+
+  const ordered: T[] = [];
+  for (let i = 0; i < projected.length; i++) {
+    ordered.push(projected[(bestCut + i) % projected.length].item);
+  }
+
+  const baseSize = Math.floor(ordered.length / k);
+  const remainder = ordered.length % k;
+  const buckets: T[][] = [];
+  let cursor = 0;
+  for (let b = 0; b < k; b++) {
+    const take = baseSize + (b < remainder ? 1 : 0);
+    buckets.push(ordered.slice(cursor, cursor + take));
+    cursor += take;
+  }
+  return buckets;
+}
+
 function formatElapsedMinutes(isoDate: string): number {
   const diffMs = Math.max(0, Date.now() - new Date(isoDate).getTime());
   return Math.floor(diffMs / 60000);
@@ -347,12 +416,23 @@ export function DeliveryRoutesModal({
   const [activeHubTab, setActiveHubTab] = useState<HubTabKey>("routes");
   const [isFullscreenTv, setIsFullscreenTv] = useState(false);
   const [filterMode, setFilterMode] = useState<"ACTIVE" | "READY" | "DISPATCHED">("ACTIVE");
+  const [dispatchStageFilter, setDispatchStageFilter] = useState<"ALL_FREE" | "READY_ONLY">("ALL_FREE");
   const [motoboyCount, setMotoboyCount] = useState(1);
   const [selectedCourierIds, setSelectedCourierIds] = useState<string[]>([]);
   const [courierDropdownOpen, setCourierDropdownOpen] = useState(false);
   const [zoom, setZoom] = useState(14);
+  const [mapCenter, setMapCenter] = useState<{ lat: number; lng: number } | null>(null);
+  const [pinningOrderId, setPinningOrderId] = useState<string | null>(null);
   const [excludedOrderIds, setExcludedOrderIds] = useState<string[]>([]);
   const [generating, setGenerating] = useState(false);
+  const mapCanvasRef = useRef<HTMLDivElement | null>(null);
+  const panDragRef = useRef<{
+    startX: number;
+    startY: number;
+    startLat: number;
+    startLng: number;
+    moved: boolean;
+  } | null>(null);
   const [geocodingPending, setGeocodingPending] = useState(false);
   const [settlingId, setSettlingId] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
@@ -526,10 +606,17 @@ export function DeliveryRoutesModal({
     });
   }, [orders, filterMode]);
 
-  const dispatchableOrders = useMemo(
+  const allFreeOrders = useMemo(
     () => deliveryOrders.filter((o) => !activeOrderSet.has(o.id)),
     [deliveryOrders, activeOrderSet]
   );
+
+  const dispatchableOrders = useMemo(() => {
+    if (dispatchStageFilter === "READY_ONLY") {
+      return allFreeOrders.filter((o) => o.statusCode === 4);
+    }
+    return allFreeOrders;
+  }, [allFreeOrders, dispatchStageFilter]);
 
   const allDeliveryHistory = useMemo(
     () => orders.filter((o) => o.fulfillmentModeCode === 1 || o.fulfillmentMode.toLowerCase() === "delivery"),
@@ -1158,7 +1245,36 @@ export function DeliveryRoutesModal({
     }
   }
 
-  async function handleGenerateRoutes() {
+  const targetDispatchPool = useMemo(() => {
+    const activeSelectedIds = selectedCourierIds.filter((id) =>
+      availableCouriers.some((c) => c.id === id)
+    );
+    const pool = activeSelectedIds.length > 0
+      ? availableCouriers.filter((c) => activeSelectedIds.includes(c.id))
+      : availableCouriers;
+    const count = activeSelectedIds.length > 0 ? pool.length : Math.min(motoboyCount, pool.length);
+    return pool.slice(0, Math.max(0, count));
+  }, [availableCouriers, selectedCourierIds, motoboyCount]);
+
+  const plannedClustersPreview = useMemo(() => {
+    if (selectedOrders.length === 0 || targetDispatchPool.length === 0) return [];
+    const buckets = partitionOrdersByProximity(
+      originLat,
+      originLng,
+      selectedOrders,
+      (o) => resolveOrderCoords(o) ?? { lat: originLat, lng: originLng },
+      targetDispatchPool.length
+    );
+    return buckets
+      .map((ordersGroup, idx) => ({
+        courier: targetDispatchPool[idx],
+        orders: ordersGroup,
+        color: EXCLUSIVE_ROUTE_PALETTE[idx % EXCLUSIVE_ROUTE_PALETTE.length]
+      }))
+      .filter((item) => item.courier && item.orders.length > 0);
+  }, [selectedOrders, targetDispatchPool, originLat, originLng, resolveOrderCoords]);
+
+  async function handleGenerateRoutes(autoStart = false) {
     if (selectedOrders.length === 0) {
       setStatusMsg("Selecione ao menos 1 pedido livre (não vinculado a rota ativa) para despachar.");
       return;
@@ -1180,29 +1296,41 @@ export function DeliveryRoutesModal({
     setStatusMsg(null);
 
     try {
-      const targetCouriers = pool.slice(0, Math.min(motoboyCount, pool.length));
-      const buckets: (typeof selectedOrders)[] = Array.from({ length: targetCouriers.length }, () => []);
-      selectedOrders.forEach((order, idx) => buckets[idx % buckets.length].push(order));
+      const targetCouriers = activeSelectedIds.length > 0
+        ? pool
+        : pool.slice(0, Math.min(motoboyCount, pool.length));
+
+      // Resolve/geocodifica antes do agrupamento para formar setores geográficos reais
+      const resolvedCoordMap = new Map<string, { lat: number; lng: number }>();
+      let unmappedInBatch = 0;
+      for (const o of selectedOrders) {
+        let coords = resolveOrderCoords(o);
+        if (!coords) coords = await geocodeSingleOrder(o);
+        if (coords) {
+          resolvedCoordMap.set(o.id, coords);
+        } else {
+          unmappedInBatch++;
+        }
+      }
+
+      const buckets = partitionOrdersByProximity(
+        originLat,
+        originLng,
+        selectedOrders,
+        (o) => resolvedCoordMap.get(o.id) ?? { lat: originLat, lng: originLng },
+        targetCouriers.length
+      );
 
       const results: GeneratedRoute[] = [];
+      let startedCount = 0;
       for (let b = 0; b < buckets.length; b++) {
         const group = buckets[b];
         if (group.length === 0) continue;
         const courier = targetCouriers[b];
 
-        const stopsPayload: Array<{
-          orderId: string;
-          orderNumber: string;
-          customerName: string;
-          destinationAddress: string;
-          destinationLatitude: number;
-          destinationLongitude: number;
-          deliveryFee: number;
-        }> = [];
-        for (const o of group) {
-          let coords = resolveOrderCoords(o);
-          if (!coords) coords = await geocodeSingleOrder(o);
-          stopsPayload.push({
+        const stopsPayload = group.map((o) => {
+          const coords = resolvedCoordMap.get(o.id);
+          return {
             orderId: o.id,
             orderNumber: o.orderNumber,
             customerName: o.customerName,
@@ -1210,10 +1338,11 @@ export function DeliveryRoutesModal({
             destinationLatitude: coords?.lat ?? originLat,
             destinationLongitude: coords?.lng ?? originLng,
             deliveryFee: o.netDeliveryFee || 6
-          });
-        }
+          };
+        });
 
         const res = await apiFetch<{
+          id?: string;
           totalPlannedDistanceKm?: number;
           stops?: Array<{
             sequenceNumber: number;
@@ -1232,13 +1361,17 @@ export function DeliveryRoutesModal({
               originLatitude: originLat,
               originLongitude: originLng,
               stops: stopsPayload,
-              notes: `Rota otimizada para ${courier.fullName}`
+              notes: `Rota otimizada (proximidade + 2-opt) para ${courier.fullName}`
             })
           },
           token
         );
 
         if (res.ok && res.data) {
+          if (autoStart && res.data.id) {
+            const startRes = await apiFetch(`/api/v1/delivery/dispatch-runs/${res.data.id}/start`, { method: "POST" }, token);
+            if (startRes.ok) startedCount++;
+          }
           const plannedStops = (res.data.stops ?? []).map((s, sIdx) => ({
             sequence: s.sequenceNumber ?? sIdx + 1,
             orderNumber: s.orderNumber,
@@ -1268,7 +1401,14 @@ export function DeliveryRoutesModal({
 
       if (results.length > 0) {
         setGeneratedRoutes(results);
-        setStatusMsg(`Romaneio gerado para ${results.length} motoboy(s)! Clique em 'Iniciar Saída' quando o entregador sair.`);
+        const gpsWarn = unmappedInBatch > 0
+          ? ` Atenção: ${unmappedInBatch} pedido(s) sem GPS — use 'Marcar no Mapa' se precisar corrigir.`
+          : "";
+        setStatusMsg(
+          autoStart
+            ? `${results.length} rota(s) agrupada(s) e ${startedCount} saída(s) iniciada(s) em trânsito!${gpsWarn}`
+            : `Romaneio agrupado por proximidade para ${results.length} motoboy(s)! Clique em 'Iniciar Saída' ao liberar.${gpsWarn}`
+        );
         await onRoutesGenerated();
         await loadHubOps();
       }
@@ -1324,7 +1464,9 @@ export function DeliveryRoutesModal({
   if (!open) return null;
 
   // Projeção Web Mercator exata alinhada com os tiles 3x3 do OpenStreetMap
-  const originTileFloat = latLngToTileFloat(originLat, originLng, zoom);
+  const effectiveCenterLat = mapCenter?.lat ?? originLat;
+  const effectiveCenterLng = mapCenter?.lng ?? originLng;
+  const originTileFloat = latLngToTileFloat(effectiveCenterLat, effectiveCenterLng, zoom);
   const centerTile = { x: Math.floor(originTileFloat.tx), y: Math.floor(originTileFloat.ty) };
 
   function projectToPercent(lat: number, lng: number): { left: number; top: number } {
@@ -1332,6 +1474,71 @@ export function DeliveryRoutesModal({
     const left = Math.min(96, Math.max(4, ((pt.tx - (centerTile.x - 1)) / 3) * 100));
     const top = Math.min(96, Math.max(4, ((pt.ty - (centerTile.y - 1)) / 3) * 100));
     return { left, top };
+  }
+
+  const gpsList = (hubOps?.gpsPositions || []).map((g) => {
+    const live = liveGpsMap[g.courierId];
+    return live
+      ? { ...g, hasLiveGps: true, latitude: live.lat, longitude: live.lng, lastPingUtc: live.updatedAt }
+      : g;
+  });
+
+  function handleFitAllOnMap() {
+    const pts: Array<{ lat: number; lng: number }> = [
+      { lat: originLat, lng: originLng },
+      ...stopsWithRealCoords.map((s) => ({ lat: s.lat, lng: s.lng })),
+      ...gpsList
+        .filter((g) => g.hasLiveGps && typeof g.latitude === "number" && typeof g.longitude === "number")
+        .map((g) => ({ lat: g.latitude!, lng: g.longitude! }))
+    ];
+    if (pts.length === 0) {
+      setMapCenter(null);
+      setZoom(14);
+      return;
+    }
+    const minLat = Math.min(...pts.map((p) => p.lat));
+    const maxLat = Math.max(...pts.map((p) => p.lat));
+    const minLng = Math.min(...pts.map((p) => p.lng));
+    const maxLng = Math.max(...pts.map((p) => p.lng));
+    setMapCenter({ lat: (minLat + maxLat) / 2, lng: (minLng + maxLng) / 2 });
+
+    let bestZoom = 8;
+    for (let z = 16; z >= 8; z--) {
+      const tl = latLngToTileFloat(maxLat, minLng, z);
+      const br = latLngToTileFloat(minLat, maxLng, z);
+      if (Math.abs(br.tx - tl.tx) <= 2.3 && Math.abs(br.ty - tl.ty) <= 2.3) {
+        bestZoom = z;
+        break;
+      }
+    }
+    setZoom(bestZoom);
+  }
+
+  async function handleAssignPinClick(clientX: number, clientY: number) {
+    if (!pinningOrderId || !mapCanvasRef.current) return;
+    const rect = mapCanvasRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const fracX = (clientX - rect.left) / rect.width;
+    const fracY = (clientY - rect.top) / rect.height;
+    const tx = centerTile.x - 1 + fracX * 3;
+    const ty = centerTile.y - 1 + fracY * 3;
+    const coords = tileFloatToLatLng(tx, ty, zoom);
+    const targetId = pinningOrderId;
+    setPinningOrderId(null);
+
+    const res = await apiFetch(
+      `/api/v1/delivery/orders/${targetId}/coordinates`,
+      { method: "POST", body: JSON.stringify({ latitude: coords.lat, longitude: coords.lng }) },
+      token
+    );
+    if (res.ok) {
+      setGeocodedCoords((prev) => ({ ...prev, [targetId]: coords }));
+      setUnlocalizedOrderIds((prev) => prev.filter((id) => id !== targetId));
+      setStatusMsg("Localização salva no mapa manualmente para o pedido!");
+      await onRoutesGenerated();
+    } else {
+      setStatusMsg(res.errorMessage || "Não foi possível salvar coordenada manual.");
+    }
   }
 
   function toggleFullscreenTv() {
@@ -1345,13 +1552,6 @@ export function DeliveryRoutesModal({
       }
     }
   }
-
-  const gpsList = (hubOps?.gpsPositions || []).map((g) => {
-    const live = liveGpsMap[g.courierId];
-    return live
-      ? { ...g, hasLiveGps: true, latitude: live.lat, longitude: live.lng, lastPingUtc: live.updatedAt }
-      : g;
-  });
 
   const overdueOrders = deliveryOrders.filter((o) => formatElapsedMinutes(o.placedAtUtc) > slaTarget);
   const validRuns = recentRuns.filter((r) => r.status !== "Cancelled");
@@ -1614,19 +1814,61 @@ export function DeliveryRoutesModal({
               }`}
             >
               <div
-                className={`relative aspect-square w-full overflow-hidden bg-slate-200 ${
+                ref={mapCanvasRef}
+                onPointerDown={(e) => {
+                  if (pinningOrderId) return;
+                  if ((e.target as HTMLElement).closest("button, select, a")) return;
+                  panDragRef.current = {
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    startLat: effectiveCenterLat,
+                    startLng: effectiveCenterLng,
+                    moved: false
+                  };
+                }}
+                onPointerMove={(e) => {
+                  const drag = panDragRef.current;
+                  if (!drag || !mapCanvasRef.current) return;
+                  const dx = e.clientX - drag.startX;
+                  const dy = e.clientY - drag.startY;
+                  if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+                  drag.moved = true;
+                  const rect = mapCanvasRef.current.getBoundingClientRect();
+                  if (rect.width <= 0 || rect.height <= 0) return;
+                  const baseFloat = latLngToTileFloat(drag.startLat, drag.startLng, zoom);
+                  const nextCenter = tileFloatToLatLng(
+                    baseFloat.tx - (dx / rect.width) * 3,
+                    baseFloat.ty - (dy / rect.height) * 3,
+                    zoom
+                  );
+                  setMapCenter(nextCenter);
+                }}
+                onPointerUp={(e) => {
+                  const wasMoved = panDragRef.current?.moved ?? false;
+                  panDragRef.current = null;
+                  if (!wasMoved && pinningOrderId) {
+                    void handleAssignPinClick(e.clientX, e.clientY);
+                  }
+                }}
+                onPointerCancel={() => {
+                  panDragRef.current = null;
+                }}
+                className={`relative aspect-square w-full select-none overflow-hidden bg-slate-200 ${
+                  pinningOrderId ? "cursor-crosshair" : "cursor-grab active:cursor-grabbing"
+                } ${
                   isFullscreenTv
                     ? "max-w-[min(85vh,1060px)]"
                     : "max-w-[min(78vh,840px)] min-[1920px]:max-w-[min(82vh,960px)]"
                 }`}
               >
-                <div className="absolute inset-0 grid grid-cols-3 grid-rows-3 opacity-95">
+                <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3 opacity-95">
                   {[-1, 0, 1].flatMap((dy) =>
                     [-1, 0, 1].map((dx) => (
                       <img
-                        key={`${zoom}-${dx}-${dy}`}
+                        key={`${zoom}-${centerTile.x + dx}-${centerTile.y + dy}`}
                         src={`https://tile.openstreetmap.org/${zoom}/${centerTile.x + dx}/${centerTile.y + dy}.png`}
                         alt=""
+                        draggable={false}
                         className="h-full w-full object-fill"
                         onError={(e) => {
                           (e.currentTarget as HTMLImageElement).style.opacity = "0";
@@ -1636,11 +1878,48 @@ export function DeliveryRoutesModal({
                   )}
                 </div>
 
-                {/* Zoom + Filter overlay */}
-                <div className="absolute left-3 top-3 z-20 flex flex-col gap-2">
+                {/* Pinning banner */}
+                {pinningOrderId && (
+                  <div className="absolute right-3 top-3 z-30 flex items-center gap-2 rounded-xl border border-amber-300 bg-slate-950/90 px-3 py-2 text-xs font-bold text-amber-200 shadow-lg">
+                    <MapPin className="h-4 w-4 text-amber-400" />
+                    <span>Clique no mapa para marcar a localização deste pedido</span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setPinningOrderId(null);
+                      }}
+                      className="rounded bg-white/15 px-2 py-0.5 text-[10px] text-white hover:bg-white/25"
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                )}
+
+                {/* Zoom + Fit/Center + Filter overlay */}
+                <div className="absolute left-3 top-3 z-30 flex flex-col gap-2">
                   <div className="flex w-fit flex-col overflow-hidden rounded-lg border border-slate-300 bg-white text-slate-900 shadow">
                     <button type="button" onClick={() => setZoom((z) => Math.min(16, z + 1))} className="border-b border-slate-200 px-2.5 py-1 text-sm font-bold hover:bg-slate-100">+</button>
-                    <button type="button" onClick={() => setZoom((z) => Math.max(12, z - 1))} className="px-2.5 py-1 text-sm font-bold hover:bg-slate-100">-</button>
+                    <button type="button" onClick={() => setZoom((z) => Math.max(8, z - 1))} className="border-b border-slate-200 px-2.5 py-1 text-sm font-bold hover:bg-slate-100">-</button>
+                    <button
+                      type="button"
+                      onClick={() => handleFitAllOnMap()}
+                      title="Enquadrar loja, pedidos e motoboys"
+                      className="border-b border-slate-200 p-1.5 hover:bg-slate-100"
+                    >
+                      <Maximize2 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMapCenter(null);
+                        setZoom(14);
+                      }}
+                      title="Centralizar na loja"
+                      className="p-1.5 hover:bg-slate-100"
+                    >
+                      <Crosshair className="h-3.5 w-3.5" />
+                    </button>
                   </div>
                   <select
                     value={filterMode}
@@ -2085,24 +2364,83 @@ export function DeliveryRoutesModal({
                         ? availableCouriers.filter((c) => selectedCourierIds.includes(c.id)).length
                         : motoboyCount}
                     </span>
-                    <button type="button" onClick={() => setMotoboyCount((c) => Math.min(8, c + 1))} className="px-3 py-1.5 text-sm font-bold hover:bg-white/10">+</button>
+                    <button
+                      type="button"
+                      onClick={() => setMotoboyCount((c) => Math.min(Math.max(12, availableCouriers.length), c + 1))}
+                      className="px-3 py-1.5 text-sm font-bold hover:bg-white/10"
+                    >
+                      +
+                    </button>
                   </div>
                   <button
                     type="button"
+                    data-testid="routes-dispatch-start-btn"
                     disabled={generating || selectedOrders.length === 0}
-                    onClick={() => void handleGenerateRoutes()}
-                    className="flex-1 rounded-lg bg-violet-600 px-4 py-2 text-xs font-bold text-white hover:bg-violet-500 disabled:opacity-50"
+                    onClick={() => void handleGenerateRoutes(true)}
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-extrabold text-white shadow hover:bg-emerald-500 disabled:opacity-50"
                   >
-                    {generating ? "Otimizando..." : "Gerar Rotas"}
+                    <Play className="h-3.5 w-3.5" />
+                    {generating ? "Despachando..." : "Despachar e Iniciar"}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="routes-save-only-btn"
+                    disabled={generating || selectedOrders.length === 0}
+                    onClick={() => void handleGenerateRoutes(false)}
+                    className="rounded-lg border border-violet-400/50 bg-violet-600/80 px-3 py-2 text-xs font-bold text-white hover:bg-violet-500 disabled:opacity-50"
+                    title="Montar romaneio sem iniciar a saída ainda"
+                  >
+                    {generating ? "..." : "Gerar Rotas"}
                   </button>
                 </div>
+
+                {plannedClustersPreview.length > 0 && (
+                  <div className="rounded-lg border border-white/10 bg-[#140e24]/80 p-2 text-[11px]">
+                    <div className="mb-1 flex items-center justify-between text-[10px] font-bold uppercase tracking-wide text-slate-300">
+                      <span>Prévia por Proximidade ({selectedOrders.length} sem limite)</span>
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {plannedClustersPreview.map((grp) => (
+                        <span
+                          key={grp.courier.id}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] font-semibold text-white"
+                        >
+                          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: grp.color }} />
+                          <span>{grp.courier.fullName.split(" ")[0]}:</span>
+                          <span className="font-mono text-emerald-300">
+                            {grp.orders.map((o) => o.orderNumber).join(", ")} ({grp.orders.length})
+                          </span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
-              <div className="flex items-center justify-between pt-1 text-xs">
-                <span className="font-semibold text-slate-200">Pedidos disponíveis p/ rota:</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setDispatchStageFilter("ALL_FREE")}
+                    className={`rounded-md px-2 py-0.5 text-[10px] font-bold transition ${
+                      dispatchStageFilter === "ALL_FREE" ? "bg-violet-600 text-white" : "bg-white/10 text-slate-300 hover:bg-white/15"
+                    }`}
+                  >
+                    Todos Livres ({allFreeOrders.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDispatchStageFilter("READY_ONLY")}
+                    className={`rounded-md px-2 py-0.5 text-[10px] font-bold transition ${
+                      dispatchStageFilter === "READY_ONLY" ? "bg-emerald-600 text-white" : "bg-white/10 text-slate-300 hover:bg-white/15"
+                    }`}
+                  >
+                    Só Prontos ({allFreeOrders.filter((o) => o.statusCode === 4).length})
+                  </button>
+                </div>
                 <label className="flex cursor-pointer items-center gap-1.5 text-slate-200">
                   <input type="checkbox" checked={allChecked} onChange={toggleAll} className="h-3.5 w-3.5 rounded accent-violet-500" />
-                  Todos livres
+                  Selecionar todos
                 </label>
               </div>
 
@@ -2111,44 +2449,62 @@ export function DeliveryRoutesModal({
                   Nenhum pedido de delivery ativo no momento.
                 </div>
               ) : (
-                <div className="max-h-40 space-y-1.5 overflow-y-auto pr-1">
-                  {deliveryOrders.map((order) => {
-                    const inRun = activeOrderSet.has(order.id);
-                    const checked = !inRun && !excludedOrderIds.includes(order.id);
-                    const elapsed = formatElapsedMinutes(order.placedAtUtc);
-                    const late = elapsed > slaTarget;
-                    const hasRealGps = Boolean(resolveOrderCoords(order));
-                    return (
-                      <label
-                        key={order.id}
-                        className={`flex items-start justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
-                          inRun
-                            ? "cursor-not-allowed border-violet-500/30 bg-violet-950/30 opacity-70"
-                            : "cursor-pointer border-white/10 bg-white/5 hover:bg-white/10"
-                        }`}
-                      >
-                        <div className="flex items-start gap-2">
-                          <input
-                            type="checkbox"
-                            disabled={inRun}
-                            checked={checked}
-                            onChange={() => toggleOne(order.id)}
-                            className="mt-0.5 h-3.5 w-3.5 rounded accent-violet-500"
-                          />
-                          <div>
-                            <div className="flex flex-wrap items-center gap-1.5 font-bold text-white">
-                              <span>{order.orderNumber} · {order.customerName}</span>
-                              <span className={`rounded px-1.5 py-0.5 text-[9px] font-extrabold ${late ? "bg-rose-600 text-white" : "bg-emerald-500/20 text-emerald-300"}`}>{elapsed}m</span>
-                              {inRun && <span className="rounded bg-violet-600/40 px-1.5 py-0.5 text-[9px] font-bold text-violet-200">Em rota ativa</span>}
-                              {!hasRealGps && <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-300">Sem GPS</span>}
+                <div className="max-h-44 space-y-1.5 overflow-y-auto pr-1">
+                  {deliveryOrders
+                    .filter((o) => dispatchStageFilter === "ALL_FREE" || activeOrderSet.has(o.id) || o.statusCode === 4)
+                    .map((order) => {
+                      const inRun = activeOrderSet.has(order.id);
+                      const checked = !inRun && !excludedOrderIds.includes(order.id);
+                      const elapsed = formatElapsedMinutes(order.placedAtUtc);
+                      const late = elapsed > slaTarget;
+                      const hasRealGps = Boolean(resolveOrderCoords(order));
+                      const isReady = order.statusCode === 4;
+                      return (
+                        <div
+                          key={order.id}
+                          className={`flex items-start justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                            inRun
+                              ? "border-violet-500/30 bg-violet-950/30 opacity-70"
+                              : "border-white/10 bg-white/5 hover:bg-white/10"
+                          }`}
+                        >
+                          <label className={`flex flex-1 items-start gap-2 ${inRun ? "cursor-not-allowed" : "cursor-pointer"}`}>
+                            <input
+                              type="checkbox"
+                              disabled={inRun}
+                              checked={checked}
+                              onChange={() => toggleOne(order.id)}
+                              className="mt-0.5 h-3.5 w-3.5 rounded accent-violet-500"
+                            />
+                            <div>
+                              <div className="flex flex-wrap items-center gap-1.5 font-bold text-white">
+                                <span>{order.orderNumber} · {order.customerName}</span>
+                                <span className={`rounded px-1.5 py-0.5 text-[9px] font-extrabold ${late ? "bg-rose-600 text-white" : "bg-emerald-500/20 text-emerald-300"}`}>{elapsed}m</span>
+                                {isReady && <span className="rounded bg-emerald-500/25 px-1.5 py-0.5 text-[9px] font-bold text-emerald-200">Pronto</span>}
+                                {!isReady && !inRun && <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[9px] font-bold text-sky-200">Preparo</span>}
+                                {inRun && <span className="rounded bg-violet-600/40 px-1.5 py-0.5 text-[9px] font-bold text-violet-200">Em rota ativa</span>}
+                                {!hasRealGps && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.preventDefault();
+                                      setPinningOrderId(order.id);
+                                      setStatusMsg(`Clique no mapa onde fica a entrega do pedido ${order.orderNumber}.`);
+                                    }}
+                                    className="rounded bg-amber-500/25 px-1.5 py-0.5 text-[9px] font-extrabold text-amber-200 hover:bg-amber-500/40"
+                                    title="Clique para posicionar este pedido manualmente no mapa"
+                                  >
+                                    Sem GPS · Marcar
+                                  </button>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-slate-300">{order.deliveryAddressSummary || "Endereço de entrega"}</div>
                             </div>
-                            <div className="text-[11px] text-slate-300">{order.deliveryAddressSummary || "Endereço de entrega"}</div>
-                          </div>
+                          </label>
+                          <span className="shrink-0 font-mono font-semibold text-emerald-300">R$ {order.totalAmount.toFixed(2)}</span>
                         </div>
-                        <span className="shrink-0 font-mono font-semibold text-emerald-300">R$ {order.totalAmount.toFixed(2)}</span>
-                      </label>
-                    );
-                  })}
+                      );
+                    })}
                 </div>
               )}
 

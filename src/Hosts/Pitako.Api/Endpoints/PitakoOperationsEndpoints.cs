@@ -1113,7 +1113,27 @@ public static class PitakoOperationsEndpoints
             }
 
             var sale = cancelRes.Value;
-            if (!sale.OrderId.HasValue && !string.IsNullOrWhiteSpace(sale.ItemsSnapshotJson))
+            var linkedOrder = sale.OrderId.HasValue
+                ? await orderRepo.FindByIdAsync(sale.OrderId.Value, ct)
+                : null;
+            var isPdvCreatedOrder = linkedOrder is { Channel: OrderChannel.PdvCounter };
+
+            if (isPdvCreatedOrder && linkedOrder is not null &&
+                linkedOrder.Status is not (OrderStatus.Cancelled or OrderStatus.Completed))
+            {
+                var syncActor = user!.HasPermission(SystemModules.Orders, PermissionAction.Cancel)
+                    ? user
+                    : User.CreateEstablishmentUser(
+                        user!.TenantId ?? Guid.Empty,
+                        user.FullName,
+                        $"pdv-cancel-{user.Id:N}@pitako.local",
+                        "PdvCancel!2026",
+                        EstablishmentRole.Manager).Value;
+
+                await orderSvc.TransitionKanbanStatusAsync(syncActor, linkedOrder.Id, OrderStatus.Cancelled, reason, ct);
+            }
+
+            if ((!sale.OrderId.HasValue || isPdvCreatedOrder) && !string.IsNullOrWhiteSpace(sale.ItemsSnapshotJson))
             {
                 try
                 {
@@ -1134,7 +1154,7 @@ public static class PitakoOperationsEndpoints
                 }
             }
 
-            if (!sale.OrderId.HasValue)
+            if (!sale.OrderId.HasValue || isPdvCreatedOrder)
             {
                 await inventoryDeduction.ReverseOrderDeductionAsync(user!, sale.Id, reason, ct);
             }
@@ -3009,14 +3029,14 @@ public static class PitakoOperationsEndpoints
                 return ApiSecurityGuard.ProblemFromError(Error.Validation("Dispatch.NoCourier", "Nenhum motoboy próprio ativo e disponível para despacho."));
 
             var activeOrderIds = await runRepo.ListActiveOrderIdsAsync(ct);
-            var allOrders = await orderRepo.ListRecentAllAsync(100, ct);
+            var allOrders = await orderRepo.ListRecentAllAsync(250, ct);
             var pendingDelivery = allOrders
                 .Where(o => o.FulfillmentMode == FulfillmentMode.Delivery &&
                             !activeOrderIds.Contains(o.Id) &&
                             o.Status >= OrderStatus.Received &&
                             o.Status <= OrderStatus.Ready)
-                .OrderBy(o => o.PlacedAtUtc)
-                .Take(20)
+                .OrderByDescending(o => o.Status == OrderStatus.Ready)
+                .ThenBy(o => o.PlacedAtUtc)
                 .ToList();
 
             if (pendingDelivery.Count == 0)
@@ -3054,11 +3074,17 @@ public static class PitakoOperationsEndpoints
                 geoInputs.Add((ord, lat ?? originLat, lng ?? originLng));
             }
 
-            // Distribui uniformemente entre motoboys disponíveis
+            // Agrupamento geográfico por setor/proximidade entre motoboys disponíveis (sem limite de paradas)
+            var clusters = DeliveryGeoClusterer.PartitionByProximity(
+                originLat,
+                originLng,
+                geoInputs,
+                x => (x.Lat, x.Lng),
+                couriers.Count);
             var createdRuns = new List<DeliveryDispatchRun>();
-            for (int cIdx = 0; cIdx < couriers.Count; cIdx++)
+            for (int cIdx = 0; cIdx < clusters.Count && cIdx < couriers.Count; cIdx++)
             {
-                var slice = geoInputs.Where((_, oIdx) => oIdx % couriers.Count == cIdx).ToList();
+                var slice = clusters[cIdx];
                 if (slice.Count == 0) continue;
 
                 var stops = slice.Select(item => new DispatchStopInput(

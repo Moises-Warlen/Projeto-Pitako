@@ -3670,6 +3670,9 @@ public static class PitakoV1Endpoints
             IProductRepository productRepo,
             IInventoryOrderDeductionService inventoryDeduction,
             IGlobalSettingRepository settingRepo,
+            IOrderRepository orderRepo,
+            IPdvSaleRepository saleRepo,
+            IOrderRealtimeNotifier realtimeNotifier,
             IClock clock,
             HttpContext http,
             CancellationToken ct) =>
@@ -3777,6 +3780,27 @@ public static class PitakoV1Endpoints
                     req.SoldProductCounts,
                     clock.UtcNow,
                     ct);
+            }
+            if (settleRes.IsSuccess && !req.OrderId.HasValue && !settleRes.Value.Sale.OrderId.HasValue && user!.TenantId is Guid tenantId)
+            {
+                var createdOrder = await CreateAndLinkPdvKanbanOrderAsync(
+                    user,
+                    tenantId,
+                    settleRes.Value.Sale,
+                    req,
+                    effectiveDiscount,
+                    redeemedCouponCode,
+                    couponCustomerKey,
+                    orderRepo,
+                    saleRepo,
+                    clock.UtcNow,
+                    ct);
+                if (createdOrder is not null)
+                {
+                    await realtimeNotifier.NotifyAsync(
+                        new OrderRealtimeEvent(tenantId, createdOrder.Id, createdOrder.OrderNumber, "OrderCreated", createdOrder.Status, clock.UtcNow),
+                        ct);
+                }
             }
             return ToHttp(settleRes, StatusCodes.Status201Created);
         });
@@ -4114,6 +4138,187 @@ public static class PitakoV1Endpoints
             lines.Add(new CouponBasketLine(item.ProductId, catId, Money.Create(Math.Max(0m, item.LineSubtotal)).Value, hasPromo));
         }
         return lines;
+    }
+
+    private sealed record PdvSnapshotOrderLine(
+        Guid? ProductId = null,
+        Guid? VariationId = null,
+        string? Title = null,
+        string? Detail = null,
+        string? Note = null,
+        decimal Quantity = 0m,
+        decimal UnitPrice = 0m,
+        decimal Total = 0m);
+
+    private static async Task<Order?> CreateAndLinkPdvKanbanOrderAsync(
+        User actor,
+        Guid tenantId,
+        PdvSale sale,
+        SettlePdvHttpReq req,
+        decimal effectiveDiscount,
+        string? redeemedCouponCode,
+        string? couponCustomerKey,
+        IOrderRepository orderRepo,
+        IPdvSaleRepository saleRepo,
+        DateTimeOffset utcNow,
+        CancellationToken ct)
+    {
+        var pdvIdemKey = $"pdv-sale:{sale.Id:N}";
+        var existingOrder = await orderRepo.FindByIdempotencyKeyAsync(pdvIdemKey, ct);
+        if (existingOrder is not null)
+        {
+            sale.LinkOrder(existingOrder.Id);
+            await saleRepo.SaveChangesAsync(ct);
+            return null;
+        }
+
+        var pdvFulfillment = req.FulfillmentMode == FulfillmentMode.CounterPickup
+            ? FulfillmentMode.CounterPickup
+            : FulfillmentMode.DineIn;
+
+        var cartRes = ShoppingCart.Create(tenantId, $"pdv-{sale.Id:N}", utcNow.AddHours(1), couponCustomerKey);
+        if (cartRes.IsFailure)
+            return null;
+
+        var cart = cartRes.Value;
+        List<PdvSnapshotOrderLine>? parsedLines = null;
+        if (!string.IsNullOrWhiteSpace(req.ItemsSnapshotJson))
+        {
+            try
+            {
+                parsedLines = JsonSerializer.Deserialize<List<PdvSnapshotOrderLine>>(
+                    req.ItemsSnapshotJson,
+                    new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            }
+            catch
+            {
+                parsedLines = null;
+            }
+        }
+
+        if (parsedLines is { Count: > 0 })
+        {
+            foreach (var line in parsedLines)
+            {
+                var rawTitle = string.IsNullOrWhiteSpace(line.Title) ? "Item PDV" : line.Title.Trim();
+                var intQty = (int)Math.Round(line.Quantity);
+                var isExactInt = line.Quantity >= 1m &&
+                                 Math.Abs(line.Quantity - intQty) < 0.001m &&
+                                 line.UnitPrice >= 0m &&
+                                 Math.Abs(line.UnitPrice * intQty - line.Total) <= 0.05m;
+
+                var qty = isExactInt ? intQty : 1;
+                var unitAmt = isExactInt
+                    ? Math.Round(line.UnitPrice, 2)
+                    : Math.Round(line.Total > 0m ? line.Total : Math.Max(0m, line.UnitPrice), 2);
+                var title = !isExactInt && line.Quantity > 0m && Math.Abs(line.Quantity - 1m) >= 0.001m
+                    ? $"{line.Quantity:0.###}x {rawTitle}"
+                    : rawTitle;
+                var detailText = !string.IsNullOrWhiteSpace(line.Detail)
+                    ? line.Detail.Trim()
+                    : (pdvFulfillment == FulfillmentMode.CounterPickup ? "PDV Balcão · Para Viagem" : "PDV Balcão · Consumir no Local");
+
+                cart.AddItem(
+                    CartItemKind.CatalogProduct,
+                    line.ProductId is Guid pid && pid != Guid.Empty ? pid : null,
+                    null,
+                    line.VariationId is Guid vid && vid != Guid.Empty ? vid : null,
+                    null,
+                    null,
+                    title,
+                    detailText,
+                    "{}",
+                    Money.Create(Math.Max(0m, unitAmt)).Value,
+                    qty,
+                    false,
+                    string.IsNullOrWhiteSpace(line.Note) ? null : line.Note.Trim(),
+                    utcNow,
+                    forceSeparateLine: true);
+            }
+        }
+
+        if (cart.Items.Count == 0 || Math.Abs(cart.ItemsSubtotal.Amount - req.GrossAmount) > 0.05m)
+        {
+            var fallbackCartRes = ShoppingCart.Create(tenantId, $"pdv-fb-{sale.Id:N}", utcNow.AddHours(1), couponCustomerKey);
+            if (fallbackCartRes.IsFailure)
+                return null;
+
+            cart = fallbackCartRes.Value;
+            cart.AddItem(
+                CartItemKind.CatalogProduct,
+                null,
+                null,
+                null,
+                null,
+                null,
+                "Pedido Balcão PDV",
+                pdvFulfillment == FulfillmentMode.CounterPickup ? "Preparar PARA VIAGEM" : "Consumir no Local",
+                "{}",
+                Money.Create(Math.Max(0m, req.GrossAmount)).Value,
+                1,
+                false,
+                null,
+                utcNow,
+                forceSeparateLine: true);
+        }
+
+        var paymentLabels = req.Payments
+            .Select(p => p.Method switch
+            {
+                PaymentMethod.Cash => "Dinheiro",
+                PaymentMethod.Pix => "Pix",
+                PaymentMethod.DebitCard => "Débito",
+                PaymentMethod.CreditCard => "Crédito",
+                PaymentMethod.MealVoucher => "Vale Refeição",
+                _ => "PDV"
+            })
+            .Distinct()
+            .ToList();
+        var paymentSummary = paymentLabels.Count > 0 ? $"{string.Join(" + ", paymentLabels)} (PDV)" : "Caixa PDV";
+
+        var candidateOrderNumber = sale.ReceiptNumber;
+        var collision = await orderRepo.FindByOrderNumberAsync(candidateOrderNumber, ct);
+        if (collision is not null)
+        {
+            candidateOrderNumber = $"{sale.ReceiptNumber}-{sale.Id.ToString("N")[..4].ToUpperInvariant()}";
+        }
+
+        var itemsDiscRes = Money.Create(Math.Max(0m, Math.Min(cart.ItemsSubtotal.Amount, effectiveDiscount)));
+        var orderRes = Order.CreateFromCart(
+            cart,
+            candidateOrderNumber,
+            OrderChannel.PdvCounter,
+            pdvFulfillment,
+            string.IsNullOrWhiteSpace(req.CustomerName) ? "Consumidor Balcão" : req.CustomerName.Trim(),
+            null,
+            null,
+            Money.Zero(),
+            Money.Zero(),
+            itemsDiscRes.IsSuccess ? itemsDiscRes.Value : Money.Zero(),
+            redeemedCouponCode,
+            null,
+            actor.Id,
+            pdvIdemKey,
+            utcNow,
+            paymentSummary,
+            lgpdConsentAccepted: true);
+
+        if (orderRes.IsFailure)
+            return null;
+
+        var order = orderRes.Value;
+        order.ConfirmPayment(actor.Id, $"Pago no PDV ({sale.ReceiptNumber})", utcNow, paymentSummary);
+        var prepReason = pdvFulfillment == FulfillmentMode.CounterPickup
+            ? $"PDV {sale.ReceiptNumber}: PREPARAR PARA VIAGEM"
+            : $"PDV {sale.ReceiptNumber}: Consumir no Local";
+        order.TransitionTo(OrderStatus.InPreparation, actor.Id, prepReason, utcNow);
+
+        await orderRepo.AddAsync(order, ct);
+        await orderRepo.SaveChangesAsync(ct);
+
+        sale.LinkOrder(order.Id);
+        await saleRepo.SaveChangesAsync(ct);
+        return order;
     }
 
     private static object SerializeUserDto(User u) => SerializeUserDto(u, null);
@@ -4749,7 +4954,8 @@ public sealed record SettlePdvHttpReq(
     string? CustomerCpf = null,
     string? ItemsSnapshotJson = null,
     string? AppliedCouponCode = null,
-    IReadOnlyList<PdvCouponBasketItemReq>? CouponBasketItems = null);
+    IReadOnlyList<PdvCouponBasketItemReq>? CouponBasketItems = null,
+    FulfillmentMode FulfillmentMode = FulfillmentMode.DineIn);
 public sealed record ClosePdvReq(decimal CountedCashAmount, string? Notes = null);
 public sealed record CreateSectorReq(string Name, Guid? StoreUnitId = null, int DisplayOrder = 0);
 public sealed record CreateTableReq(Guid SectorId, string TableCode, int Capacity, string? QrCodeToken = null);
