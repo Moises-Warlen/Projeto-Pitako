@@ -1643,37 +1643,81 @@ internal static class PitakoBotTrainingHelper
     {
         try
         {
-            var isOpenAi = apiKey.StartsWith("sk-", StringComparison.OrdinalIgnoreCase);
+            var cleanKey = apiKey.Trim();
+            var candidates = PitakoWhatsAppMediaAndSecurityHelper.ResolveExternalAiProviderCandidates(cleanKey);
+            var primary = candidates[0];
             var historyBlock = recentHistoryLines.Count > 0
                 ? $"Histórico recente:\n{string.Join("\n", recentHistoryLines.TakeLast(6))}\n\nPergunta atual do cliente: {customerQuestion}"
                 : customerQuestion;
 
-            if (isOpenAi)
+            if (primary.Kind == PitakoWhatsAppMediaAndSecurityHelper.ExternalAiProviderKind.AnthropicClaude)
             {
-                using var req = new HttpRequestMessage(HttpMethod.Post, "https://api.openai.com/v1/chat/completions");
-                req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
-                req.Content = new StringContent(JsonSerializer.Serialize(new
+                foreach (var modelId in primary.CandidateModels)
                 {
-                    model = "gpt-4o-mini",
-                    temperature = 0.35,
-                    max_tokens = 450,
-                    messages = new[]
+                    using var req = new HttpRequestMessage(HttpMethod.Post, primary.ChatCompletionsUrl);
+                    req.Headers.TryAddWithoutValidation("x-api-key", cleanKey);
+                    req.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
+                    req.Content = new StringContent(JsonSerializer.Serialize(new
                     {
-                        new { role = "system", content = systemPrompt },
-                        new { role = "user", content = historyBlock }
+                        model = modelId,
+                        max_tokens = 450,
+                        temperature = 0.35,
+                        system = systemPrompt,
+                        messages = new[] { new { role = "user", content = historyBlock } }
+                    }), Encoding.UTF8, "application/json");
+                    using var res = await SharedHttp.SendAsync(req, ct);
+                    if (!res.IsSuccessStatusCode)
+                    {
+                        if (PitakoWhatsAppMediaAndSecurityHelper.ShouldFallbackGeminiStatus(res.StatusCode)) continue;
+                        return (false, null, $"{primary.DisplayName} ({(int)res.StatusCode})");
                     }
-                }), Encoding.UTF8, "application/json");
+                    using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));
+                    var text = doc.RootElement.GetProperty("content")[0].GetProperty("text").GetString();
+                    return (!string.IsNullOrWhiteSpace(text), text, $"{primary.DisplayName} ({modelId})");
+                }
+                return (false, null, $"{primary.DisplayName} (Erro)");
+            }
+            else if (primary.Kind != PitakoWhatsAppMediaAndSecurityHelper.ExternalAiProviderKind.Gemini)
+            {
+                foreach (var spec in candidates)
+                {
+                    foreach (var modelId in spec.CandidateModels)
+                    {
+                        var payload = JsonSerializer.Serialize(new
+                        {
+                            model = modelId,
+                            temperature = 0.35,
+                            max_tokens = 450,
+                            messages = new[]
+                            {
+                                new { role = "system", content = systemPrompt },
+                                new { role = "user", content = historyBlock }
+                            }
+                        });
+                        using var req = PitakoWhatsAppMediaAndSecurityHelper.CreateOpenAiCompatibleChatRequest(spec, cleanKey, payload);
+                        using var res = await SharedHttp.SendAsync(req, ct);
+                        if (!res.IsSuccessStatusCode)
+                        {
+                            if (res.StatusCode is System.Net.HttpStatusCode.NotFound
+                                or System.Net.HttpStatusCode.BadRequest
+                                or System.Net.HttpStatusCode.ServiceUnavailable)
+                            {
+                                continue;
+                            }
+                            if (res.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden)
+                                break;
+                            return (false, null, $"{spec.DisplayName} ({(int)res.StatusCode})");
+                        }
 
-                using var res = await SharedHttp.SendAsync(req, ct);
-                if (!res.IsSuccessStatusCode) return (false, null, "OpenAI (Erro)");
-
-                using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));
-                var text = doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString();
-                return (!string.IsNullOrWhiteSpace(text), text, "OpenAI ChatGPT");
+                        using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));
+                        var text = doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString();
+                        return (!string.IsNullOrWhiteSpace(text), text, $"{spec.DisplayName} ({modelId})");
+                    }
+                }
+                return (false, null, $"{primary.DisplayName} (Erro)");
             }
             else
             {
-                var cleanKey = apiKey.Trim();
                 var payloadNoThink = JsonSerializer.Serialize(new
                 {
                     systemInstruction = new { parts = new[] { new { text = systemPrompt } } },

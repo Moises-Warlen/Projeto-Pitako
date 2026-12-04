@@ -942,6 +942,28 @@ public sealed class WhatsAppSalesAgentIntegrationTests : IAsyncLifetime
             Assert.True(_externalMockHandler.HitAiStudioFallbackEndpoint);
             Assert.True(_externalMockHandler.PreservedThoughtSignatureOnToolResponse);
             Assert.Contains("Categorias testadas", _externalMockHandler.LastTextSentTo("inst-gustavo")!);
+
+            // 9. Suporte multi-provedor: Groq (gsk_...), Anthropic Claude (sk-ant-...), OpenRouter (sk-or-...) e botão Remover Global
+            await _client.SendAsync(AuthReq(HttpMethod.Put, "/api/v1/master/ai-settings", masterToken, new { apiKey = "gsk_MockGroqTestKey12345" }));
+            var resGroq = await PostSignedWebhookAsync("burger-gustavo", secret, "5516992223344", "m-groq-1", "Qual a especialidade da casa?");
+            Assert.Equal(HttpStatusCode.OK, resGroq.StatusCode);
+            Assert.Contains("Resposta via Groq!", _externalMockHandler.LastTextSentTo("inst-gustavo")!);
+
+            await _client.SendAsync(AuthReq(HttpMethod.Put, "/api/v1/master/ai-settings", masterToken, new { apiKey = "sk-ant-MockClaudeKey12345" }));
+            var resClaude = await PostSignedWebhookAsync("burger-gustavo", secret, "5516992223355", "m-claude-1", "Tem categoria de burger?");
+            Assert.Equal(HttpStatusCode.OK, resClaude.StatusCode);
+            Assert.Contains("Resposta via Anthropic Claude!", _externalMockHandler.LastTextSentTo("inst-gustavo")!);
+
+            await _client.SendAsync(AuthReq(HttpMethod.Put, "/api/v1/master/ai-settings", masterToken, new { apiKey = "sk-or-MockOpenRouterKey12345" }));
+            var resOr = await PostSignedWebhookAsync("burger-gustavo", secret, "5516992223366", "m-or-1", "Qual o horário?");
+            Assert.Equal(HttpStatusCode.OK, resOr.StatusCode);
+            Assert.Contains("Resposta via OpenRouter!", _externalMockHandler.LastTextSentTo("inst-gustavo")!);
+
+            // Remoção da chave Global pelo Master (apiKey = "")
+            var removeGlobalRes = await _client.SendAsync(AuthReq(HttpMethod.Put, "/api/v1/master/ai-settings", masterToken, new { apiKey = "" }));
+            Assert.Equal(HttpStatusCode.OK, removeGlobalRes.StatusCode);
+            var removeJson = await removeGlobalRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.False(removeJson.GetProperty("hasGlobalAiKey").GetBoolean());
         }
         finally
         {
@@ -1116,6 +1138,49 @@ public sealed class WhatsAppSalesAgentIntegrationTests : IAsyncLifetime
                                 }
                             }
                         }
+                    }
+                });
+            }
+
+            if (url.Contains("api.groq.com/openai/v1/chat/completions", StringComparison.OrdinalIgnoreCase))
+            {
+                return JsonOk(new
+                {
+                    usage = new { prompt_tokens = 40, completion_tokens = 12 },
+                    choices = new[] { new { message = new { role = "assistant", content = "Resposta via Groq!" } } }
+                });
+            }
+
+            if (url.Contains("openrouter.ai/api/v1/chat/completions", StringComparison.OrdinalIgnoreCase))
+            {
+                return JsonOk(new
+                {
+                    usage = new { prompt_tokens = 40, completion_tokens = 12 },
+                    choices = new[] { new { message = new { role = "assistant", content = "Resposta via OpenRouter!" } } }
+                });
+            }
+
+            if (url.Contains("api.anthropic.com/v1/messages", StringComparison.OrdinalIgnoreCase))
+            {
+                var raw = await request.Content!.ReadAsStringAsync(cancellationToken);
+                if (!raw.Contains("tool_result", StringComparison.Ordinal))
+                {
+                    return JsonOk(new
+                    {
+                        usage = new { input_tokens = 35, output_tokens = 15 },
+                        content = new object[]
+                        {
+                            new { type = "tool_use", id = "toolu_mock_1", name = "consultar_categorias", input = new { } }
+                        }
+                    });
+                }
+
+                return JsonOk(new
+                {
+                    usage = new { input_tokens = 70, output_tokens = 18 },
+                    content = new object[]
+                    {
+                        new { type = "text", text = "Resposta via Anthropic Claude!" }
                     }
                 });
             }

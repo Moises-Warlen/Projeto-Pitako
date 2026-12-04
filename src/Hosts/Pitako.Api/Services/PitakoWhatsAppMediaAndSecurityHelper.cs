@@ -443,10 +443,11 @@ public static class PitakoWhatsAppMediaAndSecurityHelper
 
         var cleanKey = apiKey.Trim();
         var cleanMime = string.IsNullOrWhiteSpace(mimeType) ? "audio/ogg" : mimeType.Split(';')[0].Trim().ToLowerInvariant();
+        var primaryProvider = ResolveExternalAiProviderCandidates(cleanKey)[0];
 
         try
         {
-            if (cleanKey.StartsWith("sk-", StringComparison.OrdinalIgnoreCase))
+            if (primaryProvider.Kind is ExternalAiProviderKind.OpenAi or ExternalAiProviderKind.Groq)
             {
                 byte[] audioBytes;
                 try { audioBytes = Convert.FromBase64String(StripDataUriPrefix(base64Audio)); }
@@ -460,24 +461,32 @@ public static class PitakoWhatsAppMediaAndSecurityHelper
                     : cleanMime.Contains("wav") ? "wav"
                     : "ogg";
                 form.Add(fileContent, "file", $"audio.{ext}");
-                form.Add(new StringContent("whisper-1"), "model");
+                var isGroq = primaryProvider.Kind == ExternalAiProviderKind.Groq;
+                form.Add(new StringContent(isGroq ? "whisper-large-v3-turbo" : "whisper-1"), "model");
                 form.Add(new StringContent("pt"), "language");
 
-                using var req = new HttpRequestMessage(HttpMethod.Post, "https://api.openai.com/v1/audio/transcriptions");
+                var whisperUrl = isGroq
+                    ? "https://api.groq.com/openai/v1/audio/transcriptions"
+                    : "https://api.openai.com/v1/audio/transcriptions";
+                using var req = new HttpRequestMessage(HttpMethod.Post, whisperUrl);
                 req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cleanKey);
                 req.Content = form;
 
                 using var resp = await GetSharedHttp().SendAsync(req, ct);
                 if (!resp.IsSuccessStatusCode)
-                    return (false, null, $"OpenAI Whisper HTTP {(int)resp.StatusCode}");
+                    return (false, null, $"{primaryProvider.DisplayName} Whisper HTTP {(int)resp.StatusCode}");
 
                 using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
                 var transcript = doc.RootElement.TryGetProperty("text", out var tEl) ? tEl.GetString() : null;
                 if (string.IsNullOrWhiteSpace(transcript))
                     return (false, null, "Transcrição retornou vazia.");
 
-                await RecordAiUsageAsync(settingRepo, tenantId, 0, Math.Max(1, transcript.Length / 4), "OpenAI Whisper", utcNow, ct);
+                await RecordAiUsageAsync(settingRepo, tenantId, 0, Math.Max(1, transcript.Length / 4), $"{primaryProvider.DisplayName} Whisper", utcNow, ct);
                 return (true, transcript.Trim(), null);
+            }
+            else if (primaryProvider.Kind != ExternalAiProviderKind.Gemini)
+            {
+                return (false, null, $"Transcrição de áudio automática suportada com Gemini, OpenAI ou Groq (chave atual: {primaryProvider.DisplayName}).");
             }
             else
             {
@@ -569,6 +578,90 @@ public static class PitakoWhatsAppMediaAndSecurityHelper
         {
             return (false, null, ex.Message);
         }
+    }
+
+    internal enum ExternalAiProviderKind
+    {
+        Gemini,
+        OpenAi,
+        Groq,
+        OpenRouter,
+        AnthropicClaude,
+        XAiGrok,
+        DeepSeek
+    }
+
+    internal sealed record ExternalAiEndpointSpec(
+        ExternalAiProviderKind Kind,
+        string DisplayName,
+        string ChatCompletionsUrl,
+        string[] CandidateModels);
+
+    internal static ExternalAiEndpointSpec[] ResolveExternalAiProviderCandidates(string? apiKey)
+    {
+        var clean = (apiKey ?? string.Empty).Trim();
+        if (clean.StartsWith("sk-ant-", StringComparison.OrdinalIgnoreCase))
+        {
+            return
+            [
+                new(ExternalAiProviderKind.AnthropicClaude, "Anthropic Claude", "https://api.anthropic.com/v1/messages",
+                    ["claude-haiku-4-5", "claude-3-5-haiku-latest", "claude-3-5-sonnet-latest"])
+            ];
+        }
+        if (clean.StartsWith("sk-or-", StringComparison.OrdinalIgnoreCase))
+        {
+            return
+            [
+                new(ExternalAiProviderKind.OpenRouter, "OpenRouter", "https://openrouter.ai/api/v1/chat/completions",
+                    ["openai/gpt-4o-mini", "google/gemini-2.5-flash", "meta-llama/llama-3.3-70b-instruct:free"])
+            ];
+        }
+        if (clean.StartsWith("gsk_", StringComparison.OrdinalIgnoreCase))
+        {
+            return
+            [
+                new(ExternalAiProviderKind.Groq, "Groq", "https://api.groq.com/openai/v1/chat/completions",
+                    ["llama-3.3-70b-versatile", "openai/gpt-oss-120b", "llama-3.1-8b-instant"])
+            ];
+        }
+        if (clean.StartsWith("xai-", StringComparison.OrdinalIgnoreCase))
+        {
+            return
+            [
+                new(ExternalAiProviderKind.XAiGrok, "xAI Grok", "https://api.x.ai/v1/chat/completions",
+                    ["grok-3-mini", "grok-2-latest"])
+            ];
+        }
+        if (clean.StartsWith("sk-", StringComparison.OrdinalIgnoreCase))
+        {
+            return
+            [
+                new(ExternalAiProviderKind.OpenAi, "OpenAI ChatGPT", "https://api.openai.com/v1/chat/completions",
+                    ["gpt-4o-mini", "gpt-4.1-mini"]),
+                new(ExternalAiProviderKind.DeepSeek, "DeepSeek", "https://api.deepseek.com/chat/completions",
+                    ["deepseek-chat"])
+            ];
+        }
+        return
+        [
+            new(ExternalAiProviderKind.Gemini, "Google Gemini", string.Empty, GetGeminiCandidateModels(clean))
+        ];
+    }
+
+    internal static HttpRequestMessage CreateOpenAiCompatibleChatRequest(
+        ExternalAiEndpointSpec spec,
+        string apiKey,
+        string jsonPayload)
+    {
+        var req = new HttpRequestMessage(HttpMethod.Post, spec.ChatCompletionsUrl);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
+        if (spec.Kind == ExternalAiProviderKind.OpenRouter)
+        {
+            req.Headers.TryAddWithoutValidation("HTTP-Referer", "https://projeto-pitako.vercel.app");
+            req.Headers.TryAddWithoutValidation("X-Title", "PITAKO");
+        }
+        req.Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
+        return req;
     }
 
     internal static bool IsVertexExpressKey(string? apiKey) =>

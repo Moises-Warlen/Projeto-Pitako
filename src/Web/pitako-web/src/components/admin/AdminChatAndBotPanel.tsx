@@ -1932,7 +1932,7 @@ export function AdminWhatsAppBotPanel({
 
           <div className="mt-3">
             <label className="text-[11px] font-bold text-slate-600">
-              Chave API IA (Google Gemini <code>AIza...</code> / <code>AQ....</code> ou ChatGPT OpenAI <code>sk-...</code>)
+              Chave API IA (Gemini, ChatGPT, Groq, OpenRouter, Claude ou Grok)
               {data?.geminiApiKeyMasked
                 ? ` • Chave Loja: ${data.geminiApiKeyMasked}`
                 : data?.hasGlobalAiKey
@@ -1945,7 +1945,7 @@ export function AdminWhatsAppBotPanel({
                 autoComplete="off"
                 value={geminiKey}
                 onChange={(e) => setGeminiKey(e.target.value)}
-                placeholder="Cole AIza... / AQ.... (Gemini) ou sk-... (OpenAI)"
+                placeholder="Cole AIza.../AQ. (Gemini), sk-... (OpenAI), gsk_... (Groq), sk-or-... ou sk-ant-..."
                 className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs"
               />
               <button

@@ -2886,7 +2886,7 @@ export default function MasterPanelPage() {
             </form>
 
             <div className="mt-6 border-t border-zinc-800 pt-5">
-              <h3 className="mb-1 text-sm font-bold text-white">IA Global (Gemini / ChatGPT para Todas as Lojas)</h3>
+              <h3 className="mb-1 text-sm font-bold text-white">IA Global (Gemini, ChatGPT, Groq, OpenRouter, Claude ou Grok para Todas as Lojas)</h3>
               <p className="mb-3 text-[11px] text-zinc-400">
                 Defina uma chave padrão para todas as lojas existentes e futuras usarem como Funcionário IA lendo todo o cardápio. Cada loja também pode usar a própria chave.
                 {globalAiMasked && <span className="ml-1 font-bold text-emerald-400">Ativa: {globalAiMasked}</span>}
@@ -2918,12 +2918,39 @@ export default function MasterPanelPage() {
                   autoComplete="off"
                   value={globalAiKeyInput}
                   onChange={(e) => setGlobalAiKeyInput(e.target.value)}
-                  placeholder="Cole AIza... (Gemini) ou sk-... (OpenAI)"
+                  placeholder="Cole AIza.../AQ. (Gemini), sk-... (OpenAI/DeepSeek), gsk_... (Groq), sk-or-... (OpenRouter), sk-ant-... (Claude) ou xai-... (Grok)"
                   className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
                 />
                 <button type="submit" disabled={submittingForm} className="rounded-lg bg-emerald-600 px-3.5 py-2 font-bold text-white hover:bg-emerald-700 disabled:opacity-50">
                   Salvar IA
                 </button>
+                {globalAiMasked && (
+                  <button
+                    type="button"
+                    disabled={submittingForm}
+                    onClick={async () => {
+                      await withSubmitLock(async () => {
+                        const session = loadSession();
+                        if (!session) return;
+                        const res = await apiFetch<{ maskedKey?: string | null; hasGlobalAiKey: boolean }>(
+                          "/api/v1/master/ai-settings",
+                          { method: "PUT", body: JSON.stringify({ apiKey: "" }) },
+                          session.accessToken
+                        );
+                        if (res.ok) {
+                          setGlobalAiMasked(null);
+                          setGlobalAiKeyInput("");
+                          notifyAction("Chave Global de IA removida! Cole a nova chave acima quando quiser.");
+                        } else {
+                          notifyAction(res.errorMessage || "Erro ao remover chave IA global.", "error");
+                        }
+                      });
+                    }}
+                    className="rounded-lg border border-rose-500/40 bg-rose-950/60 px-3 py-2 font-bold text-rose-300 hover:bg-rose-900/60 disabled:opacity-50"
+                  >
+                    Remover
+                  </button>
+                )}
               </form>
             </div>
 

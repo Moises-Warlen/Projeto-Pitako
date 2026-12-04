@@ -376,102 +376,260 @@ public sealed class PitakoWhatsAppSalesAgentService(
         CancellationToken ct)
     {
         var systemPrompt = BuildAgentSystemPrompt(ctx);
-        var isOpenAi = apiKey.StartsWith("sk-", StringComparison.OrdinalIgnoreCase);
+        var cleanKey = apiKey.Trim();
+        var candidates = PitakoWhatsAppMediaAndSecurityHelper.ResolveExternalAiProviderCandidates(cleanKey);
 
         try
         {
-            return isOpenAi
-                ? await RunOpenAiToolsLoopAsync(ctx, apiKey, systemPrompt, ct)
-                : await RunGeminiToolsLoopAsync(ctx, apiKey, systemPrompt, ct);
+            for (var i = 0; i < candidates.Length; i++)
+            {
+                var spec = candidates[i];
+                var result = spec.Kind switch
+                {
+                    PitakoWhatsAppMediaAndSecurityHelper.ExternalAiProviderKind.Gemini
+                        => await RunGeminiToolsLoopAsync(ctx, cleanKey, systemPrompt, ct),
+                    PitakoWhatsAppMediaAndSecurityHelper.ExternalAiProviderKind.AnthropicClaude
+                        => await RunAnthropicToolsLoopAsync(ctx, spec, cleanKey, systemPrompt, ct),
+                    _ => await RunOpenAiCompatibleToolsLoopAsync(ctx, spec, cleanKey, systemPrompt, ct)
+                };
+
+                if (result.Ok)
+                    return result;
+
+                // Se OpenAI retornou 401/403 (ex.: chave sk-* da DeepSeek), tenta próximo provedor compatível com sk-*.
+                var canTryNextProvider = i + 1 < candidates.Length &&
+                    (result.Provider.Contains("401", StringComparison.Ordinal) ||
+                     result.Provider.Contains("403", StringComparison.Ordinal));
+                if (!canTryNextProvider)
+                    return result;
+            }
+
+            return (false, null, ctx.LastLlmFailureDetail ?? "Fallback Local");
         }
         catch
         {
-            return (false, null, "Fallback Local");
+            return (false, null, ctx.LastLlmFailureDetail ?? "Fallback Local");
         }
     }
 
-    private async Task<(bool Ok, string? Reply, string Provider)> RunOpenAiToolsLoopAsync(
+    private async Task<(bool Ok, string? Reply, string Provider)> RunOpenAiCompatibleToolsLoopAsync(
         TurnContext ctx,
+        PitakoWhatsAppMediaAndSecurityHelper.ExternalAiEndpointSpec spec,
         string apiKey,
         string systemPrompt,
         CancellationToken ct)
     {
-        var messages = new List<object>
+        var baseMessages = new List<object>
         {
             new { role = "system", content = systemPrompt }
         };
         if (ctx.Request.RecentHistoryLines.Count > 0)
         {
-            messages.Add(new
+            baseMessages.Add(new
             {
                 role = "user",
                 content = "Histórico recente da conversa:\n" + string.Join("\n", ctx.Request.RecentHistoryLines.TakeLast(18))
             });
-            messages.Add(new { role = "assistant", content = "Entendido, vou manter o contexto sem repetir cumprimentos desnecessários." });
+            baseMessages.Add(new { role = "assistant", content = "Entendido, vou manter o contexto sem repetir cumprimentos desnecessários." });
         }
-        messages.Add(new { role = "user", content = ctx.Request.MessageText.Trim() });
+        baseMessages.Add(new { role = "user", content = ctx.Request.MessageText.Trim() });
 
         var toolSpecs = BuildOpenAiToolSpecs();
 
-        for (var step = 0; step < 6; step++)
+        foreach (var modelId in spec.CandidateModels)
         {
-            using var req = new HttpRequestMessage(HttpMethod.Post, "https://api.openai.com/v1/chat/completions");
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
-            req.Content = new StringContent(JsonSerializer.Serialize(new
+            var messages = new List<object>(baseMessages);
+            var tryNextModel = false;
+
+            for (var step = 0; step < 6; step++)
             {
-                model = "gpt-4o-mini",
-                temperature = 0.35,
-                max_tokens = 750,
-                messages,
-                tools = toolSpecs,
-                tool_choice = "auto"
-            }), Encoding.UTF8, "application/json");
-
-            using var resp = await PitakoWhatsAppMediaAndSecurityHelper.GetSharedHttp().SendAsync(req, ct);
-            if (!resp.IsSuccessStatusCode)
-                return (false, null, $"OpenAI ({(int)resp.StatusCode})");
-
-            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
-            var (pt, ctok) = PitakoWhatsAppMediaAndSecurityHelper.ExtractOpenAiUsageTokens(doc.RootElement);
-            await PitakoWhatsAppMediaAndSecurityHelper.RecordAiUsageAsync(settingRepo, ctx.Tenant.Id, pt, ctok, "OpenAI ChatGPT", ctx.UtcNow, ct);
-
-            var msgEl = doc.RootElement.GetProperty("choices")[0].GetProperty("message");
-            if (msgEl.TryGetProperty("tool_calls", out var callsEl) && callsEl.ValueKind == JsonValueKind.Array && callsEl.GetArrayLength() > 0)
-            {
-                var assistantCalls = new List<object>();
-                var toolResults = new List<(string Id, string Name, string ResultJson)>();
-
-                foreach (var call in callsEl.EnumerateArray())
+                var payload = JsonSerializer.Serialize(new
                 {
-                    var callId = call.GetProperty("id").GetString() ?? Guid.NewGuid().ToString("N");
-                    var fnEl = call.GetProperty("function");
-                    var fnName = fnEl.GetProperty("name").GetString() ?? string.Empty;
-                    var rawArgs = fnEl.TryGetProperty("arguments", out var argsEl) ? (argsEl.GetString() ?? "{}") : "{}";
-                    assistantCalls.Add(new
+                    model = modelId,
+                    temperature = 0.35,
+                    max_tokens = 750,
+                    messages,
+                    tools = toolSpecs,
+                    tool_choice = "auto"
+                });
+
+                using var req = PitakoWhatsAppMediaAndSecurityHelper.CreateOpenAiCompatibleChatRequest(spec, apiKey, payload);
+                using var resp = await PitakoWhatsAppMediaAndSecurityHelper.GetSharedHttp().SendAsync(req, ct);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    var errBody = await resp.Content.ReadAsStringAsync(ct);
+                    var errCode = PitakoWhatsAppMediaAndSecurityHelper.ExtractGeminiErrorReason(errBody);
+                    ctx.LastLlmFailureDetail = string.IsNullOrWhiteSpace(errCode)
+                        ? $"{spec.DisplayName} ({modelId}) HTTP {(int)resp.StatusCode}"
+                        : $"{spec.DisplayName} ({modelId}) HTTP {(int)resp.StatusCode}: {errCode}";
+
+                    if (resp.StatusCode is System.Net.HttpStatusCode.NotFound
+                        or System.Net.HttpStatusCode.BadRequest
+                        or System.Net.HttpStatusCode.ServiceUnavailable)
                     {
-                        id = callId,
-                        type = "function",
-                        function = new { name = fnName, arguments = rawArgs }
-                    });
-
-                    using var argsDoc = SafeParseJson(rawArgs);
-                    var outputJson = await DispatchToolCallAsync(ctx, fnName, argsDoc.RootElement, ct);
-                    toolResults.Add((callId, fnName, outputJson));
+                        tryNextModel = true;
+                        break;
+                    }
+                    return (false, null, ctx.LastLlmFailureDetail);
                 }
 
-                messages.Add(new { role = "assistant", content = (string?)null, tool_calls = assistantCalls });
-                foreach (var tr in toolResults)
+                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+                var (pt, ctok) = PitakoWhatsAppMediaAndSecurityHelper.ExtractOpenAiUsageTokens(doc.RootElement);
+                await PitakoWhatsAppMediaAndSecurityHelper.RecordAiUsageAsync(settingRepo, ctx.Tenant.Id, pt, ctok, $"{spec.DisplayName} ({modelId})", ctx.UtcNow, ct);
+
+                var msgEl = doc.RootElement.GetProperty("choices")[0].GetProperty("message");
+                if (msgEl.TryGetProperty("tool_calls", out var callsEl) && callsEl.ValueKind == JsonValueKind.Array && callsEl.GetArrayLength() > 0)
                 {
-                    messages.Add(new { role = "tool", tool_call_id = tr.Id, name = tr.Name, content = tr.ResultJson });
+                    var assistantCalls = new List<object>();
+                    var toolResults = new List<(string Id, string Name, string ResultJson)>();
+
+                    foreach (var call in callsEl.EnumerateArray())
+                    {
+                        var callId = call.GetProperty("id").GetString() ?? Guid.NewGuid().ToString("N");
+                        var fnEl = call.GetProperty("function");
+                        var fnName = fnEl.GetProperty("name").GetString() ?? string.Empty;
+                        var rawArgs = fnEl.TryGetProperty("arguments", out var argsEl) ? (argsEl.GetString() ?? "{}") : "{}";
+                        assistantCalls.Add(new
+                        {
+                            id = callId,
+                            type = "function",
+                            function = new { name = fnName, arguments = rawArgs }
+                        });
+
+                        using var argsDoc = SafeParseJson(rawArgs);
+                        var outputJson = await DispatchToolCallAsync(ctx, fnName, argsDoc.RootElement, ct);
+                        toolResults.Add((callId, fnName, outputJson));
+                    }
+
+                    messages.Add(new { role = "assistant", content = (string?)null, tool_calls = assistantCalls });
+                    foreach (var tr in toolResults)
+                    {
+                        messages.Add(new { role = "tool", tool_call_id = tr.Id, name = tr.Name, content = tr.ResultJson });
+                    }
+                    continue;
                 }
-                continue;
+
+                var finalText = msgEl.TryGetProperty("content", out var contEl) ? contEl.GetString() : null;
+                if (!string.IsNullOrWhiteSpace(finalText))
+                    return (true, finalText, $"{spec.DisplayName} ({modelId})");
             }
 
-            var finalText = msgEl.TryGetProperty("content", out var contEl) ? contEl.GetString() : null;
-            return (!string.IsNullOrWhiteSpace(finalText), finalText, "OpenAI ChatGPT (Agente com Ferramentas)");
+            if (!tryNextModel)
+                break;
         }
 
-        return (false, null, "OpenAI (MaxSteps)");
+        return (false, null, ctx.LastLlmFailureDetail ?? $"{spec.DisplayName} (Fallback)");
+    }
+
+    private async Task<(bool Ok, string? Reply, string Provider)> RunAnthropicToolsLoopAsync(
+        TurnContext ctx,
+        PitakoWhatsAppMediaAndSecurityHelper.ExternalAiEndpointSpec spec,
+        string apiKey,
+        string systemPrompt,
+        CancellationToken ct)
+    {
+        var baseMessages = new List<object>();
+        if (ctx.Request.RecentHistoryLines.Count > 0)
+        {
+            baseMessages.Add(new
+            {
+                role = "user",
+                content = "Histórico recente da conversa:\n" + string.Join("\n", ctx.Request.RecentHistoryLines.TakeLast(18))
+            });
+            baseMessages.Add(new { role = "assistant", content = "Entendido, vou manter o contexto." });
+        }
+        baseMessages.Add(new { role = "user", content = ctx.Request.MessageText.Trim() });
+
+        var toolSpecs = BuildAnthropicToolSpecs();
+
+        foreach (var modelId in spec.CandidateModels)
+        {
+            var messages = new List<object>(baseMessages);
+            var tryNextModel = false;
+
+            for (var step = 0; step < 6; step++)
+            {
+                var payload = JsonSerializer.Serialize(new
+                {
+                    model = modelId,
+                    max_tokens = 850,
+                    temperature = 0.35,
+                    system = systemPrompt,
+                    messages,
+                    tools = toolSpecs
+                });
+
+                using var req = new HttpRequestMessage(HttpMethod.Post, spec.ChatCompletionsUrl);
+                req.Headers.TryAddWithoutValidation("x-api-key", apiKey);
+                req.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
+                req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
+
+                using var resp = await PitakoWhatsAppMediaAndSecurityHelper.GetSharedHttp().SendAsync(req, ct);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    ctx.LastLlmFailureDetail = $"{spec.DisplayName} ({modelId}) HTTP {(int)resp.StatusCode}";
+                    if (resp.StatusCode is System.Net.HttpStatusCode.NotFound
+                        or System.Net.HttpStatusCode.BadRequest
+                        or System.Net.HttpStatusCode.ServiceUnavailable)
+                    {
+                        tryNextModel = true;
+                        break;
+                    }
+                    return (false, null, ctx.LastLlmFailureDetail);
+                }
+
+                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+                if (doc.RootElement.TryGetProperty("usage", out var uEl))
+                {
+                    var pt = uEl.TryGetProperty("input_tokens", out var iEl) && iEl.TryGetInt32(out var iv) ? iv : 0;
+                    var ctok = uEl.TryGetProperty("output_tokens", out var oEl) && oEl.TryGetInt32(out var ov) ? ov : 0;
+                    await PitakoWhatsAppMediaAndSecurityHelper.RecordAiUsageAsync(settingRepo, ctx.Tenant.Id, pt, ctok, $"{spec.DisplayName} ({modelId})", ctx.UtcNow, ct);
+                }
+
+                if (!doc.RootElement.TryGetProperty("content", out var contentArr) || contentArr.ValueKind != JsonValueKind.Array)
+                    return (false, null, $"{spec.DisplayName} ({modelId}) sem resposta");
+
+                var toolUses = new List<(string Id, string Name, JsonElement Input)>();
+                string? finalText = null;
+                foreach (var block in contentArr.EnumerateArray())
+                {
+                    var bType = block.TryGetProperty("type", out var btEl) ? btEl.GetString() : null;
+                    if (bType == "tool_use")
+                    {
+                        var id = block.GetProperty("id").GetString() ?? Guid.NewGuid().ToString("N");
+                        var name = block.GetProperty("name").GetString() ?? string.Empty;
+                        var input = block.TryGetProperty("input", out var inEl) ? inEl.Clone() : SafeParseJson("{}").RootElement.Clone();
+                        toolUses.Add((id, name, input));
+                    }
+                    else if (bType == "text" && block.TryGetProperty("text", out var txtEl) && !string.IsNullOrWhiteSpace(txtEl.GetString()))
+                    {
+                        finalText = (finalText is null ? "" : finalText + "\n") + txtEl.GetString();
+                    }
+                }
+
+                if (toolUses.Count > 0)
+                {
+                    var rawAssistantBlocks = JsonSerializer.Deserialize<object>(contentArr.GetRawText());
+                    var toolResultBlocks = new List<object>();
+                    foreach (var tu in toolUses)
+                    {
+                        var outJson = await DispatchToolCallAsync(ctx, tu.Name, tu.Input, ct);
+                        toolResultBlocks.Add(new { type = "tool_result", tool_use_id = tu.Id, content = outJson });
+                    }
+                    messages.Add(new { role = "assistant", content = rawAssistantBlocks });
+                    messages.Add(new { role = "user", content = toolResultBlocks });
+                    continue;
+                }
+
+                if (!string.IsNullOrWhiteSpace(finalText))
+                    return (true, finalText, $"{spec.DisplayName} ({modelId})");
+            }
+
+            if (!tryNextModel)
+                break;
+        }
+
+        return (false, null, ctx.LastLlmFailureDetail ?? $"{spec.DisplayName} (Fallback)");
     }
 
     private async Task<(bool Ok, string? Reply, string Provider)> RunGeminiToolsLoopAsync(
@@ -2602,6 +2760,22 @@ public sealed class PitakoWhatsAppSalesAgentService(
                     properties = s.Properties,
                     required = s.Required
                 }
+            }
+        }).ToArray<object>();
+    }
+
+    private static object[] BuildAnthropicToolSpecs()
+    {
+        var specs = BuildToolDefinitions();
+        return specs.Select(s => new
+        {
+            name = s.Name,
+            description = s.Description,
+            input_schema = new
+            {
+                type = "object",
+                properties = s.Properties,
+                required = s.Required
             }
         }).ToArray<object>();
     }
