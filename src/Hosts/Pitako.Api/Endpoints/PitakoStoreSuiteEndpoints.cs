@@ -848,7 +848,12 @@ public static partial class PitakoStoreSuiteEndpoints
 
             var botState = await LoadBotOpsStateAsync(settingRepo, tenantId, ct);
             botState.AiEnabled = req.AiEnabled;
-            if (!string.IsNullOrWhiteSpace(req.GeminiApiKey) && !req.GeminiApiKey.Contains('*', StringComparison.Ordinal))
+            if (req.ClearGeminiApiKey)
+            {
+                botState.GeminiApiKeyMasked = null;
+                await PitakoBotTrainingHelper.ClearEncryptedAiKeyAsync(settingRepo, tenantId, clock.UtcNow, ct);
+            }
+            else if (!string.IsNullOrWhiteSpace(req.GeminiApiKey) && !req.GeminiApiKey.Contains('*', StringComparison.Ordinal))
             {
                 botState.GeminiApiKeyMasked = MaskSecret(req.GeminiApiKey.Trim());
                 await PitakoBotTrainingHelper.SaveEncryptedAiKeyAsync(settingRepo, protector, tenantId, req.GeminiApiKey.Trim(), clock.UtcNow, ct);
@@ -3050,7 +3055,7 @@ public static partial class PitakoStoreSuiteEndpoints
     public sealed record TestBotTrainingReq(string Question, string[]? HistoryLines = null, string? SimulationSessionId = null);
     public sealed record UpdateWeeklyScheduleReq(bool Enabled, string DayOfWeek, string Time);
     public sealed record ImportKitReq(string SegmentCode);
-    public sealed record UpdateWhatsAppChannelReq(string? DisplayPhoneNumber, bool IsActive = true, bool AiEnabled = true, string? GeminiApiKey = null, string? ChatAgentName = null);
+    public sealed record UpdateWhatsAppChannelReq(string? DisplayPhoneNumber, bool IsActive = true, bool AiEnabled = true, string? GeminiApiKey = null, string? ChatAgentName = null, bool ClearGeminiApiKey = false);
     public sealed record ReplyChatReq(string MessageText);
     public sealed record ReopenConversationReq(string? Reason = null);
     public sealed record CleanupConversationsReq(IReadOnlyList<Guid> ConversationIds, string? Reason = null);

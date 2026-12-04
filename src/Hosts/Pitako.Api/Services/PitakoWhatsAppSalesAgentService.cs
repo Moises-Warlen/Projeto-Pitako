@@ -525,7 +525,13 @@ public sealed class PitakoWhatsAppSalesAgentService(
                         }
 
                         var errBody = await resp.Content.ReadAsStringAsync(ct);
-                        ctx.LastLlmFailureDetail = $"Gemini {modelCandidate} HTTP {(int)resp.StatusCode}";
+                        var errReason = PitakoWhatsAppMediaAndSecurityHelper.ExtractGeminiErrorReason(errBody);
+                        var hostTag = url.Contains("aiplatform.googleapis.com", StringComparison.OrdinalIgnoreCase)
+                            ? "vertex"
+                            : "ai-studio";
+                        ctx.LastLlmFailureDetail = string.IsNullOrWhiteSpace(errReason)
+                            ? $"Gemini {modelCandidate} ({hostTag}) HTTP {(int)resp.StatusCode}"
+                            : $"Gemini {modelCandidate} ({hostTag}) HTTP {(int)resp.StatusCode}: {errReason}";
                         if (PitakoWhatsAppMediaAndSecurityHelper.ShouldFallbackGeminiStatus(resp.StatusCode))
                         {
                             endpointUnavailable = true;

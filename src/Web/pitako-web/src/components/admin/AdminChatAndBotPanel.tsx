@@ -1587,7 +1587,7 @@ export function AdminWhatsAppBotPanel({
     void load();
   }, [load]);
 
-  async function updateChannel(isActive: boolean, nextAi = aiEnabled) {
+  async function updateChannel(isActive: boolean, nextAi = aiEnabled, clearStoreKey = false) {
     const res = await apiFetch(
       "/api/v1/whatsapp/channel",
       {
@@ -1596,14 +1596,21 @@ export function AdminWhatsAppBotPanel({
           displayPhoneNumber: phoneInput,
           isActive,
           aiEnabled: nextAi,
-          geminiApiKey: geminiKey || null
+          geminiApiKey: clearStoreKey ? null : geminiKey || null,
+          clearGeminiApiKey: clearStoreKey
         })
       },
       token
     );
     if (res.ok) {
       setGeminiKey("");
-      onNotify(isActive ? "Configuração WhatsApp & IA atualizada!" : "Bot WhatsApp desconectado.");
+      onNotify(
+        clearStoreKey
+          ? "Chave própria removida! A loja agora usa a IA Global do Pitako."
+          : isActive
+            ? "Configuração WhatsApp & IA atualizada!"
+            : "Bot WhatsApp desconectado."
+      );
       await load();
     } else onNotify(res.errorMessage || "Erro ao atualizar canal WhatsApp.");
   }
@@ -1948,6 +1955,15 @@ export function AdminWhatsAppBotPanel({
               >
                 Salvar Chave
               </button>
+              {data?.geminiApiKeyMasked && (
+                <button
+                  type="button"
+                  onClick={() => void updateChannel(data?.channel?.isActive ?? true, aiEnabled, true)}
+                  className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
+                >
+                  Usar Global
+                </button>
+              )}
             </div>
           </div>
 

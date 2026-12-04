@@ -611,11 +611,37 @@ public static class PitakoWhatsAppMediaAndSecurityHelper
         !modelId.StartsWith("gemini-3", StringComparison.OrdinalIgnoreCase);
 
     internal static bool ShouldFallbackGeminiStatus(System.Net.HttpStatusCode statusCode) =>
-        statusCode is System.Net.HttpStatusCode.Forbidden
+        statusCode is System.Net.HttpStatusCode.Unauthorized
+            or System.Net.HttpStatusCode.Forbidden
             or System.Net.HttpStatusCode.NotFound
             or System.Net.HttpStatusCode.BadRequest
             or System.Net.HttpStatusCode.TooManyRequests
             or System.Net.HttpStatusCode.ServiceUnavailable;
+
+    internal static string ExtractGeminiErrorReason(string? errBody)
+    {
+        if (string.IsNullOrWhiteSpace(errBody))
+            return string.Empty;
+        try
+        {
+            using var doc = JsonDocument.Parse(errBody);
+            if (doc.RootElement.TryGetProperty("error", out var errEl))
+            {
+                if (errEl.TryGetProperty("details", out var details) && details.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var d in details.EnumerateArray())
+                    {
+                        if (d.TryGetProperty("reason", out var r) && !string.IsNullOrWhiteSpace(r.GetString()))
+                            return r.GetString()!;
+                    }
+                }
+                if (errEl.TryGetProperty("status", out var st) && !string.IsNullOrWhiteSpace(st.GetString()))
+                    return st.GetString()!;
+            }
+        }
+        catch { }
+        return string.Empty;
+    }
 
     internal static string[] GetGeminiCandidateModels(string apiKey) =>
         IsVertexExpressKey(apiKey)
