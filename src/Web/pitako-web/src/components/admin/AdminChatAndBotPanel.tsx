@@ -171,6 +171,7 @@ export interface WhatsAppDashboardDto {
   } | null;
   training?: {
     assistantPersona: string;
+    attendantName?: string;
     employeeRoleTitle?: string;
     employeeDirectives?: string;
     welcomeGreeting: string;
@@ -1213,6 +1214,7 @@ export function AdminWhatsAppBotPanel({
 
   // Treinamento do Bot & IA
   const trainingSectionRef = useRef<HTMLDivElement | null>(null);
+  const [botAttendantName, setBotAttendantName] = useState("Gustavo");
   const [botPersona, setBotPersona] = useState("Amigável e Acolhedor");
   const [botRoleTitle, setBotRoleTitle] = useState("Atendente Virtual");
   const [botDirectives, setBotDirectives] = useState("");
@@ -1286,6 +1288,7 @@ export function AdminWhatsAppBotPanel({
         setPresetSegment(res.data.segmentCode);
       }
       if (res.data.training) {
+        setBotAttendantName(res.data.training.attendantName || res.data.chatAgentName || "Gustavo");
         setBotPersona(res.data.training.assistantPersona || "Amigável e Acolhedor");
         setBotRoleTitle(res.data.training.employeeRoleTitle || "Atendente Virtual");
         setBotDirectives(res.data.training.employeeDirectives || "");
@@ -1411,6 +1414,7 @@ export function AdminWhatsAppBotPanel({
         publicMenuUrl?: string;
         training?: {
           assistantPersona: string;
+          attendantName?: string;
           employeeRoleTitle?: string;
           employeeDirectives?: string;
           welcomeGreeting: string;
@@ -1438,6 +1442,7 @@ export function AdminWhatsAppBotPanel({
           method: "PUT",
           body: JSON.stringify({
             assistantPersona: preset.assistantPersona || "Amigável e Acolhedor",
+            attendantName: botAttendantName || preset.attendantName || "Gustavo",
             employeeRoleTitle: preset.employeeRoleTitle || "Atendente Virtual",
             employeeDirectives: preset.employeeDirectives || "",
             welcomeGreeting: preset.welcomeGreeting || "",
@@ -1493,6 +1498,7 @@ export function AdminWhatsAppBotPanel({
           method: "PUT",
           body: JSON.stringify({
             assistantPersona: botPersona,
+            attendantName: botAttendantName.trim() || "Gustavo",
             employeeRoleTitle: botRoleTitle,
             employeeDirectives: botDirectives,
             welcomeGreeting: botGreeting,
@@ -2023,7 +2029,17 @@ export function AdminWhatsAppBotPanel({
 
         <div className="grid gap-5 lg:grid-cols-2">
           <div className="space-y-3 text-xs">
-            <div className="grid gap-3 sm:grid-cols-3">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <label className="block font-bold text-slate-700">
+                Nome do Atendente (Padrão: Gustavo)
+                <input
+                  value={botAttendantName}
+                  onChange={(e) => setBotAttendantName(e.target.value)}
+                  placeholder="Ex: Gustavo"
+                  data-testid="bot-attendant-name-input"
+                  className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2"
+                />
+              </label>
               <label className="block font-bold text-slate-700">
                 Cargo / Atuação como Funcionário
                 <select

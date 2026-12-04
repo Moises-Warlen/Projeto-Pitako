@@ -766,6 +766,184 @@ public sealed class WhatsAppSalesAgentIntegrationTests : IAsyncLifetime
         }
     }
 
+    [Fact]
+    public async Task NaturalAiDefault_CustomAttendantName_NoTruncation_And_InactivityWorker_ShouldWorkEndToEnd()
+    {
+        var masterToken = await LoginMasterAsync();
+        var plansRes = await _client!.SendAsync(AuthReq(HttpMethod.Get, "/api/v1/master/plans", masterToken));
+        var planId = (await plansRes.Content.ReadFromJsonAsync<JsonElement>())
+            .EnumerateArray().First(p => p.GetProperty("unlimitedEstablishments").GetBoolean()).GetProperty("id").GetGuid();
+
+        var baseDigits = $"{Random.Shared.Next(10, 89)}{Random.Shared.Next(100000, 999999)}0001";
+        static string CalcCnpj(string d12)
+        {
+            int[] w1 = [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2];
+            int[] w2 = [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2];
+            var s1 = d12.Select((c, i) => (c - '0') * w1[i]).Sum() % 11;
+            var dig1 = s1 < 2 ? 0 : 11 - s1;
+            var d13 = d12 + dig1;
+            var s2 = d13.Select((c, i) => (c - '0') * w2[i]).Sum() % 11;
+            var dig2 = s2 < 2 ? 0 : 11 - s2;
+            return d13 + dig2;
+        }
+        var freshCnpj = CalcCnpj(baseDigits);
+        var formattedCnpj = $"{freshCnpj[..2]}.{freshCnpj[2..5]}.{freshCnpj[5..8]}/{freshCnpj[8..12]}-{freshCnpj[12..14]}";
+        var storeCnpj = CalcCnpj($"{Random.Shared.Next(10, 89)}{Random.Shared.Next(100000, 999999)}0001");
+        var formattedStoreCnpj = $"{storeCnpj[..2]}.{storeCnpj[2..5]}.{storeCnpj[5..8]}/{storeCnpj[8..12]}-{storeCnpj[12..14]}";
+
+        var custRes = await _client.SendAsync(AuthReq(HttpMethod.Post, "/api/v1/master/customers-subscriptions", masterToken, new
+        {
+            customerName = "Grupo IA Global WA",
+            documentNumber = freshCnpj,
+            billingEmail = $"iaglobal.{freshCnpj}@pitako.com.br",
+            phone = "16997778899",
+            planId,
+            startWithTrial = false
+        }));
+        Assert.Equal(HttpStatusCode.Created, custRes.StatusCode);
+        var customerId = (await custRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("customerId").GetGuid();
+
+        var (storeId, adminToken, secret) = await ProvisionIsolatedStoreAsync(
+            masterToken, customerId, "Burger Gustavo LTDA", "Burger Gustavo", "burger-gustavo",
+            formattedStoreCnpj, "hamburgueria", "admin@burgergustavo.local", "pix@burgergustavo.com.br", "inst-gustavo");
+
+        // 1. Padrão do atendente deve vir como Gustavo
+        var dashDefault = await (await _client.SendAsync(AuthReq(HttpMethod.Get, "/api/v1/whatsapp/dashboard", adminToken))).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Gustavo", dashDefault.GetProperty("chatAgentName").GetString());
+        Assert.Equal("Gustavo", dashDefault.GetProperty("training").GetProperty("attendantName").GetString());
+
+        // 2. Loja personaliza nome do atendente para Larissa via /whatsapp/training
+        var saveTrain = await _client.SendAsync(AuthReq(HttpMethod.Put, "/api/v1/whatsapp/training", adminToken, new
+        {
+            assistantPersona = "Amigável e Acolhedor",
+            attendantName = "Larissa",
+            employeeRoleTitle = "Atendente Virtual",
+            employeeDirectives = "Seja sempre gentil",
+            welcomeGreeting = "",
+            storeKnowledgeNotes = "Hambúrguer artesanal na brasa"
+        }));
+        Assert.Equal(HttpStatusCode.OK, saveTrain.StatusCode);
+
+        var dashUpdated = await (await _client.SendAsync(AuthReq(HttpMethod.Get, "/api/v1/whatsapp/dashboard", adminToken))).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Larissa", dashUpdated.GetProperty("chatAgentName").GetString());
+        Assert.Equal("Larissa", dashUpdated.GetProperty("training").GetProperty("attendantName").GetString());
+
+        // 3. Configurar chave IA Global (Master) temporariamente neste teste (restaurado no finally para isolar outros testes)
+        const string globalAiKeySetting = "platform.ai_api_key_protected";
+        using (var scope = _app!.Services.CreateScope())
+        {
+            scope.ServiceProvider.GetRequiredService<ITenantContextSetter>().SetMasterScope();
+            var settingRepo = scope.ServiceProvider.GetRequiredService<Pitako.Modules.MasterPanel.Application.Abstractions.IGlobalSettingRepository>();
+            var protector = scope.ServiceProvider.GetRequiredService<IWhatsAppSecretProtector>();
+            var protectedGlobal = protector.Protect("sk-global-master-test-key");
+            var existingGlobal = await settingRepo.FindByKeyAsync(globalAiKeySetting);
+            if (existingGlobal is null)
+            {
+                await settingRepo.AddAsync(new Pitako.Modules.MasterPanel.Domain.GlobalPlatformSetting(
+                    Guid.NewGuid(), globalAiKeySetting, protectedGlobal, "Test Global Key", true));
+            }
+            else
+            {
+                existingGlobal.UpdateValue(protectedGlobal);
+            }
+            await settingRepo.SaveChangesAsync();
+        }
+
+        try
+        {
+            _externalMockHandler.MockOpenAiToolCallThenReply = ("consultar_categorias", "Boa noite! Sou a Larissa da Burger Gustavo. Como posso te ajudar hoje?");
+            const string phone = "5516991119988";
+            var mediaBeforeGreeting = _externalMockHandler.SentMediaRecords.Count(m => m.Instance == "inst-gustavo");
+
+            var greetRes = await PostSignedWebhookAsync("burger-gustavo", secret, phone, "m-ai-greet", "Oi");
+            Assert.Equal(HttpStatusCode.OK, greetRes.StatusCode);
+            Assert.Equal(mediaBeforeGreeting, _externalMockHandler.SentMediaRecords.Count(m => m.Instance == "inst-gustavo")); // Não despeja cartão PNG 1..6 quando IA ativa!
+            var replyTxt = _externalMockHandler.LastTextSentTo("inst-gustavo")!;
+            Assert.Contains("Larissa", replyTxt);
+            Assert.Contains("Burger Gustavo", replyTxt);
+
+            // 4. Persistência > 1900 chars sem truncamento em AgentConversationState
+            using (var scope = _app.Services.CreateScope())
+            {
+                var settingRepo = scope.ServiceProvider.GetRequiredService<Pitako.Modules.MasterPanel.Application.Abstractions.IGlobalSettingRepository>();
+                var longState = await PitakoWhatsAppSalesAgentService.LoadAgentStateAsync(settingRepo, storeId, phone, CancellationToken.None);
+                longState.PendingAddress = new string('A', 2400);
+                await PitakoWhatsAppSalesAgentService.SaveAgentStateAsync(settingRepo, storeId, phone, longState, DateTimeOffset.UtcNow, CancellationToken.None);
+
+                var reloaded = await PitakoWhatsAppSalesAgentService.LoadAgentStateAsync(settingRepo, storeId, phone, CancellationToken.None);
+                Assert.Equal(2400, reloaded.PendingAddress?.Length);
+            }
+
+            // 5. Worker de inatividade: +5 min envia 1 único follow-up, +7 min NÃO duplica, +22 min encerra conversa e limpa/arquiva
+            var scopeFactory = _app.Services.GetRequiredService<IServiceScopeFactory>();
+            var mediaAndFollowNow = DateTimeOffset.UtcNow.AddMinutes(5);
+            var sweep5 = await WhatsAppInactivityWorkerService.ProcessInactivitySweepAsync(scopeFactory, mediaAndFollowNow, CancellationToken.None);
+            Assert.True(sweep5.FollowUpsSent >= 1);
+            var followMsg = _externalMockHandler.LastTextSentTo("inst-gustavo")!;
+            Assert.Contains("dúvida", followMsg, StringComparison.OrdinalIgnoreCase);
+
+            // Segundo sweep aos +7 min não deve reenviar follow-up para essa conversa
+            var countAfterFirstFollow = _externalMockHandler.SentTexts.Count(x => x.Instance == "inst-gustavo");
+            await WhatsAppInactivityWorkerService.ProcessInactivitySweepAsync(scopeFactory, DateTimeOffset.UtcNow.AddMinutes(7), CancellationToken.None);
+            Assert.Equal(countAfterFirstFollow, _externalMockHandler.SentTexts.Count(x => x.Instance == "inst-gustavo"));
+
+            // Sweep aos +22 min encerra por inatividade
+            var sweep22 = await WhatsAppInactivityWorkerService.ProcessInactivitySweepAsync(scopeFactory, DateTimeOffset.UtcNow.AddMinutes(22), CancellationToken.None);
+            Assert.True(sweep22.SessionsClosed >= 1);
+            Assert.Contains("encerrar", _externalMockHandler.LastTextSentTo("inst-gustavo")!, StringComparison.OrdinalIgnoreCase);
+
+            using (var scope = _app.Services.CreateScope())
+            {
+                scope.ServiceProvider.GetRequiredService<ITenantContextSetter>().SetTenant(storeId, TenantResolutionSource.PublicStoreSlug);
+                var ch = (await scope.ServiceProvider.GetRequiredService<IWhatsAppChannelConfigRepository>().ListAllAsync()).First();
+                var conv = await scope.ServiceProvider.GetRequiredService<IWhatsAppConversationRepository>().FindByCustomerPhoneAsync(ch.Id, phone);
+                Assert.Equal(WhatsAppConversationStatus.Resolved, conv!.Status);
+                Assert.True(conv.IsArchived);
+            }
+
+            // 6. Nova mensagem do cliente após encerramento por inatividade reseta flags e reabre em OpenBot
+            var reopenRes = await PostSignedWebhookAsync("burger-gustavo", secret, phone, "m-ai-reopen", "Oi, voltei!");
+            Assert.Equal(HttpStatusCode.OK, reopenRes.StatusCode);
+            using (var scope = _app.Services.CreateScope())
+            {
+                scope.ServiceProvider.GetRequiredService<ITenantContextSetter>().SetTenant(storeId, TenantResolutionSource.PublicStoreSlug);
+                var settingRepo = scope.ServiceProvider.GetRequiredService<Pitako.Modules.MasterPanel.Application.Abstractions.IGlobalSettingRepository>();
+                var st = await PitakoWhatsAppSalesAgentService.LoadAgentStateAsync(settingRepo, storeId, phone, CancellationToken.None);
+                Assert.False(st.InactivityFollowUpSent);
+                Assert.False(st.InactivityAutoClosed);
+
+                var ch = (await scope.ServiceProvider.GetRequiredService<IWhatsAppChannelConfigRepository>().ListAllAsync()).First();
+                var conv = await scope.ServiceProvider.GetRequiredService<IWhatsAppConversationRepository>().FindByCustomerPhoneAsync(ch.Id, phone);
+                Assert.Equal(WhatsAppConversationStatus.OpenBot, conv!.Status);
+            }
+
+            // 7. Pedido explícito de gerente aciona WaitingHuman
+            var mgrRes = await PostSignedWebhookAsync("burger-gustavo", secret, phone, "m-ai-mgr", "Quero falar com o gerente");
+            Assert.Equal(HttpStatusCode.OK, mgrRes.StatusCode);
+            Assert.Contains("gerente", _externalMockHandler.LastTextSentTo("inst-gustavo")!, StringComparison.OrdinalIgnoreCase);
+            using (var scope = _app.Services.CreateScope())
+            {
+                scope.ServiceProvider.GetRequiredService<ITenantContextSetter>().SetTenant(storeId, TenantResolutionSource.PublicStoreSlug);
+                var ch = (await scope.ServiceProvider.GetRequiredService<IWhatsAppChannelConfigRepository>().ListAllAsync()).First();
+                var conv = await scope.ServiceProvider.GetRequiredService<IWhatsAppConversationRepository>().FindByCustomerPhoneAsync(ch.Id, phone);
+                Assert.Equal(WhatsAppConversationStatus.WaitingHuman, conv!.Status);
+            }
+        }
+        finally
+        {
+            _externalMockHandler.MockOpenAiToolCallThenReply = null;
+            using var scope = _app.Services.CreateScope();
+            scope.ServiceProvider.GetRequiredService<ITenantContextSetter>().SetMasterScope();
+            var settingRepo = scope.ServiceProvider.GetRequiredService<Pitako.Modules.MasterPanel.Application.Abstractions.IGlobalSettingRepository>();
+            var existingGlobal = await settingRepo.FindByKeyAsync(globalAiKeySetting);
+            if (existingGlobal is not null)
+            {
+                existingGlobal.UpdateValue(string.Empty);
+                await settingRepo.SaveChangesAsync();
+            }
+        }
+    }
+
     private sealed class RecordingHttpMessageHandler : HttpMessageHandler
     {
         public record SentMediaRecord(string Instance, string MimeType, string MediaPayload);

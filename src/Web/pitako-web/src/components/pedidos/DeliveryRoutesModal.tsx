@@ -482,6 +482,7 @@ export function DeliveryRoutesModal({
   const [pinnedOrderId, setPinnedOrderId] = useState<string | null>(null);
   const [hoveredRouteId, setHoveredRouteId] = useState<string | null>(null);
   const [pinnedRouteId, setPinnedRouteId] = useState<string | null>(null);
+  const [showAllRouteLines, setShowAllRouteLines] = useState(false);
   const routeGeomFetchRef = useRef<Set<string>>(new Set());
   const autoGeocodeAttemptedRef = useRef<Set<string>>(new Set());
   const realtimeRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -2041,6 +2042,19 @@ export function DeliveryRoutesModal({
                     <option value="READY">Prontos</option>
                     <option value="DISPATCHED">Em Entrega</option>
                   </select>
+                  <button
+                    type="button"
+                    data-testid="toggle-route-lines-btn"
+                    onClick={() => setShowAllRouteLines((v) => !v)}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-extrabold shadow transition ${
+                      showAllRouteLines
+                        ? "border-violet-500 bg-violet-600 text-white"
+                        : "border-slate-300 bg-white text-slate-800 hover:bg-slate-50"
+                    }`}
+                    title="Por padrão, a linha da rota aparece apenas quando você clica em um pedido"
+                  >
+                    {showAllRouteLines ? "Linhas: Todas" : "Linhas: Ao clicar pedido"}
+                  </button>
                   {unmappedCount > 0 && (
                     <button
                       type="button"
@@ -2054,8 +2068,17 @@ export function DeliveryRoutesModal({
                 </div>
 
                 <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="pointer-events-none absolute inset-0 z-10 h-full w-full">
-                  {activeRenderRoutes.length > 0
-                    ? activeRenderRoutes.map((route) => {
+                  {(() => {
+                    const focusedOrderRouteId = pinnedOrderId ? orderAssignmentMap[pinnedOrderId]?.runId ?? null : null;
+                    const focusedRouteTarget = focusedOrderRouteId ?? pinnedRouteId ?? hoveredRouteId;
+                    const pinnedOrderObj = pinnedOrderId ? orderByIdMap[pinnedOrderId] : null;
+
+                    if (activeRenderRoutes.length > 0) {
+                      const visibleRoutes = showAllRouteLines
+                        ? activeRenderRoutes
+                        : activeRenderRoutes.filter((r) => r.runId === focusedRouteTarget);
+
+                      return visibleRoutes.map((route) => {
                         const pathNodes =
                           route.streetPoints && route.streetPoints.length >= 2
                             ? route.streetPoints
@@ -2069,7 +2092,7 @@ export function DeliveryRoutesModal({
                             return `${p.left},${p.top}`;
                           })
                           .join(" ");
-                        const isRouteFocused = hoveredRouteId === route.runId || pinnedRouteId === route.runId;
+                        const isRouteFocused = hoveredRouteId === route.runId || pinnedRouteId === route.runId || focusedOrderRouteId === route.runId;
                         return (
                           <g
                             key={route.runId}
@@ -2105,27 +2128,38 @@ export function DeliveryRoutesModal({
                             <polyline points={pts} fill="none" stroke="transparent" strokeWidth="4.2" />
                           </g>
                         );
-                      })
-                    : generatedRoutes.map((route, rIdx) => {
-                        const originPos = projectToPercent(originLat, originLng);
-                        const pts = [
-                          `${originPos.left},${originPos.top}`,
-                          ...route.stops.map((s) => {
-                            const p = projectToPercent(s.lat, s.lng);
-                            return `${p.left},${p.top}`;
-                          })
-                        ].join(" ");
-                        return (
-                          <polyline
-                            key={rIdx}
-                            points={pts}
-                            fill="none"
-                            stroke={route.color}
-                            strokeWidth="1.2"
-                            strokeDasharray="2 1"
-                          />
+                      });
+                    }
+
+                    const visibleGenerated = showAllRouteLines
+                      ? generatedRoutes
+                      : generatedRoutes.filter(
+                          (route) =>
+                            pinnedOrderObj &&
+                            route.stops.some((s) => s.orderNumber === pinnedOrderObj.orderNumber)
                         );
-                      })}
+
+                    return visibleGenerated.map((route, rIdx) => {
+                      const originPos = projectToPercent(originLat, originLng);
+                      const pts = [
+                        `${originPos.left},${originPos.top}`,
+                        ...route.stops.map((s) => {
+                          const p = projectToPercent(s.lat, s.lng);
+                          return `${p.left},${p.top}`;
+                        })
+                      ].join(" ");
+                      return (
+                        <polyline
+                          key={rIdx}
+                          points={pts}
+                          fill="none"
+                          stroke={route.color}
+                          strokeWidth="1.2"
+                          strokeDasharray="2 1"
+                        />
+                      );
+                    });
+                  })()}
                 </svg>
 
                 {/* Tooltip flutuante de Rota ao passar o mouse ou tocar */}
@@ -2692,18 +2726,27 @@ export function DeliveryRoutesModal({
                       return (
                         <div
                           key={order.id}
-                          className={`flex items-start justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
-                            inRun
-                              ? "border-violet-500/30 bg-violet-950/30 opacity-70"
-                              : "border-white/10 bg-white/5 hover:bg-white/10"
+                          onClick={() => {
+                            if (inRun) setPinnedOrderId((prev) => (prev === order.id ? null : order.id));
+                          }}
+                          className={`flex items-start justify-between gap-2 rounded-lg border px-3 py-2 text-xs transition ${
+                            pinnedOrderId === order.id
+                              ? "border-amber-400 bg-amber-500/15 ring-1 ring-amber-400/50"
+                              : inRun
+                                ? "cursor-pointer border-violet-500/30 bg-violet-950/30 hover:bg-violet-950/50"
+                                : "border-white/10 bg-white/5 hover:bg-white/10"
                           }`}
                         >
-                          <label className={`flex flex-1 items-start gap-2 ${inRun ? "cursor-not-allowed" : "cursor-pointer"}`}>
+                          <label className={`flex flex-1 items-start gap-2 ${inRun ? "cursor-pointer" : "cursor-pointer"}`}>
                             <input
                               type="checkbox"
                               disabled={inRun}
                               checked={checked}
-                              onChange={() => toggleOne(order.id)}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={() => {
+                                toggleOne(order.id);
+                                setPinnedOrderId((prev) => (prev === order.id ? null : order.id));
+                              }}
                               className="mt-0.5 h-3.5 w-3.5 rounded accent-violet-500"
                             />
                             <div>

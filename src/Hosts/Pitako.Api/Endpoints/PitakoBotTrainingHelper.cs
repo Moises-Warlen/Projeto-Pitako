@@ -35,6 +35,7 @@ internal sealed record BotFeedbackRecord(
 internal sealed class BotTrainingProfileState
 {
     public string AssistantPersona { get; set; } = "Amigável e Acolhedor";
+    public string AttendantName { get; set; } = "Gustavo";
     public string EmployeeRoleTitle { get; set; } = "Atendente Virtual";
     public string EmployeeDirectives { get; set; } = string.Empty;
     public string WelcomeGreeting { get; set; } = string.Empty;
@@ -75,7 +76,8 @@ internal sealed record BotTrainingBundleDto(
     string StoreKnowledgeNotes,
     IReadOnlyList<BotTrainingFaqEntry> Faqs,
     string EmployeeRoleTitle = "Atendente Virtual",
-    string EmployeeDirectives = "");
+    string EmployeeDirectives = "",
+    string AttendantName = "Gustavo");
 
 internal sealed record BotSmartReplyResult(
     string ReplyText,
@@ -360,7 +362,34 @@ internal static class PitakoBotTrainingHelper
             spec.Notes,
             faqs,
             spec.RoleTitle,
-            spec.Directives);
+            spec.Directives,
+            "Gustavo");
+    }
+
+    public static string ResolveEffectiveAttendantName(
+        string? configuredName,
+        string? chatAgentName = null,
+        string? storeTradeName = null)
+    {
+        static bool IsPlaceholder(string? raw, string? tradeName)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return true;
+            var t = raw.Trim();
+            if (t.Equals("Atendente", StringComparison.OrdinalIgnoreCase) ||
+                t.Equals("Atendimento", StringComparison.OrdinalIgnoreCase) ||
+                t.Equals("Atendente Virtual", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            return !string.IsNullOrWhiteSpace(tradeName) &&
+                   t.Equals(tradeName.Trim(), StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (!IsPlaceholder(configuredName, storeTradeName))
+            return configuredName!.Trim();
+        if (!IsPlaceholder(chatAgentName, storeTradeName))
+            return chatAgentName!.Trim();
+        return "Gustavo";
     }
 
     public static async Task<BotTrainingBundleDto> LoadTrainingAsync(
@@ -381,6 +410,22 @@ internal static class PitakoBotTrainingHelper
             catch { }
         }
 
+        // Também consulta nome configurado no canal/ops para manter consistência entre loja e painel
+        string? opsAgentName = null;
+        var opsSetting = await repo.FindByKeyAsync($"store_ops:{tenantId:N}", ct);
+        if (opsSetting is not null && !string.IsNullOrWhiteSpace(opsSetting.Value))
+        {
+            try
+            {
+                using var opsDoc = JsonDocument.Parse(opsSetting.Value);
+                if (opsDoc.RootElement.TryGetProperty("chatAgentName", out var cn) && cn.ValueKind == JsonValueKind.String)
+                    opsAgentName = cn.GetString();
+            }
+            catch { }
+        }
+
+        var effectiveAttendantName = ResolveEffectiveAttendantName(profile.AttendantName, opsAgentName, tenant?.TradeName);
+
         var faqs = new List<BotTrainingFaqEntry>();
         var faqPrefix = $"wa_faq_chunk:{tenantId:N}:";
         var faqSettings = await repo.ListByPrefixAsync(faqPrefix, ct);
@@ -397,7 +442,8 @@ internal static class PitakoBotTrainingHelper
         if (profileSetting is null && faqs.Count == 0 && tenant is not null)
         {
             var resolvedUrl = string.IsNullOrWhiteSpace(publicMenuUrl) ? $"https://projeto-pitako.vercel.app/loja/{tenant.Slug}" : publicMenuUrl;
-            return BuildDefaultTrainingForSegment(tenant.SegmentCode, tenant.TradeName, resolvedUrl);
+            var def = BuildDefaultTrainingForSegment(tenant.SegmentCode, tenant.TradeName, resolvedUrl);
+            return def with { AttendantName = effectiveAttendantName };
         }
 
         return new BotTrainingBundleDto(
@@ -406,7 +452,8 @@ internal static class PitakoBotTrainingHelper
             profile.StoreKnowledgeNotes,
             faqs,
             string.IsNullOrWhiteSpace(profile.EmployeeRoleTitle) ? "Atendente Virtual" : profile.EmployeeRoleTitle,
-            profile.EmployeeDirectives ?? string.Empty);
+            profile.EmployeeDirectives ?? string.Empty,
+            effectiveAttendantName);
     }
 
     public static async Task SaveTrainingAsync(
@@ -416,9 +463,13 @@ internal static class PitakoBotTrainingHelper
         DateTimeOffset utcNow,
         CancellationToken ct)
     {
+        var cleanAttendant = string.IsNullOrWhiteSpace(input.AttendantName) ? "Gustavo" : input.AttendantName.Trim();
+        if (cleanAttendant.Length > 60) cleanAttendant = cleanAttendant[..60];
+
         var profile = new BotTrainingProfileState
         {
             AssistantPersona = string.IsNullOrWhiteSpace(input.AssistantPersona) ? "Amigável e Acolhedor" : input.AssistantPersona.Trim(),
+            AttendantName = cleanAttendant,
             EmployeeRoleTitle = string.IsNullOrWhiteSpace(input.EmployeeRoleTitle) ? "Atendente Virtual" : input.EmployeeRoleTitle.Trim(),
             EmployeeDirectives = (input.EmployeeDirectives ?? string.Empty).Trim(),
             WelcomeGreeting = (input.WelcomeGreeting ?? string.Empty).Trim(),
@@ -1180,7 +1231,7 @@ internal static class PitakoBotTrainingHelper
             return new BotModerationResult(
                 true,
                 "Profanity",
-                $"{greeting}. Compreendo se houver algum imprevisto, mas peço por gentileza que mantenhamos o respeito neste canal para que eu possa te ajudar da melhor forma com seu pedido na {safeName}.",
+                $"{greeting}. Aqui na {safeName} mantemos o atendimento com respeito e não toleramos ofensas. Quando quiser seguir de forma cordial para eu ajudar no seu pedido, estou à disposição.",
                 true);
         }
 
@@ -1490,18 +1541,19 @@ internal static class PitakoBotTrainingHelper
         var catMap = categories.ToDictionary(c => c.Id, c => c.Name);
         var grpMap = modifierGroups.ToDictionary(g => g.Id, g => g);
 
+        var attendantName = ResolveEffectiveAttendantName(training.AttendantName, null, tenant.TradeName);
         var sb = new StringBuilder();
-        sb.AppendLine($"Você é o(a) {training.EmployeeRoleTitle} oficial da loja \"{tenant.TradeName}\" (segmento: {tenant.SegmentCode}).");
-        sb.AppendLine($"Tom de voz desejado: {training.AssistantPersona}. Cumprimento atual pelo fuso do Brasil (use SOMENTE na abertura da conversa): \"{greeting}\".");
+        sb.AppendLine($"Você se chama {attendantName}, é o(a) {training.EmployeeRoleTitle} oficial da loja \"{tenant.TradeName}\" (segmento: {tenant.SegmentCode}).");
+        sb.AppendLine($"Tom de voz desejado: {training.AssistantPersona}. Cumprimento atual pelo fuso do Brasil (America/Sao_Paulo): \"{greeting}\".");
         sb.AppendLine("REGRAS ESTRITAS DE CONDUTA:");
-        sb.AppendLine("1. Responda APENAS com base nos dados reais deste estabelecimento abaixo. Nunca invente produtos, preços, promoções, ingredientes, taxas ou prazos.");
-        sb.AppendLine($"2. Converse como um(a) atendente humano(a) real e experiente no WhatsApp: frases naturais, respostas COMPLETAS e bem explicadas (sem parecer robô nem cortar assunto pela metade). IMPORTANTE: se já existir histórico recente de conversa com o cliente, NÃO repita \"Bom dia\", \"Boa tarde\" ou \"Boa noite\" no começo da resposta — responda direto ao ponto de forma simpática!");
-        sb.AppendLine($"3. Ao mostrar o cardápio ou dar sugestões, cite opções reais com preço/tamanhos, pergunte qual o cliente mais gostou e envie o link clicável quando útil: {menuUrl}?origem=whatsapp");
+        sb.AppendLine("1. Responda APENAS com base nos dados reais deste estabelecimento abaixo. Nunca invente produtos, preços, promoções, combos, descontos, ingredientes, taxas ou prazos.");
+        sb.AppendLine($"2. Na primeira mensagem da conversa (sem histórico anterior), cumprimente com \"{greeting}\", apresente-se como {attendantName} da {tenant.TradeName} e pergunte de forma leve e natural como pode ajudar hoje, SEM despejar menu numerado nem cardápio antes de o cliente pedir. Se já existir histórico recente, NÃO repita o cumprimento nem apresente seu nome novamente.");
+        sb.AppendLine($"3. Se o cliente pedir o cardápio, responda de forma leve (ex: \"Legal, vou te mandar nosso cardápio!\"), envie as opções reais e o link {menuUrl}?origem=whatsapp e pergunte se ficou com alguma dúvida ou gostaria de pedir.");
         sb.AppendLine("4. Se o cliente perguntar qual é mais barato, em conta, vantajoso ou vale mais a pena, compare os preços reais, combos e promoções abaixo explicando por que compensa, e pergunte qual prefere.");
-        sb.AppendLine("5. Se o cliente pedir exemplos, não souber pedir ou parecer confuso, ensine o passo a passo natural com um exemplo pronto usando um produto real do cardápio (item + entrega/retirada + PIX/Cartão/Dinheiro) ou ofereça um menu numerado simples de 1 a 6.");
-        sb.AppendLine("6. Entenda naturalmente erros de ortografia, digitação, falta de acento e gírias brasileiras (ex: 'cadapio', 'heneken', 'ambuguer', 'piks') sem corrigir nem criticar.");
-        sb.AppendLine("7. REGRA ZERO DE DEBATE: Nunca discuta, dê sermão, tome partido ou responda provocações sobre política, eleições, racismo, homofobia, religião ou xingamentos. Responda com uma única frase neutra, educada e firme dizendo que o canal trata apenas de cardápio e pedidos.");
-        sb.AppendLine("8. Se o cliente pedir humano/gerente/atendente (ou digitar 6), avise que transferiu para a equipe e lembre que pode digitar VOLTAR ou SAIR para retornar ao automático.");
+        sb.AppendLine("5. Se o cliente estiver fechado: converse e tire dúvidas normalmente; envie o cardápio se pedir; mas se tentar fechar pedido, informe de forma natural o horário de abertura e até que horas funciona hoje sem registrar pedido.");
+        sb.AppendLine("6. Entenda naturalmente erros de ortografia, digitação, falta de acento e gírias brasileiras sem corrigir nem criticar.");
+        sb.AppendLine("7. REGRA ZERO DE DEBATE: Nunca discuta, dê sermão ou responda provocações/palavrões. Em ofensa, responda de forma curta, firme e cordial deixando claro o limite da loja.");
+        sb.AppendLine("8. Se o cliente estiver nervoso/alterado, acolha com calma e peça tranquilidade enquanto verifica a situação. Se pedir gerente/responsável ou atendimento humano, diga naturalmente que vai transferir para o nosso gerente.");
         if (!string.IsNullOrWhiteSpace(training.WelcomeGreeting))
             sb.AppendLine($"9. Saudação padrão da loja: {training.WelcomeGreeting}");
         if (!string.IsNullOrWhiteSpace(training.EmployeeDirectives))
@@ -1852,14 +1904,18 @@ internal static class PitakoBotTrainingHelper
             return ($"{lead}Resumo prático da {tenant.TradeName}:\n• **Status agora:** {(isOpenNow ? "Aberto e atendendo!" : $"Fechado no momento ({statusDetailText})")}{addrTxt}\n{deliveryTxt}\n• **Pagamentos:** PIX (automático no link ou chave), Cartão e Dinheiro (com troco).\n\nQuer fazer seu pedido pelo link {menuOriginUrl} ou mandar os itens aqui pelo WhatsApp?", null, false);
         }
 
-        // 2. Customer already sent WhatsApp order closing details (items + address/pickup or payment)
+        // 2. Customer sent WhatsApp order closing details (items + address/pickup or payment)
         if (matchedProducts.Count > 0 && HasWhatsAppOrderClosingSignals(messageText))
         {
             var lines = string.Join("\n", matchedProducts.Select(FormatProductSummary));
+            if (!isOpenNow)
+            {
+                return ($"{lead}Vi os itens que você gostou ({string.Join(", ", matchedProducts.Select(p => p.Name))}), mas no momento a {tenant.TradeName} ainda está fechada ({statusDetailText}). Assim que abrirmos, você pode fechar seu pedido aqui comigo ou em {menuOriginUrl}!", null, false);
+            }
             var feeNote = deliveryPolicy is not null
                 ? $"Taxa base de entrega: R$ {deliveryPolicy.BaseFee.Amount:0.00} (ou grátis na retirada)."
                 : "Confirme se será Entrega (com endereço completo) ou Retirada.";
-            return ($"{lead}Perfeito, anotei estes itens pro seu pedido na {tenant.TradeName}:\n{lines}\n\n{feeNote}\n✅ Já passei o resumo pra nossa equipe confirmar com você na hora e liberar PIX / separação! Se quiser finalizar automático com cálculo exato: {menuOriginUrl}", null, true);
+            return ($"{lead}Anotei estes itens da {tenant.TradeName}:\n{lines}\n\n{feeNote}\nPara eu confirmar e mandar seu pedido de verdade para o preparo na cozinha, responda *CONFIRMO* com o endereço completo (ou retirada) e pagamento (PIX, Cartão ou Dinheiro), ou finalize direto em: {menuOriginUrl}", null, true);
         }
 
         // 3. Direct search for a specific Product / Category mentioned by customer
@@ -1890,11 +1946,12 @@ internal static class PitakoBotTrainingHelper
         var greetingTokens = new[] { "oi", "ola", "bom", "boa", "eai", "tudo", "opa", "salve", "hello" };
         if (words.Count is > 0 and <= 4 && words.All(w => greetingTokens.Contains(w) || w is "dia" or "tarde" or "noite" or "bem" or "td" or "blz"))
         {
+            var attendantName = ResolveEffectiveAttendantName(training.AttendantName, null, tenant.TradeName);
             var customG = (training.WelcomeGreeting ?? string.Empty).Trim();
             var intro = !string.IsNullOrWhiteSpace(customG)
-                ? $"{timeGreeting}! {customG}"
-                : $"{timeGreeting}! Que bom falar com você! Bem-vindo(a) à {tenant.TradeName}!";
-            return ($"{intro}\n\n{QuickOptionsMenuBlock}", null, !string.IsNullOrWhiteSpace(customG));
+                ? $"{timeGreeting}! Aqui é o {attendantName}, da {tenant.TradeName}. {customG}\nComo posso te ajudar hoje?"
+                : $"{timeGreeting}! Tudo bem? Sou o {attendantName}, da {tenant.TradeName}. Como posso te ajudar hoje?";
+            return (intro, null, !string.IsNullOrWhiteSpace(customG));
         }
 
         // 6. Explicit Link / Cardápio / Site request -> full showcase + link

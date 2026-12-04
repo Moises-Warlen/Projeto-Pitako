@@ -101,10 +101,26 @@ public sealed class PitakoWhatsAppSalesAgentService(
 
         var ctx = await BuildTurnContextAsync(request, ct);
 
+        // Sempre reseta os timers/flags de inatividade ao receber nova mensagem do cliente
+        ctx.State.InactivityFollowUpSent = false;
+        ctx.State.InactivityFollowUpSentAtUtc = null;
+        ctx.State.InactivityAutoClosed = false;
+        ctx.State.InactivityAutoClosedAtUtc = null;
+        ctx.State.LastCustomerMessageAtUtc = ctx.UtcNow;
+
+        var todaySpYmd = ConvertToBrazilTime(ctx.UtcNow).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        if (ctx.IsOpenNow || !string.Equals(ctx.State.ClosedNoticeDateYmd, todaySpYmd, StringComparison.Ordinal))
+        {
+            ctx.State.ClosedNoticeSent = false;
+            ctx.State.ClosedNoticeDateYmd = null;
+        }
+
         var menuLink = $"{ctx.MenuUrl}?origem=whatsapp";
         var moderation = PitakoBotTrainingHelper.EvaluateMessageModeration(request.MessageText, request.Tenant.TradeName, menuLink, clock.UtcNow);
         if (moderation.Triggered)
         {
+            ctx.State.LastAgentReplyAtUtc = ctx.UtcNow;
+            await SaveAgentStateAsync(ctx, ct);
             return new SalesAgentTurnResult(
                 moderation.NeutralReply,
                 false,
@@ -114,10 +130,37 @@ public sealed class PitakoWhatsAppSalesAgentService(
                 Array.Empty<string>());
         }
 
-        // Roteamento determinístico antes da IA livre: saudação inicial com cartão PNG + opções 1..6 e 0 (voltar ao menu)
-        var deterministicMenuReply = await TryHandleDeterministicMenuRoutingAsync(ctx, ct);
+        // Resolvemos a chave efetiva antes para decidir se a IA assume a abertura conversacional natural
+        var apiKey = await PitakoBotTrainingHelper.ResolveEffectiveAiKeyAsync(settingRepo, secretProtector, configuration, request.Tenant.Id, ct);
+        var hasEffectiveAi = !string.IsNullOrWhiteSpace(apiKey);
+
+        // Pedido explícito de gerente/responsável/humano -> transbordo imediato pausando o bot
+        if (IsExplicitManagerOrHumanRequest(request.MessageText))
+        {
+            ToolRequestHumanHandoff(ctx, JsonSerializer.SerializeToElement(new { motivo = "Cliente solicitou gerente / atendente humano" }));
+            ctx.State.GreetedInSession = true;
+            ctx.State.LastAgentReplyAtUtc = ctx.UtcNow;
+            await SaveAgentStateAsync(ctx, ct);
+            var transferReply = PitakoBotTrainingHelper.NormalizeSearchText(request.MessageText).Contains("gerente", StringComparison.Ordinal) ||
+                                PitakoBotTrainingHelper.NormalizeSearchText(request.MessageText).Contains("responsavel", StringComparison.Ordinal)
+                ? $"Claro! Vou transferir você para o nosso gerente agora mesmo aqui na *{ctx.Tenant.TradeName}*. Só um instante que já vão falar com você!\n\n_(Se quiser voltar ao autoatendimento a qualquer momento, digite *0* ou *VOLTAR*.)_"
+                : $"Perfeito! Vou transferir você para um atendente da *{ctx.Tenant.TradeName}* agora mesmo. Em instantes alguém continua por aqui com você!\n\n_(Se quiser voltar ao autoatendimento, digite *0* ou *VOLTAR*.)_";
+            return new SalesAgentTurnResult(
+                transferReply,
+                false,
+                "Transbordo Humano",
+                true,
+                ctx.CreatedOrderNumber,
+                ctx.SentImageUrls);
+        }
+
+        // Roteamento determinístico antes da IA livre: opções explícitas 1..6 e 0;
+        // saudações naturais só entram no cartão 1..6 quando NÃO há IA ativa (preservando abertura natural com IA)
+        var deterministicMenuReply = await TryHandleDeterministicMenuRoutingAsync(ctx, hasEffectiveAi, ct);
         if (!string.IsNullOrWhiteSpace(deterministicMenuReply))
         {
+            ctx.State.GreetedInSession = true;
+            ctx.State.LastAgentReplyAtUtc = ctx.UtcNow;
             await SaveAgentStateAsync(ctx, ct);
             var deterministicLabel = ctx.RequestedHumanHandoff
                 ? "Transbordo Humano"
@@ -134,17 +177,17 @@ public sealed class PitakoWhatsAppSalesAgentService(
                 ctx.RequestedSessionClose);
         }
 
-        var apiKey = await PitakoBotTrainingHelper.ResolveEffectiveAiKeyAsync(settingRepo, secretProtector, configuration, request.Tenant.Id, ct);
-        if (!string.IsNullOrWhiteSpace(apiKey) &&
+        if (hasEffectiveAi &&
             PitakoWhatsAppMediaAndSecurityHelper.TryConsumeAiRateSlot(request.Tenant.Id, clock.UtcNow))
         {
-            var (ok, reply, provider) = await RunExternalLlmLoopAsync(ctx, apiKey.Trim(), ct);
+            var (ok, reply, provider) = await RunExternalLlmLoopAsync(ctx, apiKey!.Trim(), ct);
             if (ok && !string.IsNullOrWhiteSpace(reply))
             {
                 var snapshot = BuildGroundingSnapshot(ctx);
                 var validation = AiGroundingValidator.ValidateResponse(snapshot, reply);
                 if (validation.IsSuccess)
                 {
+                    MarkTurnCompletionFlags(ctx, reply, todaySpYmd);
                     await SaveAgentStateAsync(ctx, ct);
                     return new SalesAgentTurnResult(
                         reply.Trim(),
@@ -164,6 +207,7 @@ public sealed class PitakoWhatsAppSalesAgentService(
 
         // Fallback determinístico completo usando exatamente os mesmos serviços reais do PITAKO
         var localReply = await RunLocalSalesFallbackAsync(ctx, ct);
+        MarkTurnCompletionFlags(ctx, localReply, todaySpYmd);
         await SaveAgentStateAsync(ctx, ct);
         var engineLabel = ctx.RequestedHumanHandoff
             ? "Transbordo Humano"
@@ -237,7 +281,9 @@ public sealed class PitakoWhatsAppSalesAgentService(
         var cartRes = await cartService.GetOrCreateCartAsync(cartSessionKey, phoneDigits, ct);
         var cart = cartRes.IsSuccess ? cartRes.Value : null;
 
-        var agentState = await LoadAgentStateAsync(tenant.Id, phoneDigits, ct);
+        var agentState = await LoadAgentStateAsync(settingRepo, tenant.Id, phoneDigits, ct);
+        var attendantName = PitakoBotTrainingHelper.ResolveEffectiveAttendantName(training.AttendantName, null, tenant.TradeName);
+        var isKnownReturning = customerOrders.Count > 0 || agentState.HasPriorCompletedSession;
 
         return new TurnContext(
             request,
@@ -246,6 +292,8 @@ public sealed class PitakoWhatsAppSalesAgentService(
             menuUrl,
             utcNow,
             training,
+            attendantName,
+            isKnownReturning,
             pub,
             opStatus.Schedule,
             isOpenEffective,
@@ -269,10 +317,14 @@ public sealed class PitakoWhatsAppSalesAgentService(
             agentState);
     }
 
-    private async Task<AgentConversationState> LoadAgentStateAsync(Guid tenantId, string phoneDigits, CancellationToken ct)
+    public static async Task<AgentConversationState> LoadAgentStateAsync(
+        IGlobalSettingRepository repo,
+        Guid tenantId,
+        string phoneDigits,
+        CancellationToken ct)
     {
         var key = $"wa_agent_state:{tenantId:N}:{phoneDigits}";
-        var existing = await settingRepo.FindByKeyAsync(key, ct);
+        var existing = await repo.FindByKeyAsync(key, ct);
         if (existing is not null && !string.IsNullOrWhiteSpace(existing.Value))
         {
             try
@@ -286,28 +338,37 @@ public sealed class PitakoWhatsAppSalesAgentService(
         return new AgentConversationState();
     }
 
-    private async Task SaveAgentStateAsync(TurnContext ctx, CancellationToken ct)
+    public static async Task SaveAgentStateAsync(
+        IGlobalSettingRepository repo,
+        Guid tenantId,
+        string phoneDigits,
+        AgentConversationState state,
+        DateTimeOffset utcNow,
+        CancellationToken ct)
     {
         try
         {
-            var key = $"wa_agent_state:{ctx.Tenant.Id:N}:{ctx.PhoneDigits}";
-            var json = JsonSerializer.Serialize(ctx.State, JsonOpts);
-            if (json.Length > 1900) json = json[..1900];
-            var existing = await settingRepo.FindByKeyAsync(key, ct);
+            var key = $"wa_agent_state:{tenantId:N}:{phoneDigits}";
+            var json = JsonSerializer.Serialize(state, JsonOpts);
+            var existing = await repo.FindByKeyAsync(key, ct);
             if (existing is null)
             {
-                var item = new GlobalPlatformSetting(Guid.NewGuid(), key, json, $"Estado vendedor WA {ctx.Tenant.Id:N}", true);
-                item.SetCreatedAudit(ctx.UtcNow);
-                await settingRepo.AddAsync(item, ct);
+                var item = new GlobalPlatformSetting(Guid.NewGuid(), key, json, $"Estado vendedor WA {tenantId:N}", true);
+                item.SetCreatedAudit(utcNow);
+                await repo.AddAsync(item, ct);
             }
             else
             {
                 existing.UpdateValue(json);
+                existing.SetUpdatedAudit(utcNow);
             }
-            await settingRepo.SaveChangesAsync(ct);
+            await repo.SaveChangesAsync(ct);
         }
         catch { }
     }
+
+    private Task SaveAgentStateAsync(TurnContext ctx, CancellationToken ct) =>
+        SaveAgentStateAsync(settingRepo, ctx.Tenant.Id, ctx.PhoneDigits, ctx.State, ctx.UtcNow, ct);
 
     private async Task<(bool Ok, string? Reply, string Provider)> RunExternalLlmLoopAsync(
         TurnContext ctx,
@@ -344,7 +405,7 @@ public sealed class PitakoWhatsAppSalesAgentService(
             messages.Add(new
             {
                 role = "user",
-                content = "Histórico recente da conversa:\n" + string.Join("\n", ctx.Request.RecentHistoryLines.TakeLast(6))
+                content = "Histórico recente da conversa:\n" + string.Join("\n", ctx.Request.RecentHistoryLines.TakeLast(18))
             });
             messages.Add(new { role = "assistant", content = "Entendido, vou manter o contexto sem repetir cumprimentos desnecessários." });
         }
@@ -420,7 +481,7 @@ public sealed class PitakoWhatsAppSalesAgentService(
         CancellationToken ct)
     {
         var userPrompt = ctx.Request.RecentHistoryLines.Count > 0
-            ? $"Histórico recente:\n{string.Join("\n", ctx.Request.RecentHistoryLines.TakeLast(6))}\n\nMensagem atual do cliente: {ctx.Request.MessageText.Trim()}"
+            ? $"Histórico recente:\n{string.Join("\n", ctx.Request.RecentHistoryLines.TakeLast(18))}\n\nMensagem atual do cliente: {ctx.Request.MessageText.Trim()}"
             : ctx.Request.MessageText.Trim();
 
         var contents = new List<object>
@@ -564,6 +625,10 @@ public sealed class PitakoWhatsAppSalesAgentService(
 
     private object ToolGetCategories(TurnContext ctx)
     {
+        ctx.State.ViewedMenuInSession = true;
+        ctx.State.MenuViewedAtUtc ??= ctx.UtcNow;
+
+        var (todayWindow, weeklySummary, _) = BuildScheduleSummary(ctx);
         var cats = ctx.Categories.Select(c => new
         {
             id = c.Id,
@@ -575,12 +640,19 @@ public sealed class PitakoWhatsAppSalesAgentService(
         return new
         {
             loja = ctx.Tenant.TradeName,
+            enderecoLoja = ctx.Tenant.Address,
+            atendente = ctx.AttendantName,
             segmento = ctx.Tenant.SegmentCode,
             abertaAgora = ctx.IsOpenNow,
             horarioDetalhes = ctx.StatusDetail,
+            horarioHoje = todayWindow,
+            funcionamentoSemanal = weeklySummary,
             categorias = cats,
             possuiMonteSeuAcai = ctx.AcaiCupSizes.Count > 0,
             tamanhosAcai = ctx.AcaiCupSizes.OrderBy(c => c.DisplayOrder).Select(c => new { c.Id, c.Name, c.VolumeMl, preco = c.BasePrice.Amount, gratisInclusos = c.FreeToppingsLimit }),
+            combos = ctx.Combos.Take(8).Select(c => new { c.Id, c.Name, c.Description, preco = c.ComboPrice.Amount }),
+            promocoes = ctx.Promotions.Take(6).Select(pr => new { pr.Name, tipo = pr.DiscountType.ToString(), valor = pr.DiscountValue }),
+            cuponsAtivos = ctx.Coupons.Take(6).Select(c => new { c.Code, minimoPedido = c.MinimumOrderAmount.Amount }),
             combosAtivos = ctx.Combos.Count,
             promocoesAtivas = ctx.Promotions.Count
         };
@@ -588,6 +660,9 @@ public sealed class PitakoWhatsAppSalesAgentService(
 
     private object ToolSearchProducts(TurnContext ctx, JsonElement args)
     {
+        ctx.State.ViewedMenuInSession = true;
+        ctx.State.MenuViewedAtUtc ??= ctx.UtcNow;
+
         var categoria = GetStr(args, "categoria");
         var busca = GetStr(args, "busca");
         var apenasPromos = GetBool(args, "apenas_promocoes");
@@ -1205,7 +1280,19 @@ public sealed class PitakoWhatsAppSalesAgentService(
         }
 
         if (!ctx.IsOpenNow)
-            return new { pedidoCriado = false, erro = $"A loja {ctx.Tenant.TradeName} encontra-se fechada no momento ({ctx.StatusDetail}). Não é possível finalizar pedidos agora." };
+        {
+            var (todayWindow, _, nextOpen) = BuildScheduleSummary(ctx);
+            ctx.State.ClosedNoticeSent = true;
+            ctx.State.ClosedNoticeDateYmd = ConvertToBrazilTime(ctx.UtcNow).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            return new
+            {
+                pedidoCriado = false,
+                lojaFechada = true,
+                horarioHoje = todayWindow,
+                proximaAbertura = nextOpen,
+                erro = $"No momento a {ctx.Tenant.TradeName} ainda não está aberta ({todayWindow}). {nextOpen} Por isso ainda não dá para enviar o pedido para a cozinha agora."
+            };
+        }
 
         var cart = (await cartService.GetOrCreateCartAsync(ctx.CartSessionKey, ctx.PhoneDigits, ct)).Value;
         if (cart.Items.Count == 0)
@@ -1219,6 +1306,11 @@ public sealed class PitakoWhatsAppSalesAgentService(
         var neighborhood = GetStr(args, "bairro") ?? ctx.State.PendingNeighborhood;
         var zip = NormalizeDigits(GetStr(args, "cep") ?? ctx.State.PendingZipCode);
         var paymentMethod = GetStr(args, "forma_pagamento") ?? ctx.State.PendingPaymentMethod ?? "PIX";
+        var trocoPara = GetDec(args, "troco_para") ?? ctx.State.PendingChangeForAmount;
+        if (paymentMethod.Contains("dinheiro", StringComparison.OrdinalIgnoreCase) && trocoPara is > 0m)
+        {
+            paymentMethod = $"Dinheiro (troco para R$ {trocoPara.Value.ToString("0.00", PtBr)})";
+        }
         var customerName = GetStr(args, "cliente_nome");
         if (string.IsNullOrWhiteSpace(customerName))
             customerName = string.IsNullOrWhiteSpace(ctx.Request.CustomerName) ? $"Cliente WhatsApp {ctx.PhoneDigits}" : ctx.Request.CustomerName;
@@ -1291,8 +1383,10 @@ public sealed class PitakoWhatsAppSalesAgentService(
         ctx.State.PendingNeighborhood = null;
         ctx.State.PendingZipCode = null;
         ctx.State.PendingPaymentMethod = null;
+        ctx.State.PendingChangeForAmount = null;
         ctx.State.LastOrderNumber = order.OrderNumber;
         ctx.State.LastOrderCreatedAtUtc = ctx.UtcNow;
+        ctx.State.HasPriorCompletedSession = true;
 
         await catalogService.ValidateAndDecrementCatalogStockAsync(stockItems, ct);
         await cartService.ClearCartAsync(ctx.CartSessionKey, ct);
@@ -1368,7 +1462,7 @@ public sealed class PitakoWhatsAppSalesAgentService(
 
     // ==================== MENU VISUAL INTERATIVO (PNG + OPÇÕES 1..6 E 0) ====================
 
-    private async Task<string?> TryHandleDeterministicMenuRoutingAsync(TurnContext ctx, CancellationToken ct)
+    private async Task<string?> TryHandleDeterministicMenuRoutingAsync(TurnContext ctx, bool hasEffectiveAi, CancellationToken ct)
     {
         var msg = ctx.Request.MessageText.Trim();
         var norm = PitakoBotTrainingHelper.NormalizeSearchText(msg);
@@ -1384,11 +1478,13 @@ public sealed class PitakoWhatsAppSalesAgentService(
         {
             ctx.State.PendingVariationProductId = null;
             ctx.State.AwaitingOrderConfirmation = false;
+            ctx.State.ViewedMenuInSession = true;
+            ctx.State.MenuViewedAtUtc ??= ctx.UtcNow;
             await DispatchMenuCardPngAsync(ctx, ct);
             var customG = (ctx.Training.WelcomeGreeting ?? string.Empty).Trim();
             var intro = !string.IsNullOrWhiteSpace(customG)
-                ? $"{greeting}! {customG}\nVocê retornou para o atendimento automático da *{ctx.Tenant.TradeName}*."
-                : $"{greeting}! Você está no atendimento automático da *{ctx.Tenant.TradeName}*.";
+                ? $"{greeting}! Aqui é o {ctx.AttendantName}. Você retornou para o atendimento automático da *{ctx.Tenant.TradeName}*! {customG}"
+                : $"{greeting}! Aqui é o {ctx.AttendantName}. Você retornou para o atendimento automático da *{ctx.Tenant.TradeName}*.";
             return $"{intro}\n\n📲 *Cardápio Digital:* {menuLink}\n\nEscolha uma opção de *1 a 6* no cartão acima ou me diga o que deseja pedir! _(Digite *0* a qualquer momento para voltar ao menu.)_";
         }
 
@@ -1396,20 +1492,25 @@ public sealed class PitakoWhatsAppSalesAgentService(
         if (ctx.State.PendingVariationProductId.HasValue && int.TryParse(norm, out _))
             return null;
 
-        // Saudação pura ("oi", "olá", "bom dia", "boa tarde", "boa noite") -> envia Cartão Visual PNG
+        // Saudação pura ("oi", "olá", "bom dia", "boa tarde", "boa noite"):
+        // Quando a IA estiver ativa, NÃO intercepta — deixa o agente conversacional responder naturalmente como {nome_atendente} da {nome_loja}!
         var greetingTokens = new HashSet<string>(["oi", "ola", "bom", "boa", "eai", "tudo", "opa", "salve", "hello"], StringComparer.Ordinal);
         var fillerTokens = new HashSet<string>(["dia", "tarde", "noite", "bem", "td", "blz", "joia"], StringComparer.Ordinal);
         var isPureGreeting = words.Length is > 0 and <= 4
             && words.Any(greetingTokens.Contains)
             && words.All(w => greetingTokens.Contains(w) || fillerTokens.Contains(w));
-        if (isPureGreeting)
+        if (isPureGreeting && !hasEffectiveAi)
         {
             await DispatchMenuCardPngAsync(ctx, ct);
+            var returningWelcome = ctx.IsKnownReturningCustomer && !ctx.State.ReturningCustomerWelcomed
+                ? " Que bom ter você de volta!"
+                : string.Empty;
+            ctx.State.ReturningCustomerWelcomed = ctx.IsKnownReturningCustomer || ctx.State.ReturningCustomerWelcomed;
             var customG = (ctx.Training.WelcomeGreeting ?? string.Empty).Trim();
             var intro = !string.IsNullOrWhiteSpace(customG)
-                ? $"{greeting}! {customG}"
-                : $"{greeting}! Que bom falar com você! Bem-vindo(a) à *{ctx.Tenant.TradeName}*!";
-            return $"{intro}\n\n📲 *Cardápio Digital:* {menuLink}\n\nEscolha uma opção de *1 a 6* no cartão acima ou me diga o que deseja pedir! _(Digite *0* a qualquer momento para voltar ao menu.)_";
+                ? $"{greeting}! Sou o {ctx.AttendantName}, da *{ctx.Tenant.TradeName}*.{returningWelcome} {customG}"
+                : $"{greeting}! Tudo bem? Sou o {ctx.AttendantName}, da *{ctx.Tenant.TradeName}*.{returningWelcome}";
+            return $"{intro}\n\n📲 *Cardápio Digital:* {menuLink}\n\nEscolha uma opção de *1 a 6* no cartão acima ou me diga como posso te ajudar hoje! _(Digite *0* a qualquer momento para voltar ao menu.)_";
         }
 
         var optionNum = norm switch
@@ -1476,6 +1577,9 @@ public sealed class PitakoWhatsAppSalesAgentService(
 
     private string BuildOption1MenuReply(TurnContext ctx, string menuLink)
     {
+        ctx.State.ViewedMenuInSession = true;
+        ctx.State.MenuViewedAtUtc ??= ctx.UtcNow;
+
         var topProducts = ctx.Products
             .OrderByDescending(p => p.IsFeatured)
             .ThenByDescending(p => ctx.SalesCounts.TryGetValue(p.Id, out var c) ? c : 0)
@@ -1491,7 +1595,7 @@ public sealed class PitakoWhatsAppSalesAgentService(
             ? $"\n\n✨ *Destaques de hoje:*\n{string.Join("\n", topProducts)}"
             : string.Empty;
 
-        return $"🛒 *1 · Fazer Pedido / Cardápio Digital — {ctx.Tenant.TradeName}*{catLine}{itemsBlock}\n\n📲 *Acesse com fotos e monte seu carrinho:* {menuLink}\n\nSe preferir pedir por aqui mesmo, é só me enviar o item desejado! _(Digite *0* para voltar ao menu.)_";
+        return $"🛒 *1 · Fazer Pedido / Cardápio Digital — {ctx.Tenant.TradeName}*{catLine}{itemsBlock}\n\n📲 *Acesse com fotos e monte seu carrinho:* {menuLink}\n\nFicou com alguma dúvida ou gostaria de pedir algum item por aqui? _(Digite *0* para voltar ao menu.)_";
     }
 
     private string BuildOption2CombosAndPromosReply(TurnContext ctx, string menuLink)
@@ -1583,16 +1687,17 @@ public sealed class PitakoWhatsAppSalesAgentService(
     {
         ctx.State.PendingVariationProductId = null;
         ctx.State.AwaitingOrderConfirmation = false;
-        ToolRequestHumanHandoff(ctx, JsonSerializer.SerializeToElement(new { motivo = "Opção 5 — Falar com Atendente / Ouvidoria" }));
-        return $"💬 *5 · Atendente / Ouvidoria — {ctx.Tenant.TradeName}*\nJá avisei nossa equipe e transferi sua conversa para um atendente humano. Em instantes alguém fala com você por aqui!\n\n_(Se preferir sair da fila e voltar ao menu automático, digite *0* ou *VOLTAR*.)_";
+        ToolRequestHumanHandoff(ctx, JsonSerializer.SerializeToElement(new { motivo = "Opção 5 — Falar com Gerente / Atendente" }));
+        return $"💬 Vou transferir você para o nosso gerente / equipe da *{ctx.Tenant.TradeName}*. Em instantes alguém continua por aqui com você!\n\n_(Se preferir sair da fila e voltar ao menu automático, digite *0* ou *VOLTAR*.)_";
     }
 
     private string BuildOption6CloseSessionReply(TurnContext ctx, string menuLink)
     {
         ctx.State.PendingVariationProductId = null;
         ctx.State.AwaitingOrderConfirmation = false;
+        ctx.State.HasPriorCompletedSession = true;
         ctx.RequestedSessionClose = true;
-        return $"👋 *Atendimento encerrado!*\nFoi um prazer atender você na *{ctx.Tenant.TradeName}*.\n\nSempre que precisar de um novo pedido, basta enviar *Oi* ou digitar *0* para abrir nosso menu novamente!\n📲 {menuLink}";
+        return $"👋 *Atendimento encerrado!*\nObrigado pelo contato com a *{ctx.Tenant.TradeName}*! Se precisar de mais alguma coisa, é só me chamar novamente ou acessar:\n📲 {menuLink}";
     }
 
     // ==================== MOTOR LOCAL DETERMINÍSTICO (FALLBACK SEM CHAVE / INDIPONÍVEL) ====================
@@ -1601,10 +1706,38 @@ public sealed class PitakoWhatsAppSalesAgentService(
     {
         var msg = ctx.Request.MessageText.Trim();
         var norm = PitakoBotTrainingHelper.NormalizeSearchText(msg);
+        var words = norm.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         var greeting = PitakoBotTrainingHelper.GetBrazilGreeting(ctx.UtcNow);
-        var isReturning = ctx.Request.RecentHistoryLines.Count > 0;
-        var lead = isReturning ? string.Empty : $"{greeting}! ";
+        var isReturningTurn = ctx.State.GreetedInSession || ctx.Request.RecentHistoryLines.Count > 0;
+        var returningBanner = ctx.IsKnownReturningCustomer && !ctx.State.ReturningCustomerWelcomed
+            ? " Que bom ter você de volta!"
+            : string.Empty;
+        var lead = isReturningTurn ? string.Empty : $"{greeting}! Sou o {ctx.AttendantName}, da *{ctx.Tenant.TradeName}*.{returningBanner} ";
         var link = $"{ctx.MenuUrl}?origem=whatsapp";
+        var (todayWindow, weeklySchedule, nextOpen) = BuildScheduleSummary(ctx);
+
+        // 0. Saudação pura natural (sem despejar menu 1..6 ou cardápio)
+        var greetingTokens = new HashSet<string>(["oi", "ola", "bom", "boa", "eai", "tudo", "opa", "salve", "hello"], StringComparer.Ordinal);
+        var fillerTokens = new HashSet<string>(["dia", "tarde", "noite", "bem", "td", "blz", "joia"], StringComparer.Ordinal);
+        var isPureGreeting = words.Length is > 0 and <= 5
+            && words.Any(greetingTokens.Contains)
+            && words.All(w => greetingTokens.Contains(w) || fillerTokens.Contains(w));
+        if (isPureGreeting)
+        {
+            if (ctx.IsKnownReturningCustomer)
+                ctx.State.ReturningCustomerWelcomed = true;
+            ctx.State.GreetedInSession = true;
+            return $"{greeting}! Tudo bem? Sou o {ctx.AttendantName}, da *{ctx.Tenant.TradeName}*.{returningBanner} Como posso te ajudar hoje?";
+        }
+
+        // 0a. Encerramento amigável solicitado pelo cliente
+        if (norm is "nao, obrigado" or "nao obrigado" or "so isso" or "obrigado" or "valeu" or "ate mais" or "tchau" &&
+            !ctx.State.AwaitingOrderConfirmation && (ctx.Cart is null || ctx.Cart.Items.Count == 0))
+        {
+            ctx.State.HasPriorCompletedSession = true;
+            ctx.RequestedSessionClose = true;
+            return $"Por nada! Foi um prazer falar com você na *{ctx.Tenant.TradeName}*. Se precisar de mais alguma coisa, é só chamar por aqui! 😊";
+        }
 
         // 0. Confirmação explícita quando há resumo aguardando confirmação
         if (ctx.State.AwaitingOrderConfirmation && IsPositiveConfirmation(norm))
@@ -1624,11 +1757,11 @@ public sealed class PitakoWhatsAppSalesAgentService(
                     ? $"\n\n💠 *Dados para pagamento PIX (aguardando pagamento):*\n• Chave PIX: `{pixKey}`\n• PIX Copia e Cola:\n`{pixCode}`\n_(Assim que pagar, pode enviar o comprovante por aqui para nossa equipe conferir!)_"
                     : string.Empty;
 
-                return $"Pedido confirmado e registrado com sucesso! 🎉\n• *Número:* {num}\n• *Total:* R$ {tot.ToString("0.00", PtBr)}\n• *Status:* Recebido na cozinha/balcão{pixSection}\n\n📲 Acompanhe seu pedido em tempo real: {track}";
+                return $"Pedido confirmado e registrado com sucesso! 🎉 Já enviei para o preparo na cozinha.\n• *Número:* {num}\n• *Total:* R$ {tot.ToString("0.00", PtBr)}\n• *Status:* Recebido na cozinha/balcão{pixSection}\n\n📲 Acompanhe seu pedido em tempo real: {track}";
             }
 
             var err = resDoc.RootElement.TryGetProperty("erro", out var errEl) ? errEl.GetString() : "Faltam alguns dados para fechar.";
-            return $"{lead}Quase lá! {err}";
+            return $"{lead}{err}";
         }
 
         // 0b. Cliente respondendo qual variação/tamanho deseja de um produto pendente
@@ -1684,13 +1817,22 @@ public sealed class PitakoWhatsAppSalesAgentService(
             return $"{lead}Aqui está o link oficial da *{ctx.Tenant.TradeName}* para pedir com fotos e carrinho online:\n📲 {link}\n\nSe preferir montar seu pedido por aqui mesmo comigo, é só me dizer o que deseja! 😊";
         }
 
-        // 3. Status de pedido existente
-        if (norm.Contains("status", StringComparison.Ordinal) || norm.Contains("meu pedido", StringComparison.Ordinal) || norm.Contains("cade meu pedido", StringComparison.Ordinal) || Regex.IsMatch(msg, @"#\d{3,6}"))
+        // 3. Cliente nervoso / alterado ou consulta de pedido / demora ("cadê", "demora", "atrasado", "errado", "absurdo")
+        var soundsUpset = norm.Contains("revolt", StringComparison.Ordinal) || norm.Contains("absurd", StringComparison.Ordinal)
+            || norm.Contains("atras", StringComparison.Ordinal) || norm.Contains("faltou", StringComparison.Ordinal)
+            || norm.Contains("errado", StringComparison.Ordinal) || norm.Contains("pessimo", StringComparison.Ordinal)
+            || norm.Contains("vergonha", StringComparison.Ordinal) || norm.Contains("demorando", StringComparison.Ordinal);
+
+        if (soundsUpset || norm.Contains("status", StringComparison.Ordinal) || norm.Contains("meu pedido", StringComparison.Ordinal)
+            || norm.Contains("cade", StringComparison.Ordinal) || Regex.IsMatch(msg, @"#\d{3,6}"))
         {
             var m = Regex.Match(msg, @"#?(\d{3,6})");
             var args = m.Success ? JsonSerializer.SerializeToElement(new { numero_pedido = "#" + m.Groups[1].Value }) : JsonSerializer.SerializeToElement(new { });
             var stObj = await ToolGetOrderStatusAsync(ctx, args, ct);
             using var doc = JsonDocument.Parse(JsonSerializer.Serialize(stObj, JsonOpts));
+            var calmPrefix = soundsUpset
+                ? "Fica tranquilo(a), só um minutinho por favor que já verifiquei aqui para te ajudar. "
+                : "Só um minutinho, por favor, vou ver aqui para você! ";
             if (doc.RootElement.TryGetProperty("encontrado", out var found) && found.GetBoolean())
             {
                 var num = doc.RootElement.GetProperty("numeroPedido").GetString();
@@ -1698,9 +1840,53 @@ public sealed class PitakoWhatsAppSalesAgentService(
                 var tot = doc.RootElement.GetProperty("total").GetDecimal();
                 var payOk = doc.RootElement.GetProperty("pagamentoConfirmado").GetBoolean();
                 var track = doc.RootElement.GetProperty("linkAcompanhamento").GetString();
-                return $"{lead}Seu pedido *{num}* está com status: *{status}*\n• Total: R$ {tot.ToString("0.00", PtBr)}\n• Pagamento: {(payOk ? "Confirmado ✅" : "Aguardando confirmação / na entrega")}\n📲 Acompanhe: {track}";
+                return $"{lead}{calmPrefix}\nSeu pedido *{num}* está com status: *{status}*\n• Total: R$ {tot.ToString("0.00", PtBr)}\n• Pagamento: {(payOk ? "Confirmado ✅" : "Aguardando confirmação / na entrega")}\n📲 Acompanhe: {track}\n\nSe preferir falar diretamente com nosso gerente para resolver mais rápido, basta pedir!";
             }
-            return $"{lead}Não encontrei pedido recente para este número aqui na {ctx.Tenant.TradeName}. Se tiver o número do pedido (ex: #0001), me envie que eu consulto na hora!";
+            if (soundsUpset)
+            {
+                return $"{lead}Fica tranquilo(a)! Só um minutinho, não encontrei um pedido recente vinculado a este número. Me informe o número do pedido (ex: #0001) ou me diga o que aconteceu para eu te ajudar — e se preferir, posso transferir para o nosso gerente agora mesmo.";
+            }
+            return $"{lead}Só um minutinho, consultei aqui e não encontrei pedido recente para este número na {ctx.Tenant.TradeName}. Se tiver o código do pedido (ex: #0001), me envie que eu confiro na hora!";
+        }
+
+        // 3b. Pergunta de localização / onde fica ou horário de funcionamento
+        if (norm.Contains("onde fica", StringComparison.Ordinal) || norm.Contains("endereco da loja", StringComparison.Ordinal)
+            || norm.Contains("qual o endereco", StringComparison.Ordinal) || norm.Contains("localizacao", StringComparison.Ordinal))
+        {
+            var addr = !string.IsNullOrWhiteSpace(ctx.Tenant.Address)
+                ? ctx.Tenant.Address.Trim()
+                : "atendimento online / delivery na região";
+            return $"{lead}Só um minutinho, por favor, vou ver aqui! A *{ctx.Tenant.TradeName}* fica em *{addr}*.\n• Hoje funcionamos: *{todayWindow}*.\nPosso te ajudar com mais alguma dúvida ou enviar nosso cardápio?";
+        }
+
+        if (norm.Contains("horario", StringComparison.Ordinal) || norm.Contains("que horas abre", StringComparison.Ordinal)
+            || norm.Contains("que horas fecha", StringComparison.Ordinal) || norm.Contains("esta aberto", StringComparison.Ordinal)
+            || norm.Contains("ta aberto", StringComparison.Ordinal) || norm.Contains("funcionamento", StringComparison.Ordinal))
+        {
+            return $"{lead}Nosso horário de funcionamento na *{ctx.Tenant.TradeName}*:\n• *Hoje:* {todayWindow} ({(ctx.IsOpenNow ? "estamos abertos agora ✅" : "fechados no momento")})\n{weeklySchedule}\n\nComo posso te ajudar agora?";
+        }
+
+        // 3c. Pedido explícito de cardápio -> envio leve com respiro
+        if (norm.Contains("cardapio", StringComparison.Ordinal) || norm.Contains("ver o menu", StringComparison.Ordinal) || norm == "menu")
+        {
+            ctx.State.ViewedMenuInSession = true;
+            ctx.State.MenuViewedAtUtc ??= ctx.UtcNow;
+            var catLine = ctx.Categories.Count > 0
+                ? $"\n• *Categorias:* {string.Join(", ", ctx.Categories.Take(8).Select(c => c.Name))}"
+                : string.Empty;
+            var showcase = ctx.Products
+                .OrderByDescending(p => ctx.SalesCounts.TryGetValue(p.Id, out var sc) ? sc : 0)
+                .ThenBy(p => p.DisplayOrder)
+                .ThenByDescending(p => p.IsFeatured)
+                .ThenBy(p => p.Name)
+                .Take(8)
+                .Select(FormatProductLine)
+                .ToList();
+            var itemsBlock = showcase.Count > 0 ? $"\n\n{string.Join("\n", showcase)}" : string.Empty;
+            var closedTip = !ctx.IsOpenNow && !ctx.State.ClosedNoticeSent
+                ? $"\n\n_(Obs.: no momento ainda estamos fechados — hoje funcionamos {todayWindow}, mas já pode conferir tudo!)_"
+                : string.Empty;
+            return $"{lead}Legal, vou te mandar o cardápio da *{ctx.Tenant.TradeName}*!{catLine}{itemsBlock}\n\n📲 *Cardápio completo:* {link}{closedTip}\n\nFicou com alguma dúvida ou quer montar seu pedido por aqui?";
         }
 
         // 4. Pagamento / PIX (pergunta informativa explícita; durante fechamento vai direto pro resumo)
@@ -1823,6 +2009,13 @@ public sealed class PitakoWhatsAppSalesAgentService(
 
         if (hasCheckoutKeywords)
         {
+            if (!ctx.IsOpenNow)
+            {
+                ctx.State.ClosedNoticeSent = true;
+                ctx.State.ClosedNoticeDateYmd = ConvertToBrazilTime(ctx.UtcNow).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                return $"{lead}No momento a *{ctx.Tenant.TradeName}* ainda não está aberta ({todayWindow}). {nextOpen} Por isso ainda não consigo enviar seu pedido para a cozinha agora, mas posso tirar dúvidas sobre o cardápio!";
+            }
+
             if (ctx.Cart is null || ctx.Cart.Items.Count == 0)
                 return $"{lead}Seu carrinho ainda está vazio! Me diga qual produto você quer adicionar primeiro ou acesse: {link}";
 
@@ -1857,7 +2050,10 @@ public sealed class PitakoWhatsAppSalesAgentService(
                 return $"Anotado ({ctx.State.PendingFulfillmentMode}{(string.IsNullOrWhiteSpace(ctx.State.PendingAddress) ? "" : $": {ctx.State.PendingAddress}")})! Agora qual será a *forma de pagamento*? (*PIX, Cartão ou Dinheiro*)";
 
             ctx.State.AwaitingOrderConfirmation = true;
-            return $"Confira o resumo do seu pedido antes de confirmarmos:\n{FormatCartText(ctx.Cart)}\n• *Modalidade:* {ctx.State.PendingFulfillmentMode}{(string.IsNullOrWhiteSpace(ctx.State.PendingAddress) ? "" : $" — {ctx.State.PendingAddress}")}\n• *Pagamento:* {ctx.State.PendingPaymentMethod}\n\nSe estiver tudo certinho, responda *CONFIRMO* que eu já envio para a cozinha! ✅";
+            var changeNote = ctx.State.PendingPaymentMethod == "Dinheiro" && ctx.State.PendingChangeForAmount is > 0m
+                ? $" (troco para R$ {ctx.State.PendingChangeForAmount.Value.ToString("0.00", PtBr)})"
+                : string.Empty;
+            return $"Confira o resumo do seu pedido:\n{FormatCartText(ctx.Cart)}\n• *Modalidade:* {ctx.State.PendingFulfillmentMode}{(string.IsNullOrWhiteSpace(ctx.State.PendingAddress) ? "" : $" — {ctx.State.PendingAddress}")}\n• *Pagamento:* {ctx.State.PendingPaymentMethod}{changeNote}\n\nÉ só isso ou deseja mais alguma coisa? Se estiver tudo certinho, responda *CONFIRMO* que já mando para o preparo na cozinha! ✅";
         }
 
         // 10. Adicionar produto ao carrinho por pedido direto ou menção afirmativa de item
@@ -1949,7 +2145,7 @@ public sealed class PitakoWhatsAppSalesAgentService(
             ctx.DeliveryPolicy,
             ctx.CustomerOrders.FirstOrDefault(),
             ctx.MenuUrl,
-            isReturning);
+            isReturningTurn);
 
         return baseBot.ReplyText;
     }
@@ -1957,25 +2153,57 @@ public sealed class PitakoWhatsAppSalesAgentService(
     private string BuildAgentSystemPrompt(TurnContext ctx)
     {
         var greeting = PitakoBotTrainingHelper.GetBrazilGreeting(ctx.UtcNow);
+        var (todayWindow, weeklySummary, nextOpen) = BuildScheduleSummary(ctx);
+        var isFirstTurnOfSession = !ctx.State.GreetedInSession && ctx.Request.RecentHistoryLines.Count == 0;
+
         var sb = new StringBuilder();
-        sb.AppendLine($"Você é o(a) vendedor(a) e atendente virtual oficial da loja \"{ctx.Tenant.TradeName}\" (segmento: {ctx.Tenant.SegmentCode}).");
+        sb.AppendLine($"Você se chama {ctx.AttendantName} e é o(a) atendente virtual oficial da loja \"{ctx.Tenant.TradeName}\" (segmento: {ctx.Tenant.SegmentCode}).");
         sb.AppendLine($"Tom: {ctx.Training.AssistantPersona}. Cargo: {ctx.Training.EmployeeRoleTitle}.");
-        sb.AppendLine($"Cumprimento pelo horário do Brasil: \"{greeting}\". Só cumprimente se NÃO houver histórico recente.");
+        sb.AppendLine($"Cumprimento pelo horário de São Paulo (America/Sao_Paulo): \"{greeting}\".");
+        sb.AppendLine($"Estado da sessão: jaCumprimentou={ctx.State.GreetedInSession}, primeiraMensagem={!ctx.State.GreetedInSession && ctx.Request.RecentHistoryLines.Count == 0}, clienteRecorrente={ctx.IsKnownReturningCustomer}, jaBoasVindasRecorrente={ctx.State.ReturningCustomerWelcomed}, avisoLojaFechadaJaEnviado={ctx.State.ClosedNoticeSent}.");
         sb.AppendLine();
         sb.AppendLine("REGRAS INQUEBRÁVEIS DE ATENDIMENTO E VENDAS:");
-        sb.AppendLine("1. USE AS FERRAMENTAS REAIS (tools) para consultar categorias, produtos, fotos, link da loja, carrinho, frete, cupons, PIX, pedidos e transbordo humano.");
-        sb.AppendLine("2. NUNCA invente produtos, preços, promoções, ingredientes, imagens, links, taxas de entrega ou confirmação bancária de pagamento PIX.");
-        sb.AppendLine("3. Sempre que o cliente pedir cardápio, recomendações, orçamento, doce/salgado ou mais vendidos, chame consultar_categorias / consultar_produtos (com mais_vendidos=true quando cabível).");
-        sb.AppendLine("4. Quando o cliente pedir foto de um produto ou quiser visualizar um item, chame enviar_foto_produto. Se não houver foto cadastrada, informe com honestidade.");
-        sb.AppendLine("5. Antes de chamar adicionar_ao_carrinho, confirme tamanhos/variações e adicionais obrigatórios caso o item possua múltiplas opções.");
-        sb.AppendLine("6. NUNCA finalize pedido às cegas: antes de chamar confirmar_e_registrar_pedido(confirmacao_explicita_cliente=true), apresente o resumo completo (itens, frete/retirada, endereço, forma de pagamento, total) e peça confirmação explícita do cliente.");
-        sb.AppendLine("7. Mantenha frases humanas, simpáticas, naturais e objetivas em português do Brasil, sempre adaptadas ao segmento desta loja.");
-        sb.AppendLine($"8. Link oficial da loja virtual: {ctx.MenuUrl}?origem=whatsapp");
-        sb.AppendLine($"9. Status atual da loja: {(ctx.IsOpenNow ? "ABERTA" : $"FECHADA ({ctx.StatusDetail})")}.");
+        sb.AppendLine($"1. ABERTURA NATURAL: {(isFirstTurnOfSession ? $"Esta é a primeira mensagem! Cumprimente com \"{greeting}\", apresente-se como {ctx.AttendantName} da {ctx.Tenant.TradeName} e pergunte como pode ajudar hoje, SEM despejar cardápio nem menu numerado 1..6 antes de o cliente pedir." : "A conversa já está em andamento: NÃO repita \"Bom dia/Boa tarde/Boa noite\" nem se apresente de novo; continue naturalmente.")}");
+        if (ctx.IsKnownReturningCustomer && !ctx.State.ReturningCustomerWelcomed)
+            sb.AppendLine("2. CLIENTE RECORRENTE: Este cliente já comprou ou conversou aqui antes! Diga de forma natural \"Que bom ter você de volta!\" apenas nesta vez. Só mencione promoções se ele pedir ou se fizer sentido natural.");
+        else if (!ctx.IsKnownReturningCustomer)
+            sb.AppendLine("2. PRIMEIRA VISITA: Acolha naturalmente como primeiro contato. Só mostre promoções se o cliente perguntar ou se encaixar naturalmente.");
+        else
+            sb.AppendLine("2. CLIENTE RECORRENTE JÁ ACOLHIDO: Não repita \"Que bom ter você de volta!\". Aja normalmente e só mostre promoções se ele pedir.");
+
+        sb.AppendLine($"3. DADOS REAIS E FERRAMENTAS: Use SEMPRE as ferramentas (tools) para consultar categorias, produtos, variações/tamanhos, adicionais, fotos, carrinho, frete, cupons, PIX, pedidos e transbordo. NUNCA invente preço, promoção, cupom, combo, taxa ou status de pedido.");
+        sb.AppendLine($"4. HORÁRIO E LOJA FECHADA: Agora a loja está {(ctx.IsOpenNow ? "ABERTA" : $"FECHADA ({ctx.StatusDetail})")}. Horário de hoje: {todayWindow}. {nextOpen}");
+        if (!ctx.IsOpenNow)
+        {
+            sb.AppendLine(ctx.State.ClosedNoticeSent
+                ? "   - A loja está FECHADA, mas você JÁ avisou nesta sessão. Se o cliente conversar ou tirar dúvidas ou mudar de assunto, leve normalmente SEM ficar repetindo que está fechada! Se pedir cardápio, mostre o cardápio. Só reforce que não dá para enviar para a cozinha se ele insistir em fechar pedido."
+                : "   - A loja está FECHADA no momento: se o cliente apenas conversar ou tirar dúvidas, leve a conversa normalmente; se pedir o cardápio, envie o cardápio; se tentar fazer pedido, informe naturalmente que ainda não está aberta, diga o horário de abertura e até que horas funciona hoje, e NUNCA envie pedido para a cozinha.");
+        }
+        sb.AppendLine($"5. CARDÁPIO LEVE: Quando pedirem o cardápio, responda de forma leve (ex: \"Legal, vou te mandar o nosso cardápio!\"), apresente categorias/opções reais com o link {ctx.MenuUrl}?origem=whatsapp e pergunte se ficou alguma dúvida ou se gostaria de fazer um pedido.");
+        sb.AppendLine("6. MONTAGEM DE PEDIDO REAL + KANBAN: Deixe o cliente pedir naturalmente, valide tamanho/adicionais/observações, confirme entrega (endereço/bairro) ou retirada, forma de pagamento (e troco se dinheiro). Antes de chamar confirmar_e_registrar_pedido(confirmacao_explicita_cliente=true), mostre o resumo completo e pergunte se é só isso ou deseja mais alguma coisa. Só após confirmação explícita do cliente (e com loja aberta), registre o pedido e avise que já foi enviado para o preparo na cozinha.");
+        sb.AppendLine("7. LOCALIZAÇÃO E STATUS/DEMORA: Se perguntarem onde fica a loja ou o status/demora do pedido, diga naturalmente algo como \"Só um minutinho, por favor, vou ver aqui\", consulte os dados reais (endereço / consultar_status_pedido) e responda com exatidão.");
+        sb.AppendLine("8. CLIENTE NERVOSO OU ALTERADO: Acolha com calma, peça para ficar tranquilo(a) e entenda o contexto (especialmente consultando o pedido) para ajudar a resolver.");
+        sb.AppendLine("9. GERENTE / HUMANO: Se o cliente pedir gerente, responsável ou atendimento humano, diga naturalmente \"Vou transferir você para o nosso gerente\" e chame transferir_para_atendente_humano.");
+        sb.AppendLine("10. PALAVRÕES / OFENSAS: Nunca discuta, revide ou dê sermão; responda de forma curta, firme e cordial deixando claro o limite da loja.");
         if (!string.IsNullOrWhiteSpace(ctx.Training.EmployeeDirectives))
             sb.AppendLine($"Diretrizes da loja: {ctx.Training.EmployeeDirectives}");
         if (!string.IsNullOrWhiteSpace(ctx.Training.StoreKnowledgeNotes))
             sb.AppendLine($"Notas da loja: {ctx.Training.StoreKnowledgeNotes}");
+
+        sb.AppendLine();
+        sb.AppendLine("--- DADOS REAIS DA LOJA NO CONTEXTO ---");
+        sb.AppendLine($"• Endereço cadastrado: {(string.IsNullOrWhiteSpace(ctx.Tenant.Address) ? "Atendimento delivery/retirada na região" : ctx.Tenant.Address)}");
+        sb.AppendLine($"• Telefone/WhatsApp: {ctx.Tenant.ContactPhone ?? "Não informado"}");
+        sb.AppendLine($"• Funcionamento semanal:\n{weeklySummary}");
+        if (ctx.Combos.Count > 0)
+            sb.AppendLine($"• Combos ativos ({ctx.Combos.Count}): {string.Join(", ", ctx.Combos.Take(10).Select(c => $"{c.Name} (R$ {c.ComboPrice.Amount:0.00})"))}");
+        if (ctx.Promotions.Count > 0)
+            sb.AppendLine($"• Promoções ativas ({ctx.Promotions.Count}): {string.Join(", ", ctx.Promotions.Take(8).Select(p => $"{p.Name} ({(p.DiscountType == PromotionDiscountType.Percentage ? $"{p.DiscountValue:0.##}%" : $"R$ {p.DiscountValue:0.00}")})"))}");
+        if (ctx.Coupons.Count > 0)
+            sb.AppendLine($"• Cupons ativos ({ctx.Coupons.Count}): {string.Join(", ", ctx.Coupons.Take(8).Select(c => $"{c.Code} (mín. R$ {c.MinimumOrderAmount.Amount:0.00})"))}");
+        if (ctx.DeliveryPolicy is not null)
+            sb.AppendLine($"• Delivery: taxa base R$ {ctx.DeliveryPolicy.BaseFee.Amount:0.00}, pedido mínimo R$ {ctx.DeliveryPolicy.MinimumOrderAmount.Amount:0.00}, retirada no balcão {(ctx.DeliveryPolicy.AllowPickup ? "disponível (grátis)" : "indisponível")}{(ctx.DeliveryPolicy.FreeShippingThreshold is not null ? $", frete grátis acima de R$ {ctx.DeliveryPolicy.FreeShippingThreshold.Amount:0.00}" : "")}.");
+        sb.AppendLine("• Formas de pagamento aceitas: PIX, Cartão (Crédito/Débito) e Dinheiro (com troco se precisar).");
 
         if (ctx.Cart is not null && ctx.Cart.Items.Count > 0)
         {
@@ -1988,7 +2216,7 @@ public sealed class PitakoWhatsAppSalesAgentService(
 
         if (!string.IsNullOrWhiteSpace(ctx.State.PendingFulfillmentMode) || !string.IsNullOrWhiteSpace(ctx.State.PendingAddress) || !string.IsNullOrWhiteSpace(ctx.State.PendingPaymentMethod))
         {
-            sb.AppendLine($"Contexto pendente: modalidade={ctx.State.PendingFulfillmentMode ?? "?"}, endereco={ctx.State.PendingAddress ?? "?"}, pagamento={ctx.State.PendingPaymentMethod ?? "?"}.");
+            sb.AppendLine($"Rascunho pendente: modalidade={ctx.State.PendingFulfillmentMode ?? "?"}, endereco={ctx.State.PendingAddress ?? "?"}, pagamento={ctx.State.PendingPaymentMethod ?? "?"}{(ctx.State.PendingChangeForAmount is > 0 ? $", trocoPara=R$ {ctx.State.PendingChangeForAmount:0.00}" : "")}.");
         }
 
         return sb.ToString();
@@ -2013,6 +2241,14 @@ public sealed class PitakoWhatsAppSalesAgentService(
         }
         foreach (var c in ctx.Combos)
             items.Add(new GroundedMenuItem(c.Name, c.ComboPrice.Amount, true));
+        foreach (var pr in ctx.Promotions)
+            items.Add(new GroundedMenuItem(pr.Name, pr.DiscountValue, true));
+        foreach (var cp in ctx.Coupons)
+        {
+            items.Add(new GroundedMenuItem($"Cupom {cp.Code}", cp.DiscountValue, true));
+            if (cp.MinimumOrderAmount.Amount > 0m)
+                items.Add(new GroundedMenuItem($"Cupom Min {cp.Code}", cp.MinimumOrderAmount.Amount, true));
+        }
         foreach (var cup in ctx.AcaiCupSizes)
             items.Add(new GroundedMenuItem(cup.Name, cup.BasePrice.Amount, true));
         foreach (var ad in ctx.AcaiPaidAddons)
@@ -2190,7 +2426,12 @@ public sealed class PitakoWhatsAppSalesAgentService(
         else if (norm.Contains("debito", StringComparison.Ordinal) || norm.Contains("débito", StringComparison.Ordinal) || norm.Contains("cartao", StringComparison.Ordinal))
             ctx.State.PendingPaymentMethod = "Cartão";
         else if (norm.Contains("dinheiro", StringComparison.Ordinal))
+        {
             ctx.State.PendingPaymentMethod = "Dinheiro";
+            var trocoM = Regex.Match(norm, @"troco\s+(?:para|pra|de)\s*(?:r\$\s*)?(\d+(?:[.,]\d{1,2})?)");
+            if (trocoM.Success && decimal.TryParse(trocoM.Groups[1].Value.Replace(',', '.'), NumberStyles.Any, CultureInfo.InvariantCulture, out var trocoVal))
+                ctx.State.PendingChangeForAmount = trocoVal;
+        }
     }
 
     private static bool IsPositiveConfirmation(string norm) =>
@@ -2427,6 +2668,7 @@ public sealed class PitakoWhatsAppSalesAgentService(
             ["bairro"] = new { type = "string", description = "Bairro quando Entrega." },
             ["cep"] = new { type = "string", description = "CEP quando Entrega." },
             ["forma_pagamento"] = new { type = "string", description = "PIX, Cartão de Crédito, Cartão de Débito ou Dinheiro." },
+            ["troco_para"] = new { type = "number", description = "Valor para troco em reais quando pagamento em Dinheiro." },
             ["confirmacao_explicita_cliente"] = new { type = "boolean", description = "True SOMENTE quando o cliente já confirmou expressamente fechar o pedido." }
         }, ["confirmacao_explicita_cliente"]),
         new("consultar_status_pedido", "Consulta o status real de um pedido do cliente por número ou telefone.", new()
@@ -2439,7 +2681,7 @@ public sealed class PitakoWhatsAppSalesAgentService(
         }, [])
     ];
 
-    private sealed class AgentConversationState
+    public sealed class AgentConversationState
     {
         public string? LastCategoryName { get; set; }
         public Guid? PendingVariationProductId { get; set; }
@@ -2448,9 +2690,23 @@ public sealed class PitakoWhatsAppSalesAgentService(
         public string? PendingNeighborhood { get; set; }
         public string? PendingZipCode { get; set; }
         public string? PendingPaymentMethod { get; set; }
+        public decimal? PendingChangeForAmount { get; set; }
         public bool AwaitingOrderConfirmation { get; set; }
         public string? LastOrderNumber { get; set; }
         public DateTimeOffset? LastOrderCreatedAtUtc { get; set; }
+        public bool GreetedInSession { get; set; }
+        public bool ReturningCustomerWelcomed { get; set; }
+        public bool HasPriorCompletedSession { get; set; }
+        public bool ClosedNoticeSent { get; set; }
+        public string? ClosedNoticeDateYmd { get; set; }
+        public bool ViewedMenuInSession { get; set; }
+        public DateTimeOffset? MenuViewedAtUtc { get; set; }
+        public DateTimeOffset? LastCustomerMessageAtUtc { get; set; }
+        public DateTimeOffset? LastAgentReplyAtUtc { get; set; }
+        public bool InactivityFollowUpSent { get; set; }
+        public DateTimeOffset? InactivityFollowUpSentAtUtc { get; set; }
+        public bool InactivityAutoClosed { get; set; }
+        public DateTimeOffset? InactivityAutoClosedAtUtc { get; set; }
     }
 
     private sealed class TurnContext(
@@ -2460,6 +2716,8 @@ public sealed class PitakoWhatsAppSalesAgentService(
         string menuUrl,
         DateTimeOffset utcNow,
         BotTrainingBundleDto training,
+        string attendantName,
+        bool isKnownReturningCustomer,
         StoreBrandingSnapshot? branding,
         IReadOnlyList<StoreOperatingHoursEntry> operatingSchedule,
         bool isOpenNow,
@@ -2488,6 +2746,8 @@ public sealed class PitakoWhatsAppSalesAgentService(
         public string MenuUrl { get; } = menuUrl;
         public DateTimeOffset UtcNow { get; } = utcNow;
         public BotTrainingBundleDto Training { get; } = training;
+        public string AttendantName { get; } = attendantName;
+        public bool IsKnownReturningCustomer { get; } = isKnownReturningCustomer;
         public StoreBrandingSnapshot? Branding { get; } = branding;
         public IReadOnlyList<StoreOperatingHoursEntry> OperatingSchedule { get; } = operatingSchedule;
         public bool IsOpenNow { get; } = isOpenNow;
@@ -2519,5 +2779,104 @@ public sealed class PitakoWhatsAppSalesAgentService(
         public decimal? CreatedOrderDeliveryFee { get; set; }
         public decimal? CreatedOrderDiscount { get; set; }
         public string? LastLlmFailureDetail { get; set; }
+    }
+
+    private static DateTimeOffset ConvertToBrazilTime(DateTimeOffset utcNow)
+    {
+        try
+        {
+            var tz = TimeZoneInfo.FindSystemTimeZoneById(
+                OperatingSystem.IsWindows() ? "E. South America Standard Time" : "America/Sao_Paulo");
+            return TimeZoneInfo.ConvertTime(utcNow, tz);
+        }
+        catch
+        {
+            return utcNow.ToOffset(TimeSpan.FromHours(-3));
+        }
+    }
+
+    private static bool IsExplicitManagerOrHumanRequest(string? text)
+    {
+        var norm = PitakoBotTrainingHelper.NormalizeSearchText(text);
+        if (string.IsNullOrWhiteSpace(norm)) return false;
+        return norm.Contains("gerente", StringComparison.Ordinal)
+            || norm.Contains("responsavel", StringComparison.Ordinal)
+            || norm.Contains("falar com atendente", StringComparison.Ordinal)
+            || norm.Contains("atendente humano", StringComparison.Ordinal)
+            || norm.Contains("falar com humano", StringComparison.Ordinal)
+            || norm.Contains("ouvidoria", StringComparison.Ordinal);
+    }
+
+    private static (string TodayWindow, string WeeklySummary, string NextOpen) BuildScheduleSummary(TurnContext ctx)
+    {
+        var nowSp = ConvertToBrazilTime(ctx.UtcNow);
+        var todayIdx = (int)nowSp.DayOfWeek;
+        string DayPt(int d) => d switch
+        {
+            0 => "Domingo",
+            1 => "Segunda",
+            2 => "Terça",
+            3 => "Quarta",
+            4 => "Quinta",
+            5 => "Sexta",
+            6 => "Sábado",
+            _ => "Dia"
+        };
+
+        var todayEntry = ctx.OperatingSchedule.FirstOrDefault(s => s.DayOfWeek == todayIdx);
+        var todayWindow = todayEntry is not null && todayEntry.IsOpen
+            ? $"das {todayEntry.OpenTime} às {todayEntry.CloseTime}"
+            : "fechada hoje";
+
+        var nextOpen = string.Empty;
+        if (!ctx.IsOpenNow)
+        {
+            for (var offset = 0; offset < 7; offset++)
+            {
+                var probeDay = (todayIdx + offset) % 7;
+                var entry = ctx.OperatingSchedule.FirstOrDefault(s => s.DayOfWeek == probeDay && s.IsOpen);
+                if (entry is null) continue;
+                if (offset == 0 && TimeSpan.TryParse(entry.OpenTime, out var openTs) && nowSp.TimeOfDay < openTs)
+                {
+                    nextOpen = $"Hoje abrimos às {entry.OpenTime} e funcionamos até {entry.CloseTime}.";
+                    break;
+                }
+                if (offset > 0)
+                {
+                    nextOpen = $"Abrimos {(offset == 1 ? "amanhã" : DayPt(probeDay))} das {entry.OpenTime} às {entry.CloseTime}.";
+                    break;
+                }
+            }
+        }
+
+        var weeklyLines = ctx.OperatingSchedule
+            .OrderBy(s => s.DayOfWeek)
+            .Select(s => $"  - {DayPt(s.DayOfWeek)}: {(s.IsOpen ? $"{s.OpenTime} às {s.CloseTime}" : "Fechado")}");
+        var weeklySummary = string.Join("\n", weeklyLines);
+        return (todayWindow, weeklySummary, nextOpen);
+    }
+
+    private static void MarkTurnCompletionFlags(TurnContext ctx, string replyText, string todaySpYmd)
+    {
+        ctx.State.GreetedInSession = true;
+        ctx.State.LastAgentReplyAtUtc = ctx.UtcNow;
+        if (ctx.IsKnownReturningCustomer)
+            ctx.State.ReturningCustomerWelcomed = true;
+
+        var normReply = PitakoBotTrainingHelper.NormalizeSearchText(replyText);
+        if (!ctx.IsOpenNow && (normReply.Contains("fechad", StringComparison.Ordinal) || normReply.Contains("ainda nao estamos abert", StringComparison.Ordinal) || normReply.Contains("abrimos as", StringComparison.Ordinal)))
+        {
+            ctx.State.ClosedNoticeSent = true;
+            ctx.State.ClosedNoticeDateYmd = todaySpYmd;
+        }
+        if (normReply.Contains("cardapio", StringComparison.Ordinal) || replyText.Contains(ctx.MenuUrl, StringComparison.OrdinalIgnoreCase))
+        {
+            ctx.State.ViewedMenuInSession = true;
+            ctx.State.MenuViewedAtUtc ??= ctx.UtcNow;
+        }
+        if (ctx.RequestedSessionClose)
+        {
+            ctx.State.HasPriorCompletedSession = true;
+        }
     }
 }

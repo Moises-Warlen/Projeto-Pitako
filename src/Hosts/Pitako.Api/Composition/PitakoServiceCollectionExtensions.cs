@@ -438,6 +438,7 @@ public static class PitakoServiceCollectionExtensions
         services.AddScoped<StoreStarterProvisioner>();
         services.AddScoped<SaasBillingLifecycleCoordinator>();
         services.AddHostedService<SaasBillingBackgroundService>();
+        services.AddHostedService<WhatsAppInactivityWorkerService>();
 
         return services;
     }
