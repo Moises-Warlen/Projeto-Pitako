@@ -4,7 +4,6 @@ import {
   AlertTriangle,
   ArrowUpDown,
   CheckCircle2,
-  ChevronDown,
   Clock,
   Copy,
   Crosshair,
@@ -347,6 +346,40 @@ function formatElapsedMinutes(isoDate: string): number {
   return Math.floor(diffMs / 60000);
 }
 
+function formatGpsAge(iso?: string | null, nowMs = Date.now()): { label: string; isFresh: boolean } {
+  if (!iso) return { label: "sem sinal", isFresh: false };
+  const diffSec = Math.max(0, Math.floor((nowMs - new Date(iso).getTime()) / 1000));
+  if (diffSec < 15) return { label: "agora", isFresh: true };
+  if (diffSec < 60) return { label: `${diffSec}s`, isFresh: true };
+  const min = Math.floor(diffSec / 60);
+  if (min <= 5) return { label: `${min}m`, isFresh: true };
+  if (min < 60) return { label: `${min}m`, isFresh: false };
+  return { label: `${Math.floor(min / 60)}h`, isFresh: false };
+}
+
+function CourierVehicleSvg({ vehicleType }: { vehicleType?: string }) {
+  const low = (vehicleType || "").toLowerCase();
+  if (low.includes("car") || low.includes("carro")) {
+    return (
+      <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M5 17H3v-5l2-5h11l4 5v5h-2" />
+        <circle cx="7" cy="17" r="2" />
+        <circle cx="17" cy="17" r="2" />
+        <path d="M5 12h15" />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 24 24" className="h-4 w-4 shrink-0" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="5.5" cy="16.5" r="3" />
+      <circle cx="18.5" cy="16.5" r="3" />
+      <path d="M8.5 16.5H13l2-5h3" />
+      <path d="M13 11.5L10.5 8.5H7.5" />
+      <path d="M15.5 8.5h2.5" />
+    </svg>
+  );
+}
+
 function buildCourierWhatsAppShareUrl(courierPhone: string | undefined, storeName: string, run: DispatchRunDto) {
   const digits = (courierPhone || "").replace(/\D/g, "");
   const formattedStops = run.stops
@@ -419,9 +452,11 @@ export function DeliveryRoutesModal({
   const [dispatchStageFilter, setDispatchStageFilter] = useState<"ALL_FREE" | "READY_ONLY">("ALL_FREE");
   const [motoboyCount, setMotoboyCount] = useState(1);
   const [selectedCourierIds, setSelectedCourierIds] = useState<string[]>([]);
-  const [courierDropdownOpen, setCourierDropdownOpen] = useState(false);
   const [zoom, setZoom] = useState(14);
   const [mapCenter, setMapCenter] = useState<{ lat: number; lng: number } | null>(null);
+  const [followingCourierId, setFollowingCourierId] = useState<string | null>(null);
+  const [selectedGpsCourierId, setSelectedGpsCourierId] = useState<string | null>(null);
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
   const [pinningOrderId, setPinningOrderId] = useState<string | null>(null);
   const [excludedOrderIds, setExcludedOrderIds] = useState<string[]>([]);
   const [generating, setGenerating] = useState(false);
@@ -440,7 +475,7 @@ export function DeliveryRoutesModal({
   const [hubOps, setHubOps] = useState<HubOpsPayload | null>(null);
   const [geocodedCoords, setGeocodedCoords] = useState<Record<string, { lat: number; lng: number }>>({});
   const [unlocalizedOrderIds, setUnlocalizedOrderIds] = useState<string[]>([]);
-  const [liveGpsMap, setLiveGpsMap] = useState<Record<string, { lat: number; lng: number; updatedAt: string }>>({});
+  const [liveGpsMap, setLiveGpsMap] = useState<Record<string, { lat: number; lng: number; updatedAt: string; speedKmh?: number | null }>>({});
   const [routeColorMap, setRouteColorMap] = useState<Record<string, string>>({});
   const [routeGeomCache, setRouteGeomCache] = useState<Record<string, Array<{ lat: number; lng: number }>>>({});
   const [hoveredOrderId, setHoveredOrderId] = useState<string | null>(null);
@@ -450,6 +485,8 @@ export function DeliveryRoutesModal({
   const routeGeomFetchRef = useRef<Set<string>>(new Set());
   const autoGeocodeAttemptedRef = useRef<Set<string>>(new Set());
   const realtimeRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const followingCourierIdRef = useRef<string | null>(null);
+  followingCourierIdRef.current = followingCourierId;
 
   // Courier CRUD modal/form state
   const [courierHubPage, setCourierHubPage] = useState(1);
@@ -514,15 +551,35 @@ export function DeliveryRoutesModal({
     if (open) void loadHubOps();
   }, [open, loadHubOps]);
 
+  useEffect(() => {
+    if (!open) return;
+    const t = setInterval(() => setNowTickMs(Date.now()), 10000);
+    return () => clearInterval(t);
+  }, [open]);
+
   const rtState = usePitakoRealtime(open ? token : null, {
     onCourierGpsUpdated: (payload) => {
       if (!payload || typeof payload !== "object") return;
-      const p = payload as { courierId?: string; latitude?: number; longitude?: number; recordedAtUtc?: string };
+      const p = payload as {
+        courierId?: string;
+        latitude?: number;
+        longitude?: number;
+        speedKmh?: number | null;
+        recordedAtUtc?: string;
+      };
       if (p.courierId && typeof p.latitude === "number" && typeof p.longitude === "number") {
         setLiveGpsMap((prev) => ({
           ...prev,
-          [p.courierId!]: { lat: p.latitude!, lng: p.longitude!, updatedAt: p.recordedAtUtc || new Date().toISOString() }
+          [p.courierId!]: {
+            lat: p.latitude!,
+            lng: p.longitude!,
+            speedKmh: p.speedKmh ?? null,
+            updatedAt: p.recordedAtUtc || new Date().toISOString()
+          }
         }));
+        if (followingCourierIdRef.current === p.courierId) {
+          setMapCenter({ lat: p.latitude, lng: p.longitude });
+        }
       }
     },
     onOrderUpdated: () => {
@@ -1300,24 +1357,34 @@ export function DeliveryRoutesModal({
         ? pool
         : pool.slice(0, Math.min(motoboyCount, pool.length));
 
-      // Resolve/geocodifica antes do agrupamento para formar setores geográficos reais
+      // Resolve/geocodifica antes do agrupamento — bloqueia destino fake na loja se faltar GPS real
       const resolvedCoordMap = new Map<string, { lat: number; lng: number }>();
-      let unmappedInBatch = 0;
+      const unmappedOrdersList: PedidoOrderItem[] = [];
       for (const o of selectedOrders) {
         let coords = resolveOrderCoords(o);
         if (!coords) coords = await geocodeSingleOrder(o);
         if (coords) {
           resolvedCoordMap.set(o.id, coords);
         } else {
-          unmappedInBatch++;
+          unmappedOrdersList.push(o);
         }
+      }
+
+      if (unmappedOrdersList.length > 0) {
+        setPinningOrderId(unmappedOrdersList[0].id);
+        setStatusMsg(
+          `Bloqueado por segurança (sem destino fake na loja): ${unmappedOrdersList
+            .map((o) => o.orderNumber)
+            .join(", ")} sem GPS localizado. Clique no mapa para marcar a localização de ${unmappedOrdersList[0].orderNumber}.`
+        );
+        return;
       }
 
       const buckets = partitionOrdersByProximity(
         originLat,
         originLng,
         selectedOrders,
-        (o) => resolvedCoordMap.get(o.id) ?? { lat: originLat, lng: originLng },
+        (o) => resolvedCoordMap.get(o.id)!,
         targetCouriers.length
       );
 
@@ -1329,14 +1396,14 @@ export function DeliveryRoutesModal({
         const courier = targetCouriers[b];
 
         const stopsPayload = group.map((o) => {
-          const coords = resolvedCoordMap.get(o.id);
+          const coords = resolvedCoordMap.get(o.id)!;
           return {
             orderId: o.id,
             orderNumber: o.orderNumber,
             customerName: o.customerName,
             destinationAddress: o.deliveryAddressSummary || "Endereço informado no pedido",
-            destinationLatitude: coords?.lat ?? originLat,
-            destinationLongitude: coords?.lng ?? originLng,
+            destinationLatitude: coords.lat,
+            destinationLongitude: coords.lng,
             deliveryFee: o.netDeliveryFee || 6
           };
         });
@@ -1401,13 +1468,10 @@ export function DeliveryRoutesModal({
 
       if (results.length > 0) {
         setGeneratedRoutes(results);
-        const gpsWarn = unmappedInBatch > 0
-          ? ` Atenção: ${unmappedInBatch} pedido(s) sem GPS — use 'Marcar no Mapa' se precisar corrigir.`
-          : "";
         setStatusMsg(
           autoStart
-            ? `${results.length} rota(s) agrupada(s) e ${startedCount} saída(s) iniciada(s) em trânsito!${gpsWarn}`
-            : `Romaneio agrupado por proximidade para ${results.length} motoboy(s)! Clique em 'Iniciar Saída' ao liberar.${gpsWarn}`
+            ? `${results.length} rota(s) agrupada(s) e ${startedCount} saída(s) iniciada(s) em trânsito!`
+            : `Romaneio agrupado por proximidade para ${results.length} motoboy(s)! Clique em 'Iniciar Saída' ao liberar.`
         );
         await onRoutesGenerated();
         await loadHubOps();
@@ -1477,10 +1541,32 @@ export function DeliveryRoutesModal({
   }
 
   const gpsList = (hubOps?.gpsPositions || []).map((g) => {
+    const courierStatus = couriers.find((c) => c.id === g.courierId)?.status ?? g.status;
+    if (courierStatus === "Offline") {
+      return {
+        ...g,
+        status: courierStatus,
+        hasLiveGps: false,
+        latitude: null,
+        longitude: null,
+        speedKmh: null as number | null,
+        lastPingUtc: null
+      };
+    }
     const live = liveGpsMap[g.courierId];
-    return live
-      ? { ...g, hasLiveGps: true, latitude: live.lat, longitude: live.lng, lastPingUtc: live.updatedAt }
-      : g;
+    const lastPing = live?.updatedAt ?? g.lastPingUtc;
+    const lat = live?.lat ?? g.latitude;
+    const lng = live?.lng ?? g.longitude;
+    const age = formatGpsAge(lastPing, nowTickMs);
+    return {
+      ...g,
+      status: courierStatus,
+      hasLiveGps: Boolean(lat != null && lng != null && age.isFresh),
+      latitude: lat,
+      longitude: lng,
+      speedKmh: live?.speedKmh ?? null,
+      lastPingUtc: lastPing
+    };
   });
 
   function handleFitAllOnMap() {
@@ -1896,6 +1982,31 @@ export function DeliveryRoutesModal({
                   </div>
                 )}
 
+                {/* Live Follow Banner */}
+                {followingCourierId && (() => {
+                  const followed = gpsList.find((g) => g.courierId === followingCourierId);
+                  if (!followed) return null;
+                  return (
+                    <div
+                      data-testid="map-following-courier-banner"
+                      className="absolute right-3 top-3 z-30 flex items-center gap-2 rounded-xl border border-sky-400 bg-slate-950/90 px-3 py-1.5 text-xs font-bold text-sky-200 shadow-lg"
+                    >
+                      <Navigation className="h-3.5 w-3.5 text-sky-400" />
+                      <span>Acompanhando {followed.courierName.split(" ")[0]} ao vivo</span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setFollowingCourierId(null);
+                        }}
+                        className="rounded bg-white/15 px-2 py-0.5 text-[10px] text-white hover:bg-white/25"
+                      >
+                        Soltar
+                      </button>
+                    </div>
+                  );
+                })()}
+
                 {/* Zoom + Fit/Center + Filter overlay */}
                 <div className="absolute left-3 top-3 z-30 flex flex-col gap-2">
                   <div className="flex w-fit flex-col overflow-hidden rounded-lg border border-slate-300 bg-white text-slate-900 shadow">
@@ -2073,25 +2184,104 @@ export function DeliveryRoutesModal({
                   );
                 })()}
 
-                {/* Live Courier GPS Markers */}
+                {/* Live Courier GPS Markers (SVG motinha real, somente Online e com sinal recente <= 5m) */}
                 {gpsList
                   .filter((g) => g.hasLiveGps && g.latitude != null && g.longitude != null)
                   .map((g) => {
                     const p = projectToPercent(g.latitude!, g.longitude!);
                     const courierRun = activePersistedRuns.find((r) => r.courierId === g.courierId);
                     const courierRouteColor = courierRun ? effectiveRouteColors[courierRun.id] : undefined;
+                    const age = formatGpsAge(g.lastPingUtc, nowTickMs);
+                    const isFollowingThis = followingCourierId === g.courierId;
+                    const isPopoverOpen = selectedGpsCourierId === g.courierId;
+                    const markerColor = courierRouteColor || "#059669";
+                    const popoverAlignClass =
+                      p.left > 65 ? "right-0" : p.left < 35 ? "left-0" : "left-1/2 -translate-x-1/2";
+                    const popoverVerticalClass = p.top < 42 ? "top-full mt-2" : "bottom-full mb-2";
+
                     return (
                       <div
                         key={g.courierId}
-                        style={{
-                          left: `${p.left}%`,
-                          top: `${p.top}%`,
-                          backgroundColor: courierRouteColor || "#0284c7"
-                        }}
-                        className="absolute z-30 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white px-2 py-0.5 text-[10px] font-extrabold text-white shadow-md"
-                        title={`${g.courierName} · GPS ao vivo${g.lastPingUtc ? ` (${new Date(g.lastPingUtc).toLocaleTimeString("pt-BR")})` : ""}`}
+                        style={{ left: `${p.left}%`, top: `${p.top}%` }}
+                        className={`absolute -translate-x-1/2 -translate-y-1/2 ${isPopoverOpen ? "z-50" : isFollowingThis ? "z-40" : "z-30"}`}
+                        onClick={(e) => e.stopPropagation()}
                       >
-                        🏍 {g.courierName.split(" ")[0]}
+                        <button
+                          type="button"
+                          data-testid={`courier-gps-marker-${g.courierId}`}
+                          onClick={() => setSelectedGpsCourierId((prev) => (prev === g.courierId ? null : g.courierId))}
+                          style={{ backgroundColor: markerColor }}
+                          className={`group relative flex items-center gap-1.5 rounded-full border-2 px-2.5 py-1 text-[10px] font-extrabold text-white shadow-lg transition hover:scale-105 ${
+                            isFollowingThis ? "border-amber-300 ring-4 ring-amber-400/35" : "border-white"
+                          }`}
+                          title={`${g.courierName} · GPS ao vivo (${age.label})`}
+                        >
+                          {age.isFresh && (
+                            <span
+                              style={{ backgroundColor: markerColor }}
+                              className="pointer-events-none absolute -inset-1 -z-10 animate-ping rounded-full opacity-40"
+                            />
+                          )}
+                          <CourierVehicleSvg vehicleType={g.vehicleType} />
+                          <span className="max-w-[74px] truncate">{g.courierName.split(" ")[0]}</span>
+                          <span className="rounded bg-black/30 px-1 py-0.5 font-mono text-[9px] font-bold">
+                            {age.label}
+                          </span>
+                        </button>
+
+                        {isPopoverOpen && (
+                          <div
+                            className={`absolute ${popoverAlignClass} ${popoverVerticalClass} z-50 w-60 rounded-xl border border-white/20 bg-slate-950/95 p-3 text-left text-[11px] text-white shadow-2xl backdrop-blur-md`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <div className="font-extrabold text-white">{g.courierName}</div>
+                                <div className="text-[10px] text-emerald-300">
+                                  GPS Real · {age.label}
+                                  {typeof g.speedKmh === "number" && g.speedKmh > 0
+                                    ? ` · ${Math.round(g.speedKmh)} km/h`
+                                    : ""}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedGpsCourierId(null)}
+                                className="rounded px-1 text-slate-400 hover:bg-white/10 hover:text-white"
+                              >
+                                ✕
+                              </button>
+                            </div>
+                            {courierRun && (
+                              <div className="mt-1.5 rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[10px] text-slate-200">
+                                Rota <span className="font-mono font-bold text-amber-300">{courierRun.runCode}</span> ·{" "}
+                                {courierRun.stops.filter((s) => s.status === "Pending").length} parada(s) pendente(s)
+                              </div>
+                            )}
+                            <div className="mt-2 flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                data-testid={`follow-courier-btn-${g.courierId}`}
+                                onClick={() => {
+                                  if (isFollowingThis) {
+                                    setFollowingCourierId(null);
+                                  } else {
+                                    setFollowingCourierId(g.courierId);
+                                    setMapCenter({ lat: g.latitude!, lng: g.longitude! });
+                                    setZoom((z) => Math.max(z, 15));
+                                  }
+                                }}
+                                className={`flex flex-1 items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-[10px] font-extrabold transition ${
+                                  isFollowingThis
+                                    ? "bg-amber-400 text-slate-950"
+                                    : "bg-emerald-600 text-white hover:bg-emerald-500"
+                                }`}
+                              >
+                                <Crosshair className="h-3 w-3" />
+                                {isFollowingThis ? "Parar de acompanhar" : "Acompanhar no mapa"}
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -2261,161 +2451,201 @@ export function DeliveryRoutesModal({
                 <div className="text-[10px] font-bold tracking-wider text-violet-300">PONTO DE PARTIDA (LOJA)</div>
                 <div className="mt-0.5 text-sm font-bold text-white">{storeName}</div>
                 <div className="text-xs text-slate-300">{storeAddress}</div>
-              </div>
-
-              <div className="rounded-xl border border-white/10 bg-white/5 p-3 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <div className="text-xs font-bold text-white">Motoboys Disponíveis ({availableCouriers.length})</div>
-                    <div className="text-[11px] text-slate-300">Quantos entregadores ou seleção manual</div>
-                  </div>
-                  <label className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(hubOps?.settings.autoDispatchEnabled)}
-                      onChange={(e) => void handleSaveHubSettings({ autoDispatchEnabled: e.target.checked })}
-                    />
-                    Auto-despacho
-                  </label>
-                </div>
-
-                {(() => {
-                  const selectedAvailable = availableCouriers.filter((c) => selectedCourierIds.includes(c.id));
-                  const dropdownLabel =
-                    availableCouriers.length === 0
-                      ? "Nenhum motoboy disponível no momento"
-                      : selectedAvailable.length === 0
-                        ? `Automático (distribuir entre ${availableCouriers.length} disponível(is))`
-                        : selectedAvailable.length === 1
-                          ? `${selectedAvailable[0].fullName} (Livre)`
-                          : `${selectedAvailable.length} motoboy(s) selecionado(s)`;
-
-                  return (
-                    <div className="relative">
-                      <button
-                        type="button"
-                        data-courier-dropdown
-                        disabled={availableCouriers.length === 0}
-                        onClick={() => setCourierDropdownOpen((v) => !v)}
-                        className="flex w-full items-center justify-between gap-2 rounded-xl border border-white/15 bg-[#1b1330] px-3 py-2 text-left text-xs font-semibold text-white hover:border-amber-400/50 disabled:cursor-not-allowed disabled:opacity-60"
-                      >
-                        <span className="truncate">{dropdownLabel}</span>
-                        <ChevronDown className={`h-4 w-4 shrink-0 text-slate-300 transition ${courierDropdownOpen ? "rotate-180" : ""}`} />
-                      </button>
-
-                      {courierDropdownOpen && availableCouriers.length > 0 && (
-                        <div className="absolute left-0 right-0 z-30 mt-1.5 max-h-52 space-y-1 overflow-y-auto rounded-xl border border-white/15 bg-[#18102b] p-2 text-xs shadow-2xl">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedCourierIds([]);
-                              setCourierDropdownOpen(false);
-                            }}
-                            className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[11px] font-bold transition ${
-                              selectedAvailable.length === 0
-                                ? "bg-violet-600/35 text-violet-200"
-                                : "text-slate-300 hover:bg-white/10"
-                            }`}
-                          >
-                            <span>Automático (usar quantidade abaixo)</span>
-                            {selectedAvailable.length === 0 && <span>✓</span>}
-                          </button>
-                          {availableCouriers.map((c) => {
-                            const picked = selectedCourierIds.includes(c.id);
-                            return (
-                              <label
-                                key={c.id}
-                                className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[11px] font-bold transition ${
-                                  picked
-                                    ? "bg-emerald-500/25 text-emerald-200"
-                                    : "text-slate-200 hover:bg-white/10"
-                                }`}
-                              >
-                                <span className="flex items-center gap-2">
-                                  <input
-                                    type="checkbox"
-                                    checked={picked}
-                                    onChange={() =>
-                                      setSelectedCourierIds((prev) =>
-                                        prev.includes(c.id) ? prev.filter((x) => x !== c.id) : [...prev, c.id]
-                                      )
-                                    }
-                                    className="h-3.5 w-3.5 rounded accent-emerald-500"
-                                  />
-                                  {c.fullName}
-                                </span>
-                                <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[9px] text-emerald-300">
-                                  Disponível
-                                </span>
-                              </label>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })()}
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="flex items-center overflow-hidden rounded-lg border border-white/15 bg-[#1b1330]">
-                    <button type="button" onClick={() => setMotoboyCount((c) => Math.max(1, c - 1))} className="px-3 py-1.5 text-sm font-bold hover:bg-white/10">-</button>
-                    <span className="w-8 text-center font-mono text-sm font-bold">
-                      {availableCouriers.filter((c) => selectedCourierIds.includes(c.id)).length > 0
-                        ? availableCouriers.filter((c) => selectedCourierIds.includes(c.id)).length
-                        : motoboyCount}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setMotoboyCount((c) => Math.min(Math.max(12, availableCouriers.length), c + 1))}
-                      className="px-3 py-1.5 text-sm font-bold hover:bg-white/10"
-                    >
-                      +
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="routes-dispatch-start-btn"
-                    disabled={generating || selectedOrders.length === 0}
-                    onClick={() => void handleGenerateRoutes(true)}
-                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-extrabold text-white shadow hover:bg-emerald-500 disabled:opacity-50"
-                  >
-                    <Play className="h-3.5 w-3.5" />
-                    {generating ? "Despachando..." : "Despachar e Iniciar"}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="routes-save-only-btn"
-                    disabled={generating || selectedOrders.length === 0}
-                    onClick={() => void handleGenerateRoutes(false)}
-                    className="rounded-lg border border-violet-400/50 bg-violet-600/80 px-3 py-2 text-xs font-bold text-white hover:bg-violet-500 disabled:opacity-50"
-                    title="Montar romaneio sem iniciar a saída ainda"
-                  >
-                    {generating ? "..." : "Gerar Rotas"}
-                  </button>
-                </div>
-
-                {plannedClustersPreview.length > 0 && (
-                  <div className="rounded-lg border border-white/10 bg-[#140e24]/80 p-2 text-[11px]">
-                    <div className="mb-1 flex items-center justify-between text-[10px] font-bold uppercase tracking-wide text-slate-300">
-                      <span>Prévia por Proximidade ({selectedOrders.length} sem limite)</span>
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {plannedClustersPreview.map((grp) => (
-                        <span
-                          key={grp.courier.id}
-                          className="inline-flex items-center gap-1.5 rounded-md border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] font-semibold text-white"
-                        >
-                          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: grp.color }} />
-                          <span>{grp.courier.fullName.split(" ")[0]}:</span>
-                          <span className="font-mono text-emerald-300">
-                            {grp.orders.map((o) => o.orderNumber).join(", ")} ({grp.orders.length})
-                          </span>
-                        </span>
-                      ))}
-                    </div>
+                {hubOps && !hubOps.policy && (
+                  <div className="mt-2 rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 py-1.5 text-[10px] font-semibold text-amber-200">
+                    ⚠ Política de frete/raio não configurada. Pedidos sem GPS exigem marcação manual no mapa.
                   </div>
                 )}
               </div>
+
+              {(() => {
+                const selectedAvailable = availableCouriers.filter((c) => selectedCourierIds.includes(c.id));
+                const onRouteCouriers = couriers.filter(
+                  (c) =>
+                    c.isActive !== false &&
+                    (c.status === "OnRoute" || c.status === "Busy" || activePersistedRuns.some((r) => r.courierId === c.id))
+                );
+                const offlineCouriers = couriers.filter((c) => c.isActive === false || c.status === "Offline");
+                const singleDirectCourier = selectedAvailable.length === 1 ? selectedAvailable[0] : null;
+
+                return (
+                  <div className="rounded-xl border border-white/10 bg-white/5 p-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-bold text-white">Frota em Tempo Real</div>
+                        <div className="text-[11px] text-slate-300">
+                          Selecione 1 motoboy para atribuir direto ou deixe no Automático (sem limite/moto)
+                        </div>
+                      </div>
+                      <label className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-300">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(hubOps?.settings.autoDispatchEnabled)}
+                          onChange={(e) => void handleSaveHubSettings({ autoDispatchEnabled: e.target.checked })}
+                        />
+                        Auto-despacho
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5 text-center text-[10px] font-bold">
+                      <div className="rounded-lg border border-emerald-400/25 bg-emerald-500/10 px-2 py-1 text-emerald-200">
+                        🟢 Disponíveis ({availableCouriers.length})
+                      </div>
+                      <div className="rounded-lg border border-sky-400/25 bg-sky-500/10 px-2 py-1 text-sky-200">
+                        🔵 Em Rota ({onRouteCouriers.length})
+                      </div>
+                      <div className="rounded-lg border border-white/15 bg-white/5 px-2 py-1 text-slate-300">
+                        ⚫ Offline ({offlineCouriers.length})
+                      </div>
+                    </div>
+
+                    {availableCouriers.length === 0 ? (
+                      <div className="rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-[11px] font-semibold text-amber-200">
+                        Nenhum motoboy com status Disponível agora. Abra o portal <span className="font-mono">/entregador</span> ou altere um entregador para Disponível na aba Frota.
+                      </div>
+                    ) : (
+                      <div className="max-h-44 space-y-1.5 overflow-y-auto pr-0.5">
+                        <button
+                          type="button"
+                          onClick={() => setSelectedCourierIds([])}
+                          className={`flex w-full items-center justify-between rounded-xl border px-2.5 py-2 text-left text-[11px] font-bold transition ${
+                            selectedAvailable.length === 0
+                              ? "border-violet-400/60 bg-violet-600/30 text-violet-100"
+                              : "border-white/10 bg-[#18102b] text-slate-300 hover:bg-white/10"
+                          }`}
+                        >
+                          <span>✨ Automático (distribuir por proximidade entre disponíveis)</span>
+                          {selectedAvailable.length === 0 && <span className="text-violet-200">✓</span>}
+                        </button>
+
+                        {availableCouriers.map((c) => {
+                          const picked = selectedCourierIds.includes(c.id);
+                          const gpsInfo = gpsList.find((g) => g.courierId === c.id);
+                          const age = formatGpsAge(gpsInfo?.lastPingUtc ?? c.lastLocationAtUtc, nowTickMs);
+                          const hasLive = Boolean(gpsInfo?.hasLiveGps && gpsInfo.latitude != null && gpsInfo.longitude != null);
+                          return (
+                            <div
+                              key={c.id}
+                              data-testid={`fleet-assign-card-${c.id}`}
+                              className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-[11px] transition ${
+                                picked
+                                  ? "border-emerald-400/60 bg-emerald-500/20 text-emerald-100"
+                                  : "border-white/10 bg-[#18102b] text-slate-200 hover:border-white/25"
+                              }`}
+                            >
+                              <label className="flex flex-1 cursor-pointer items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={picked}
+                                  onChange={() =>
+                                    setSelectedCourierIds((prev) =>
+                                      prev.includes(c.id) ? prev.filter((x) => x !== c.id) : [...prev, c.id]
+                                    )
+                                  }
+                                  className="h-3.5 w-3.5 shrink-0 rounded accent-emerald-500"
+                                />
+                                <CourierVehicleSvg vehicleType={c.vehicleType} />
+                                <span className="truncate font-bold">{c.fullName}</span>
+                              </label>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                <span
+                                  className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${
+                                    hasLive
+                                      ? "bg-emerald-500/25 text-emerald-200"
+                                      : "bg-white/10 text-slate-300"
+                                  }`}
+                                >
+                                  {hasLive ? `GPS ${age.label}` : "Sem GPS vivo"}
+                                </span>
+                                {hasLive && gpsInfo?.latitude != null && gpsInfo.longitude != null && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setFollowingCourierId((prev) => (prev === c.id ? null : c.id));
+                                      setMapCenter({ lat: gpsInfo.latitude!, lng: gpsInfo.longitude! });
+                                      setZoom((z) => Math.max(z, 15));
+                                    }}
+                                    title="Acompanhar motinha no mapa"
+                                    className={`rounded-lg px-1.5 py-1 text-[9px] font-extrabold ${
+                                      followingCourierId === c.id
+                                        ? "bg-amber-400 text-slate-950"
+                                        : "bg-white/10 text-slate-200 hover:bg-white/20"
+                                    }`}
+                                  >
+                                    <Crosshair className="h-3 w-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      {selectedAvailable.length === 0 && (
+                        <div className="flex items-center overflow-hidden rounded-lg border border-white/15 bg-[#1b1330]">
+                          <button type="button" onClick={() => setMotoboyCount((c) => Math.max(1, c - 1))} className="px-3 py-1.5 text-sm font-bold hover:bg-white/10">-</button>
+                          <span className="w-8 text-center font-mono text-sm font-bold">{motoboyCount}</span>
+                          <button
+                            type="button"
+                            onClick={() => setMotoboyCount((c) => Math.min(Math.max(12, availableCouriers.length), c + 1))}
+                            className="px-3 py-1.5 text-sm font-bold hover:bg-white/10"
+                          >
+                            +
+                          </button>
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        data-testid="routes-dispatch-start-btn"
+                        disabled={generating || selectedOrders.length === 0}
+                        onClick={() => void handleGenerateRoutes(true)}
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-extrabold text-white shadow hover:bg-emerald-500 disabled:opacity-50"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        {generating
+                          ? "Despachando..."
+                          : singleDirectCourier
+                            ? `Despachar p/ ${singleDirectCourier.fullName.split(" ")[0]}`
+                            : "Despachar e Iniciar"}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="routes-save-only-btn"
+                        disabled={generating || selectedOrders.length === 0}
+                        onClick={() => void handleGenerateRoutes(false)}
+                        className="rounded-lg border border-violet-400/50 bg-violet-600/80 px-3 py-2 text-xs font-bold text-white hover:bg-violet-500 disabled:opacity-50"
+                        title="Montar romaneio sem iniciar a saída ainda"
+                      >
+                        {generating ? "..." : "Gerar Rotas"}
+                      </button>
+                    </div>
+
+                    {plannedClustersPreview.length > 0 && (
+                      <div className="rounded-lg border border-white/10 bg-[#140e24]/80 p-2 text-[11px]">
+                        <div className="mb-1 flex items-center justify-between text-[10px] font-bold uppercase tracking-wide text-slate-300">
+                          <span>Prévia por Proximidade ({selectedOrders.length} sem limite)</span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {plannedClustersPreview.map((grp) => (
+                            <span
+                              key={grp.courier.id}
+                              className="inline-flex items-center gap-1.5 rounded-md border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] font-semibold text-white"
+                            >
+                              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: grp.color }} />
+                              <span>{grp.courier.fullName.split(" ")[0]}:</span>
+                              <span className="font-mono text-emerald-300">
+                                {grp.orders.map((o) => o.orderNumber).join(", ")} ({grp.orders.length})
+                              </span>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
                 <div className="flex items-center gap-1">

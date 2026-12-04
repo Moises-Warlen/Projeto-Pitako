@@ -544,4 +544,78 @@ public sealed class DeliveryRoutesAndCourierFleetE2ETests : IAsyncLifetime
         var dash2Json = await dash2.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal($"Motoboy Equipe {suffix}", dash2Json.GetProperty("courier").GetProperty("fullName").GetString());
     }
+
+    [Fact]
+    public async Task CourierOffline_CutsLiveGpsExposureAcrossHubOpsAndCouriersList()
+    {
+        var storeLogin = await _client!.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "acai-demo",
+            email = "admin@tropicalexpress.com.br",
+            password = "Store@12345"
+        });
+        Assert.Equal(HttpStatusCode.OK, storeLogin.StatusCode);
+        var adminToken = (await storeLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        var suffix = Guid.NewGuid().ToString("N")[..6];
+        var courierEmail = $"moto.lgpd.{suffix}@tropicalexpress.com.br";
+        var createRes = await _client.SendAsync(AuthReq(HttpMethod.Post, "/api/v1/delivery/couriers", adminToken, new
+        {
+            fullName = $"Motoboy LGPD {suffix}",
+            phone = "16992223344",
+            vehicleType = 1,
+            commissionMode = 1,
+            fixedCommissionAmount = 7.00m,
+            loginEmail = courierEmail,
+            loginPassword = "Moto@12345"
+        }));
+        Assert.Equal(HttpStatusCode.Created, createRes.StatusCode);
+        var courierId = (await createRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var courierLogin = await _client.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "acai-demo",
+            email = courierEmail,
+            password = "Moto@12345"
+        });
+        Assert.Equal(HttpStatusCode.OK, courierLogin.StatusCode);
+        var courierToken = (await courierLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        var pingRes = await _client.SendAsync(AuthReq(HttpMethod.Post, "/api/v1/courier/me/gps-ping", courierToken, new
+        {
+            latitude = -21.1704d,
+            longitude = -47.8103d,
+            speedKmh = 42.0d
+        }));
+        Assert.Equal(HttpStatusCode.OK, pingRes.StatusCode);
+
+        // Enquanto Online (Available), GPS ao vivo aparece
+        var hubOnlineRes = await _client.SendAsync(AuthReq(HttpMethod.Get, "/api/v1/delivery/hub-ops", adminToken));
+        Assert.Equal(HttpStatusCode.OK, hubOnlineRes.StatusCode);
+        var hubOnlineJson = await hubOnlineRes.Content.ReadFromJsonAsync<JsonElement>();
+        var gpsOnline = hubOnlineJson.GetProperty("gpsPositions").EnumerateArray()
+            .First(x => x.GetProperty("courierId").GetGuid() == courierId);
+        Assert.True(gpsOnline.GetProperty("hasLiveGps").GetBoolean());
+        Assert.Equal(-21.1704d, gpsOnline.GetProperty("latitude").GetDouble(), 4);
+
+        // Ao ficar Offline, LGPD corta exposição de GPS ao vivo nos painéis
+        var offRes = await _client.SendAsync(AuthReq(HttpMethod.Post, "/api/v1/courier/me/status", courierToken, new { action = "Offline" }));
+        Assert.Equal(HttpStatusCode.OK, offRes.StatusCode);
+
+        var hubOfflineRes = await _client.SendAsync(AuthReq(HttpMethod.Get, "/api/v1/delivery/hub-ops", adminToken));
+        Assert.Equal(HttpStatusCode.OK, hubOfflineRes.StatusCode);
+        var hubOfflineJson = await hubOfflineRes.Content.ReadFromJsonAsync<JsonElement>();
+        var gpsOffline = hubOfflineJson.GetProperty("gpsPositions").EnumerateArray()
+            .First(x => x.GetProperty("courierId").GetGuid() == courierId);
+        Assert.False(gpsOffline.GetProperty("hasLiveGps").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, gpsOffline.GetProperty("latitude").ValueKind);
+        Assert.Equal(JsonValueKind.Null, gpsOffline.GetProperty("longitude").ValueKind);
+
+        var couriersRes = await _client.SendAsync(AuthReq(HttpMethod.Get, "/api/v1/delivery/couriers", adminToken));
+        Assert.Equal(HttpStatusCode.OK, couriersRes.StatusCode);
+        var couriersJson = await couriersRes.Content.ReadFromJsonAsync<JsonElement>();
+        var courierRow = couriersJson.GetProperty("couriers").EnumerateArray().First(x => x.GetProperty("id").GetGuid() == courierId);
+        Assert.False(courierRow.GetProperty("hasLiveGps").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, courierRow.GetProperty("lastKnownLatitude").ValueKind);
+    }
 }

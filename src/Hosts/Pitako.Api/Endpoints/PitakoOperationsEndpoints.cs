@@ -2434,29 +2434,38 @@ public static class PitakoOperationsEndpoints
             {
                 storeSlug = tenant?.Slug ?? string.Empty,
                 storeName = tenant?.TradeName ?? string.Empty,
-                couriers = couriers.Select(c => new
+                couriers = couriers.Select(c =>
                 {
-                    c.Id,
-                    c.FullName,
-                    c.Phone,
-                    vehicleType = c.VehicleType.ToString(),
-                    vehicleTypeCode = (int)c.VehicleType,
-                    status = c.Availability.ToString(),
-                    isActive = c.IsActive,
-                    c.LicensePlate,
-                    c.DocumentNumber,
-                    c.PhotoUrl,
-                    commissionMode = c.CommissionMode.ToString(),
-                    commissionModeCode = (int)c.CommissionMode,
-                    fixedCommissionAmount = c.FixedCommission.Amount,
-                    c.FreightCommissionPercentage,
-                    dailyRateAmount = c.DailyRate.Amount,
-                    perKmRateAmount = c.PerKmRate.Amount,
-                    c.LinkedUserId,
-                    hasLiveGps = c.LastKnownLatitude.HasValue && c.LastKnownLongitude.HasValue,
-                    c.LastKnownLatitude,
-                    c.LastKnownLongitude,
-                    c.LastLocationAtUtc
+                    var allowGps = c.IsActive && c.Availability != CourierAvailabilityStatus.Offline;
+                    var hasFreshGps = allowGps &&
+                                      c.LastKnownLatitude.HasValue &&
+                                      c.LastKnownLongitude.HasValue &&
+                                      c.LastLocationAtUtc.HasValue &&
+                                      (DateTimeOffset.UtcNow - c.LastLocationAtUtc.Value) <= TimeSpan.FromMinutes(10);
+                    return new
+                    {
+                        c.Id,
+                        c.FullName,
+                        c.Phone,
+                        vehicleType = c.VehicleType.ToString(),
+                        vehicleTypeCode = (int)c.VehicleType,
+                        status = c.Availability.ToString(),
+                        isActive = c.IsActive,
+                        c.LicensePlate,
+                        c.DocumentNumber,
+                        c.PhotoUrl,
+                        commissionMode = c.CommissionMode.ToString(),
+                        commissionModeCode = (int)c.CommissionMode,
+                        fixedCommissionAmount = c.FixedCommission.Amount,
+                        c.FreightCommissionPercentage,
+                        dailyRateAmount = c.DailyRate.Amount,
+                        perKmRateAmount = c.PerKmRate.Amount,
+                        c.LinkedUserId,
+                        hasLiveGps = hasFreshGps,
+                        lastKnownLatitude = allowGps ? c.LastKnownLatitude : null,
+                        lastKnownLongitude = allowGps ? c.LastKnownLongitude : null,
+                        lastLocationAtUtc = allowGps ? c.LastLocationAtUtc : null
+                    };
                 }),
                 courierUsers,
                 activeOrderIds,
@@ -2923,18 +2932,27 @@ public static class PitakoOperationsEndpoints
             var bindings = await bindingRepo.ListAllAsync(ct);
             var state = await DeliveryHubPersistenceHelper.LoadAsync(hubRepo, settingRepo, tenantId, clock.UtcNow, ct);
 
-            // GPS real exclusivamente a partir de coordenadas registradas no entregador (sem posições fictícias).
-            var gpsPositions = couriers.Select(c => new
+            // GPS real exclusivamente de entregadores online/ativos com sinal recente (LGPD: corta rastreio quando Offline).
+            var gpsPositions = couriers.Select(c =>
             {
-                courierId = c.Id,
-                courierName = c.FullName,
-                status = c.Availability.ToString(),
-                vehicleType = c.VehicleType.ToString(),
-                hasLiveGps = c.LastKnownLatitude.HasValue && c.LastKnownLongitude.HasValue,
-                latitude = c.LastKnownLatitude,
-                longitude = c.LastKnownLongitude,
-                batteryPct = (int?)null,
-                lastPingUtc = c.LastLocationAtUtc
+                var allowGps = c.IsActive && c.Availability != CourierAvailabilityStatus.Offline;
+                var hasFreshGps = allowGps &&
+                                  c.LastKnownLatitude.HasValue &&
+                                  c.LastKnownLongitude.HasValue &&
+                                  c.LastLocationAtUtc.HasValue &&
+                                  (clock.UtcNow - c.LastLocationAtUtc.Value) <= TimeSpan.FromMinutes(10);
+                return new
+                {
+                    courierId = c.Id,
+                    courierName = c.FullName,
+                    status = c.Availability.ToString(),
+                    vehicleType = c.VehicleType.ToString(),
+                    hasLiveGps = hasFreshGps,
+                    latitude = allowGps ? c.LastKnownLatitude : null,
+                    longitude = allowGps ? c.LastKnownLongitude : null,
+                    batteryPct = (int?)null,
+                    lastPingUtc = allowGps ? c.LastLocationAtUtc : null
+                };
             });
 
             return Results.Ok(new

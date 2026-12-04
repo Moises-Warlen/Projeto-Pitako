@@ -23,6 +23,7 @@ import {
   RefreshCw,
   Send,
   Signal,
+  Sun,
   Truck,
   User,
   WifiOff,
@@ -32,6 +33,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePwaInstall } from "@/components/PwaInstallSupport";
 import { apiFetch, compressImageFileToDataUrl, loadSession, logoutSession } from "@/lib/api";
 import { downloadCourierHistoryPdf } from "@/lib/courierHistoryPdf";
+import { usePitakoRealtime } from "@/lib/usePitakoRealtime";
 
 interface CourierStopDto {
   id: string;
@@ -133,6 +135,39 @@ function formatLocalYmd(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
+function buildWhatsAppCustomerUrl(phone: string, orderNumber: string, customerName: string): string | null {
+  const digits = phone.replace(/\D/g, "");
+  if (digits.length < 8) return null;
+  const full = digits.length <= 11 ? `55${digits}` : digits;
+  const msg = `Olá ${customerName || "cliente"}! Sou o entregador do seu pedido ${orderNumber}. Estou a caminho!`;
+  return `https://wa.me/${full}?text=${encodeURIComponent(msg)}`;
+}
+
+function playGentleDispatchChime() {
+  try {
+    if (typeof window === "undefined") return;
+    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+      navigator.vibrate([120, 60, 120]);
+    }
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(784, ctx.currentTime);
+    osc.frequency.setValueAtTime(1046.5, ctx.currentTime + 0.12);
+    gain.gain.setValueAtTime(0.08, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.32);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.34);
+  } catch {
+    // WebAudio blocked or unsupported before user gesture
+  }
+}
+
 function CourierEmptyBikeIllustration() {
   return (
     <svg viewBox="0 0 260 140" className="mx-auto h-32 w-60" aria-hidden="true">
@@ -194,14 +229,18 @@ export default function EntregadorDashboardPage() {
   }>({ seenChatIds: [], seenStopIds: [], seenOccIds: [] });
   const { canPromptInstall, isInstalledStandalone, triggerInstall } = usePwaInstall();
 
-  // GPS tracking state
+  // GPS tracking & Wake Lock state
   const [gpsEnabled, setGpsEnabled] = useState(false);
   const [gpsPermission, setGpsPermission] = useState<"unknown" | "granted" | "denied">("unknown");
   const [lastCoords, setLastCoords] = useState<{ lat: number; lng: number; accuracy?: number | null; at: string } | null>(null);
   const [offlineQueueCount, setOfflineQueueCount] = useState(0);
+  const [wakeLockDesired, setWakeLockDesired] = useState(true);
+  const [wakeLockActive, setWakeLockActive] = useState(false);
   const watchIdRef = useRef<number | null>(null);
+  const wakeLockSentinelRef = useRef<{ release: () => Promise<void> } | null>(null);
   const autoOnlineDoneRef = useRef(false);
   const hasLoadedOnceRef = useRef(false);
+  const previousRunIdRef = useRef<string | null>(null);
 
   // Stop interaction states
   const [pins, setPins] = useState<Record<string, string>>({});
@@ -255,6 +294,17 @@ export default function EntregadorDashboardPage() {
     if (res.ok && res.data) {
       setData(res.data);
       setErrorMsg(null);
+      const nextRunId = res.data.activeRun?.id ?? null;
+      if (hasLoadedOnceRef.current && nextRunId && previousRunIdRef.current !== nextRunId) {
+        playGentleDispatchChime();
+        setFeedback(`Nova rota ${res.data.activeRun?.runCode || ""} recebida!`);
+      }
+      previousRunIdRef.current = nextRunId;
+
+      if (res.data.courier.status === "Offline") {
+        setGpsEnabled(false);
+      }
+
       if (
         !autoOnlineDoneRef.current &&
         typeof window !== "undefined" &&
@@ -269,7 +319,40 @@ export default function EntregadorDashboardPage() {
         );
         if (onRes.ok) {
           setData((prev) => (prev ? { ...prev, courier: { ...prev.courier, status: onRes.data?.status || "Available" } } : prev));
-          setFeedback("Você entrou como DISPONÍVEL! Ative o GPS Real para transmitir sua localização.");
+          if (typeof navigator !== "undefined" && navigator.permissions?.query) {
+            try {
+              const perm = await navigator.permissions.query({ name: "geolocation" as PermissionName });
+              if (perm.state === "granted") {
+                setGpsPermission("granted");
+                setGpsEnabled(true);
+                setFeedback("Você entrou como DISPONÍVEL e o GPS Real foi ativado!");
+              } else {
+                if (perm.state === "denied") setGpsPermission("denied");
+                setFeedback("Você entrou como DISPONÍVEL! Toque em Ativar GPS Real para transmitir sua localização.");
+              }
+            } catch {
+              setFeedback("Você entrou como DISPONÍVEL! Ative o GPS Real para transmitir sua localização.");
+            }
+          } else {
+            setFeedback("Você entrou como DISPONÍVEL! Ative o GPS Real para transmitir sua localização.");
+          }
+        }
+      } else if (
+        typeof navigator !== "undefined" &&
+        navigator.permissions?.query &&
+        res.data.courier.status !== "Offline" &&
+        !hasLoadedOnceRef.current
+      ) {
+        try {
+          const perm = await navigator.permissions.query({ name: "geolocation" as PermissionName });
+          if (perm.state === "granted") {
+            setGpsPermission("granted");
+            setGpsEnabled(true);
+          } else if (perm.state === "denied") {
+            setGpsPermission("denied");
+          }
+        } catch {
+          // Permissions API unavailable
         }
       }
       if (res.data.courier.lastKnownLatitude != null && res.data.courier.lastKnownLongitude != null) {
@@ -287,12 +370,77 @@ export default function EntregadorDashboardPage() {
     setLoading(false);
   }, []);
 
+  const realtimeState = usePitakoRealtime(token || null, {
+    onOrderUpdated: () => {
+      void loadDashboard();
+    }
+  });
+
   useEffect(() => {
     setOfflineQueueCount(readQueue().length);
     void loadDashboard();
-    const id = setInterval(() => void loadDashboard(), 12000);
+    const id = setInterval(() => void loadDashboard(), 20000);
     return () => clearInterval(id);
   }, [loadDashboard]);
+
+  // Wake Lock API: mantém tela ativa enquanto em rota ou com GPS ligado e Online
+  useEffect(() => {
+    let cancelled = false;
+    const isOnlineCourier = Boolean(data && data.courier.status !== "Offline");
+    const shouldHoldLock =
+      isOnlineCourier &&
+      wakeLockDesired &&
+      (gpsEnabled || data?.activeRun?.status === "InTransit") &&
+      typeof navigator !== "undefined" &&
+      "wakeLock" in navigator;
+
+    async function syncWakeLock() {
+      if (!shouldHoldLock) {
+        if (wakeLockSentinelRef.current) {
+          try {
+            await wakeLockSentinelRef.current.release();
+          } catch {
+            // ignore
+          }
+          wakeLockSentinelRef.current = null;
+        }
+        if (!cancelled) setWakeLockActive(false);
+        return;
+      }
+      if (wakeLockSentinelRef.current) {
+        if (!cancelled) setWakeLockActive(true);
+        return;
+      }
+      try {
+        const nav = navigator as unknown as {
+          wakeLock?: { request: (type: "screen") => Promise<{ release: () => Promise<void> }> };
+        };
+        const sentinel = await nav.wakeLock?.request("screen");
+        if (sentinel && !cancelled) {
+          wakeLockSentinelRef.current = sentinel;
+          setWakeLockActive(true);
+        } else if (sentinel) {
+          await sentinel.release();
+        }
+      } catch {
+        if (!cancelled) setWakeLockActive(false);
+      }
+    }
+
+    void syncWakeLock();
+    return () => {
+      cancelled = true;
+    };
+  }, [data, gpsEnabled, wakeLockDesired]);
+
+  useEffect(() => {
+    return () => {
+      if (wakeLockSentinelRef.current) {
+        void wakeLockSentinelRef.current.release();
+        wakeLockSentinelRef.current = null;
+      }
+    };
+  }, []);
 
   // Atualiza manifest PWA dinâmico com o nome/slug real da loja atual para instalação mobile
   useEffect(() => {
@@ -701,6 +849,19 @@ export default function EntregadorDashboardPage() {
 
   const isAvailable = data?.courier.status === "Available";
   const isOnRoute = data?.courier.status === "OnRoute";
+  const isOffline = data?.courier.status === "Offline";
+  const isInsecureContext = typeof window !== "undefined" && !window.isSecureContext;
+  const wakeLockSupported = typeof navigator !== "undefined" && "wakeLock" in navigator;
+
+  const todayStats = useMemo(() => {
+    const todayYmd = formatLocalYmd(new Date());
+    const todayRuns = (data?.recentRuns ?? []).filter((r) => formatLocalYmd(new Date(r.assignedAtUtc)) === todayYmd);
+    return {
+      runs: todayRuns.length,
+      delivered: todayRuns.reduce((sum, r) => sum + r.deliveredStops, 0),
+      commission: todayRuns.reduce((sum, r) => sum + r.commission, 0)
+    };
+  }, [data?.recentRuns]);
 
   const lastUpdateTimeLabel = lastCoords?.at
     ? new Date(lastCoords.at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })
@@ -954,51 +1115,102 @@ export default function EntregadorDashboardPage() {
 
         {data && (
           <>
-            {/* GPS Status Bar */}
+            {/* GPS Status Bar + SignalR + Wake Lock + LGPD */}
             <div
-              className={`flex items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 shadow-sm ${
-                gpsEnabled
+              className={`space-y-2 rounded-2xl border px-3.5 py-2.5 shadow-sm ${
+                gpsEnabled && !isOffline
                   ? "border-emerald-200 bg-emerald-50 text-emerald-950"
                   : "border-slate-200 bg-white text-slate-700"
               }`}
             >
-              <div className="flex min-w-0 items-center gap-2.5">
-                <MapPin className={`h-6 w-6 shrink-0 ${gpsEnabled ? "text-emerald-700" : "text-slate-400"}`} />
-                <div className="min-w-0">
-                  <p className="text-sm font-extrabold leading-tight">
-                    {gpsEnabled ? "GPS Ativo" : "GPS Pausado"}
-                  </p>
-                  <p className="truncate text-[11px] text-slate-600">
-                    {gpsEnabled
-                      ? `${lastCoords?.accuracy ? `Precisão: ± ${Math.round(lastCoords.accuracy)} m · ` : ""}Última atualização: ${lastUpdateTimeLabel}`
-                      : gpsPermission === "denied"
-                        ? "Permissão GPS bloqueada no aparelho"
-                        : lastCoords
-                          ? `Última atualização: ${lastUpdateTimeLabel}`
-                          : "Toque em Ativar GPS para enviar sua posição"}
-                  </p>
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <MapPin className={`h-6 w-6 shrink-0 ${gpsEnabled && !isOffline ? "text-emerald-700" : "text-slate-400"}`} />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <p className="text-sm font-extrabold leading-tight">
+                        {isOffline ? "Offline · GPS Desligado" : gpsEnabled ? "GPS Real Ativo" : "GPS Pausado"}
+                      </p>
+                      <span
+                        data-testid="courier-realtime-badge"
+                        className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          realtimeState === "connected"
+                            ? "bg-emerald-600/15 text-emerald-800"
+                            : "bg-slate-200 text-slate-700"
+                        }`}
+                      >
+                        <span className={`h-1.5 w-1.5 rounded-full ${realtimeState === "connected" ? "bg-emerald-600" : "bg-amber-500"}`} />
+                        {realtimeState === "connected" ? "Ao Vivo" : "Sincronizando"}
+                      </span>
+                    </div>
+                    <p className="truncate text-[11px] text-slate-600">
+                      {isOffline
+                        ? "LGPD: localização interrompida enquanto você está Offline."
+                        : gpsEnabled
+                          ? `${lastCoords?.accuracy ? `Precisão: ± ${Math.round(lastCoords.accuracy)} m · ` : ""}Último envio: ${lastUpdateTimeLabel}`
+                          : gpsPermission === "denied"
+                            ? "Permissão GPS bloqueada no aparelho"
+                            : lastCoords
+                              ? `Último envio: ${lastUpdateTimeLabel}`
+                              : "Toque em Ativar GPS Real para transmitir sua posição"}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  {offlineQueueCount > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-900">
+                      <WifiOff className="h-3 w-3" /> {offlineQueueCount}
+                    </span>
+                  )}
+                  <Signal className={`h-6 w-6 ${gpsEnabled && !isOffline ? "text-emerald-600" : "text-slate-300"}`} />
                 </div>
               </div>
 
-              <div className="flex shrink-0 items-center gap-2">
-                {offlineQueueCount > 0 && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-900">
-                    <WifiOff className="h-3 w-3" /> {offlineQueueCount}
-                  </span>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-black/5 pt-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-2 font-bold text-slate-700">
+                  <span>Hoje: {todayStats.delivered} entrega(s)</span>
+                  <span className="text-slate-300">•</span>
+                  <span className="font-mono text-emerald-700">R$ {todayStats.commission.toFixed(2)}</span>
+                </div>
+                {wakeLockSupported && (
+                  <button
+                    type="button"
+                    data-testid="courier-wakelock-toggle"
+                    onClick={() => setWakeLockDesired((v) => !v)}
+                    className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-extrabold transition ${
+                      wakeLockDesired && wakeLockActive
+                        ? "bg-amber-200 text-amber-950"
+                        : wakeLockDesired
+                          ? "bg-slate-200 text-slate-700"
+                          : "bg-slate-100 text-slate-500"
+                    }`}
+                    title="Impede a tela do celular de apagar durante as entregas"
+                  >
+                    <Sun className="h-3 w-3" />
+                    {wakeLockDesired ? (wakeLockActive ? "Tela Ligada: Ativa" : "Tela Ligada: Pronta") : "Tela Ligada: Off"}
+                  </button>
                 )}
-                <Signal className={`h-6 w-6 ${gpsEnabled ? "text-emerald-600" : "text-slate-300"}`} />
               </div>
+
+              {isInsecureContext && (
+                <div className="rounded-xl border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-[10px] font-semibold text-amber-900">
+                  ⚠ Navegadores bloqueiam o GPS fora de HTTPS (exceto localhost). Use HTTPS em produção.
+                </div>
+              )}
             </div>
 
             {/* Dual Main Action Buttons */}
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
+                disabled={isOffline}
                 onClick={() => setGpsEnabled((g) => !g)}
-                className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white py-3 text-sm font-extrabold text-slate-800 shadow-sm hover:bg-slate-50"
+                title={isOffline ? "Fique Online antes de transmitir o GPS" : "Alternar envio de GPS real"}
+                className="flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white py-3 text-sm font-extrabold text-slate-800 shadow-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {gpsEnabled ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 text-emerald-600" />}
-                {gpsEnabled ? "Pausar GPS" : "Ativar GPS Real"}
+                {gpsEnabled && !isOffline ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 text-emerald-600" />}
+                {gpsEnabled && !isOffline ? "Pausar GPS" : "Ativar GPS Real"}
               </button>
 
               {data.courier.status === "Offline" ? (
@@ -1092,14 +1304,33 @@ export default function EntregadorDashboardPage() {
                           >
                             <Navigation className="h-3.5 w-3.5" /> Google Maps
                           </a>
-                          {nextPendingStop.customerPhone && (
-                            <a
-                              href={`tel:${nextPendingStop.customerPhone.replace(/\D/g, "")}`}
-                              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 font-bold text-slate-800 hover:bg-slate-100"
-                            >
-                              <Phone className="h-3.5 w-3.5" /> Ligar
-                            </a>
-                          )}
+                          {nextPendingStop.customerPhone && (() => {
+                            const waUrl = buildWhatsAppCustomerUrl(
+                              nextPendingStop.customerPhone,
+                              nextPendingStop.orderNumber,
+                              nextPendingStop.customerName
+                            );
+                            return (
+                              <>
+                                {waUrl && (
+                                  <a
+                                    href={waUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 font-extrabold text-white shadow-xs hover:bg-emerald-700"
+                                  >
+                                    <MessageSquare className="h-3.5 w-3.5" /> WhatsApp
+                                  </a>
+                                )}
+                                <a
+                                  href={`tel:${nextPendingStop.customerPhone.replace(/\D/g, "")}`}
+                                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 font-bold text-slate-800 hover:bg-slate-100"
+                                >
+                                  <Phone className="h-3.5 w-3.5" /> Ligar
+                                </a>
+                              </>
+                            );
+                          })()}
                         </div>
                       </div>
                     );
@@ -1141,11 +1372,30 @@ export default function EntregadorDashboardPage() {
                           <a href={stopNav.googleMapsUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 rounded-xl bg-sky-600 px-3 py-1.5 font-extrabold text-white hover:bg-sky-700">
                             <Navigation className="h-3.5 w-3.5" /> Google Maps
                           </a>
-                          {stop.customerPhone && (
-                            <a href={`tel:${stop.customerPhone.replace(/\D/g, "")}`} className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-bold text-slate-700 hover:bg-slate-50">
-                              <Phone className="h-3.5 w-3.5" /> Ligar Cliente
-                            </a>
-                          )}
+                          {stop.customerPhone && (() => {
+                            const waUrl = buildWhatsAppCustomerUrl(
+                              stop.customerPhone,
+                              stop.orderNumber,
+                              stop.customerName
+                            );
+                            return (
+                              <>
+                                {waUrl && (
+                                  <a
+                                    href={waUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 font-extrabold text-white hover:bg-emerald-700"
+                                  >
+                                    <MessageSquare className="h-3.5 w-3.5" /> WhatsApp
+                                  </a>
+                                )}
+                                <a href={`tel:${stop.customerPhone.replace(/\D/g, "")}`} className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 font-bold text-slate-700 hover:bg-slate-50">
+                                  <Phone className="h-3.5 w-3.5" /> Ligar Cliente
+                                </a>
+                              </>
+                            );
+                          })()}
                         </div>
 
                         {isPending && (

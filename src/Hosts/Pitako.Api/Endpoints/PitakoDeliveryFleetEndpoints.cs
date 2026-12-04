@@ -600,6 +600,8 @@ public static class PitakoDeliveryFleetEndpoints
             CourierStatusReq req,
             ApiSecurityGuard guard,
             CourierDispatchAndGpsService svc,
+            IOrderRealtimeNotifier realtimeNotifier,
+            IClock clock,
             HttpContext http,
             CancellationToken ct) =>
         {
@@ -609,6 +611,7 @@ public static class PitakoDeliveryFleetEndpoints
             var res = await svc.SetCourierOperationalStateAsync(user!, id, req.Action, ct);
             if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
             var c = res.Value;
+            await realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(c.TenantId, c.Id, c.FullName, "CourierStatusUpdated", OrderStatus.Ready, clock.UtcNow), ct);
             return Results.Ok(new { c.Id, status = c.Availability.ToString(), c.IsActive });
         });
 
@@ -1404,6 +1407,8 @@ public static class PitakoDeliveryFleetEndpoints
             ApiSecurityGuard guard,
             IDeliveryCourierRepository courierRepo,
             CourierDispatchAndGpsService svc,
+            IOrderRealtimeNotifier realtimeNotifier,
+            IClock clock,
             HttpContext http,
             CancellationToken ct) =>
         {
@@ -1416,7 +1421,9 @@ public static class PitakoDeliveryFleetEndpoints
 
             var res = await svc.SetCourierOperationalStateAsync(user, courier.Id, req.Action, ct);
             if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
-            return Results.Ok(new { courier.Id, status = res.Value.Availability.ToString() });
+            var updated = res.Value;
+            await realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(updated.TenantId, updated.Id, updated.FullName, "CourierStatusUpdated", OrderStatus.Ready, clock.UtcNow), ct);
+            return Results.Ok(new { courier.Id, status = updated.Availability.ToString() });
         });
 
         courierMe.MapPost("/start-run", async (
@@ -1425,6 +1432,7 @@ public static class PitakoDeliveryFleetEndpoints
             IDeliveryDispatchRunRepository runRepo,
             CourierDispatchAndGpsService svc,
             OrderManagementService orderSvc,
+            IOrderRealtimeNotifier realtimeNotifier,
             ITenantRepository tenantRepo,
             IWhatsAppChannelConfigRepository channelRepo,
             IWhatsAppConversationRepository convRepo,
@@ -1450,6 +1458,8 @@ public static class PitakoDeliveryFleetEndpoints
 
             var startRes = await svc.StartRunAsync(user, activeRun.Id, ct);
             if (startRes.IsFailure) return ApiSecurityGuard.ProblemFromError(startRes.Error);
+
+            await realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(activeRun.TenantId, activeRun.Id, activeRun.RunCode, "DispatchRunStarted", OrderStatus.Dispatched, clock.UtcNow), ct);
 
             var hubSettings = await hubRepo.FindSettingsAsync(ct);
             var tenant = user.TenantId.HasValue ? await tenantRepo.FindByIdAsync(user.TenantId.Value, ct) : null;

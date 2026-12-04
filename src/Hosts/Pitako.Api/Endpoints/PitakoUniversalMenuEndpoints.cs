@@ -475,9 +475,19 @@ public static class PitakoUniversalMenuEndpoints
                     if (courier is not null)
                     {
                         courierFirstName = courier.FullName.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
-                        courierLatitude = courier.LastKnownLatitude;
-                        courierLongitude = courier.LastKnownLongitude;
-                        courierLastLocationAtUtc = courier.LastLocationAtUtc;
+                        var hasActiveRecentGps =
+                            courier.IsActive &&
+                            courier.Availability != CourierAvailabilityStatus.Offline &&
+                            courier.LastKnownLatitude.HasValue &&
+                            courier.LastKnownLongitude.HasValue &&
+                            courier.LastLocationAtUtc.HasValue &&
+                            (DateTimeOffset.UtcNow - courier.LastLocationAtUtc.Value) <= TimeSpan.FromMinutes(15);
+                        if (hasActiveRecentGps)
+                        {
+                            courierLatitude = courier.LastKnownLatitude;
+                            courierLongitude = courier.LastKnownLongitude;
+                            courierLastLocationAtUtc = courier.LastLocationAtUtc;
+                        }
                     }
                 }
             }
