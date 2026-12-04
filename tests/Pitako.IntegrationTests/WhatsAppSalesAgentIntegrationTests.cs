@@ -928,10 +928,25 @@ public sealed class WhatsAppSalesAgentIntegrationTests : IAsyncLifetime
                 var conv = await scope.ServiceProvider.GetRequiredService<IWhatsAppConversationRepository>().FindByCustomerPhoneAsync(ch.Id, phone);
                 Assert.Equal(WhatsAppConversationStatus.WaitingHuman, conv!.Status);
             }
+            // 8. Chave AQ.* com Vertex 403 SERVICE_DISABLED deve cair no AI Studio (gemini-3.5-flash-lite) e preservar thoughtSignature em tool calls
+            var putGlobalRes = await _client.SendAsync(AuthReq(HttpMethod.Put, "/api/v1/master/ai-settings", masterToken, new
+            {
+                apiKey = "AQ.MockAiStudioKey000111222"
+            }));
+            Assert.Equal(HttpStatusCode.OK, putGlobalRes.StatusCode);
+
+            _externalMockHandler.MockVertex403ToAiStudioGemini35 = true;
+            var phoneAqFallback = "5516991112299";
+            var resAqFallback = await PostSignedWebhookAsync("burger-gustavo", secret, phoneAqFallback, "m-aq-fallback-1", "Quais categorias vocês têm?");
+            Assert.Equal(HttpStatusCode.OK, resAqFallback.StatusCode);
+            Assert.True(_externalMockHandler.HitAiStudioFallbackEndpoint);
+            Assert.True(_externalMockHandler.PreservedThoughtSignatureOnToolResponse);
+            Assert.Contains("Categorias testadas", _externalMockHandler.LastTextSentTo("inst-gustavo")!);
         }
         finally
         {
             _externalMockHandler.MockOpenAiToolCallThenReply = null;
+            _externalMockHandler.MockVertex403ToAiStudioGemini35 = false;
             using var scope = _app.Services.CreateScope();
             scope.ServiceProvider.GetRequiredService<ITenantContextSetter>().SetMasterScope();
             var settingRepo = scope.ServiceProvider.GetRequiredService<Pitako.Modules.MasterPanel.Application.Abstractions.IGlobalSettingRepository>();
@@ -957,6 +972,9 @@ public sealed class WhatsAppSalesAgentIntegrationTests : IAsyncLifetime
         public (string ToolName, string FinalReply)? MockOpenAiToolCallThenReply { get; set; }
         public string? MockVertexExpressReply { get; set; }
         public bool HitVertexExpressEndpoint { get; private set; }
+        public bool MockVertex403ToAiStudioGemini35 { get; set; }
+        public bool HitAiStudioFallbackEndpoint { get; private set; }
+        public bool PreservedThoughtSignatureOnToolResponse { get; private set; }
 
         public string? LastTextSentTo(string instance) =>
             SentTexts.Where(x => x.Instance == instance).Select(x => x.Text).LastOrDefault();
@@ -1005,6 +1023,14 @@ public sealed class WhatsAppSalesAgentIntegrationTests : IAsyncLifetime
             if (url.Contains("aiplatform.googleapis.com/v1/publishers/google/models/", StringComparison.OrdinalIgnoreCase))
             {
                 HitVertexExpressEndpoint = true;
+                if (MockVertex403ToAiStudioGemini35)
+                {
+                    return new HttpResponseMessage(HttpStatusCode.Forbidden)
+                    {
+                        Content = new StringContent("{\"error\":{\"code\":403,\"status\":\"PERMISSION_DENIED\"}}")
+                    };
+                }
+
                 var raw = await request.Content!.ReadAsStringAsync(cancellationToken);
                 if (raw.Contains("thinkingConfig", StringComparison.Ordinal))
                     return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("thinkingConfig unsupported") };
@@ -1021,6 +1047,72 @@ public sealed class WhatsAppSalesAgentIntegrationTests : IAsyncLifetime
                                 parts = new[]
                                 {
                                     new { text = MockVertexExpressReply ?? "Tudo certo aqui na loja!" }
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+
+            if (url.Contains("generativelanguage.googleapis.com/v1beta/models/", StringComparison.OrdinalIgnoreCase))
+            {
+                HitAiStudioFallbackEndpoint = true;
+                if (request.Headers.Contains("x-goog-api-key") && url.Contains("key=AQ.", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new HttpResponseMessage(HttpStatusCode.Unauthorized)
+                    {
+                        Content = new StringContent("{\"error\":{\"code\":401,\"status\":\"UNAUTHENTICATED\"}}")
+                    };
+                }
+
+                var raw = await request.Content!.ReadAsStringAsync(cancellationToken);
+                if (raw.Contains("thinkingConfig", StringComparison.Ordinal))
+                    return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("thinkingConfig unsupported on 3.5") };
+
+                if (raw.Contains("functionResponse", StringComparison.Ordinal))
+                {
+                    if (!raw.Contains("sig_mock_gemini35", StringComparison.Ordinal) ||
+                        !raw.Contains("call_g35_mock_1", StringComparison.Ordinal))
+                    {
+                        return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("missing thoughtSignature or id") };
+                    }
+
+                    PreservedThoughtSignatureOnToolResponse = true;
+                    return JsonOk(new
+                    {
+                        usageMetadata = new { promptTokenCount = 90, candidatesTokenCount = 25 },
+                        candidates = new[]
+                        {
+                            new
+                            {
+                                content = new
+                                {
+                                    parts = new[]
+                                    {
+                                        new { text = "Categorias testadas com sucesso via Gemini 3.5!" }
+                                    }
+                                }
+                            }
+                        }
+                    });
+                }
+
+                return JsonOk(new
+                {
+                    usageMetadata = new { promptTokenCount = 60, candidatesTokenCount = 15 },
+                    candidates = new[]
+                    {
+                        new
+                        {
+                            content = new
+                            {
+                                parts = new[]
+                                {
+                                    new
+                                    {
+                                        functionCall = new { name = "consultar_categorias", args = new { }, id = "call_g35_mock_1" },
+                                        thoughtSignature = "sig_mock_gemini35"
+                                    }
                                 }
                             }
                         }

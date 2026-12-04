@@ -615,13 +615,22 @@ public static partial class PitakoStoreSuiteEndpoints
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Tenant.NotFound", "Loja não encontrada."));
 
             var publicMenuUrl = await PitakoBotTrainingHelper.ResolveStoreMenuUrlAsync(settingRepo, configuration, http, tenant.Slug, ct);
+            var simDigits = string.IsNullOrWhiteSpace(req.SimulationSessionId)
+                ? string.Empty
+                : new string(req.SimulationSessionId.Where(char.IsDigit).ToArray());
+            var simPhone = simDigits.Length >= 6
+                ? simDigits
+                : (tenant.ContactPhone ?? "simulador-painel");
+            var historyLines = req.HistoryLines is { Length: > 0 }
+                ? req.HistoryLines.Where(l => !string.IsNullOrWhiteSpace(l)).TakeLast(18).ToArray()
+                : Array.Empty<string>();
             var turnResult = await salesAgent.ProcessTurnAsync(new SalesAgentTurnRequest(
                 tenant,
-                tenant.ContactPhone ?? "simulador-painel",
+                simPhone,
                 user.FullName,
                 "simulator",
                 req.Question.Trim(),
-                Array.Empty<string>(),
+                historyLines,
                 publicMenuUrl,
                 SendMediaViaBridge: false), ct);
 
@@ -3038,7 +3047,7 @@ public static partial class PitakoStoreSuiteEndpoints
     public sealed record SaveWaBridgeReq(string? BridgeUrl, string? ApiKey, string? InstanceName);
     public sealed record SaveBotTrainingReq(string? AssistantPersona, string? WelcomeGreeting, string? StoreKnowledgeNotes, IReadOnlyList<BotTrainingFaqReq>? Faqs, string? EmployeeRoleTitle = null, string? EmployeeDirectives = null, string? AttendantName = null);
     public sealed record BotTrainingFaqReq(Guid Id, string QuestionTitle, string KeywordsCsv, string AnswerText, bool IsActive = true);
-    public sealed record TestBotTrainingReq(string Question);
+    public sealed record TestBotTrainingReq(string Question, string[]? HistoryLines = null, string? SimulationSessionId = null);
     public sealed record UpdateWeeklyScheduleReq(bool Enabled, string DayOfWeek, string Time);
     public sealed record ImportKitReq(string SegmentCode);
     public sealed record UpdateWhatsAppChannelReq(string? DisplayPhoneNumber, bool IsActive = true, bool AiEnabled = true, string? GeminiApiKey = null, string? ChatAgentName = null);

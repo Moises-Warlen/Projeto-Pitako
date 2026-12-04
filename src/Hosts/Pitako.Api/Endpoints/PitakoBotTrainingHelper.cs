@@ -1695,43 +1695,43 @@ internal static class PitakoBotTrainingHelper
 
                 foreach (var modelId in PitakoWhatsAppMediaAndSecurityHelper.GetGeminiCandidateModels(cleanKey))
                 {
-                    var url = PitakoWhatsAppMediaAndSecurityHelper.BuildGeminiGenerateContentUrl(cleanKey, modelId);
-                    using var req = new HttpRequestMessage(HttpMethod.Post, url);
-                    req.Headers.TryAddWithoutValidation("x-goog-api-key", cleanKey);
-                    req.Content = new StringContent(payloadNoThink, Encoding.UTF8, "application/json");
-
-                    using var res = await SharedHttp.SendAsync(req, ct);
-                    if (res.StatusCode == System.Net.HttpStatusCode.BadRequest)
+                    var preferThinkingZero = PitakoWhatsAppMediaAndSecurityHelper.ShouldUseThinkingBudgetZero(modelId);
+                    foreach (var url in PitakoWhatsAppMediaAndSecurityHelper.BuildGeminiGenerateContentUrls(cleanKey, modelId))
                     {
-                        using var reqRetry = new HttpRequestMessage(HttpMethod.Post, url);
-                        reqRetry.Headers.TryAddWithoutValidation("x-goog-api-key", cleanKey);
-                        reqRetry.Content = new StringContent(payloadPlain, Encoding.UTF8, "application/json");
-                        using var resRetry = await SharedHttp.SendAsync(reqRetry, ct);
-                        if (resRetry.IsSuccessStatusCode)
+                        using var req = PitakoWhatsAppMediaAndSecurityHelper.CreateGeminiPostRequest(url, cleanKey, preferThinkingZero ? payloadNoThink : payloadPlain);
+
+                        using var res = await SharedHttp.SendAsync(req, ct);
+                        var activeRes = res;
+                        HttpResponseMessage? retryRes = null;
+
+                        if (preferThinkingZero && res.StatusCode == System.Net.HttpStatusCode.BadRequest)
                         {
-                            using var docRetry = JsonDocument.Parse(await resRetry.Content.ReadAsStringAsync(ct));
-                            if (docRetry.RootElement.TryGetProperty("candidates", out var candsRetry) && candsRetry.GetArrayLength() > 0)
+                            using var reqRetry = PitakoWhatsAppMediaAndSecurityHelper.CreateGeminiPostRequest(url, cleanKey, payloadPlain);
+                            retryRes = await SharedHttp.SendAsync(reqRetry, ct);
+                            activeRes = retryRes;
+                        }
+
+                        try
+                        {
+                            if (!activeRes.IsSuccessStatusCode)
                             {
-                                var textRetry = candsRetry[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString();
-                                if (!string.IsNullOrWhiteSpace(textRetry))
-                                    return (true, textRetry, $"Google Gemini ({modelId})");
+                                if (PitakoWhatsAppMediaAndSecurityHelper.ShouldFallbackGeminiStatus(activeRes.StatusCode))
+                                    continue;
+                                return (false, null, $"Gemini ({(int)activeRes.StatusCode})");
+                            }
+
+                            using var doc = JsonDocument.Parse(await activeRes.Content.ReadAsStringAsync(ct));
+                            if (doc.RootElement.TryGetProperty("candidates", out var cands) && cands.GetArrayLength() > 0)
+                            {
+                                var text = cands[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString();
+                                if (!string.IsNullOrWhiteSpace(text))
+                                    return (true, text, $"Google Gemini ({modelId})");
                             }
                         }
-                    }
-
-                    if (!res.IsSuccessStatusCode)
-                    {
-                        if (res.StatusCode == System.Net.HttpStatusCode.NotFound || (int)res.StatusCode == 503)
-                            continue;
-                        return (false, null, $"Gemini ({(int)res.StatusCode})");
-                    }
-
-                    using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));
-                    if (doc.RootElement.TryGetProperty("candidates", out var cands) && cands.GetArrayLength() > 0)
-                    {
-                        var text = cands[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString();
-                        if (!string.IsNullOrWhiteSpace(text))
-                            return (true, text, $"Google Gemini ({modelId})");
+                        finally
+                        {
+                            retryRes?.Dispose();
+                        }
                     }
                 }
                 return (false, null, "Gemini (Erro)");

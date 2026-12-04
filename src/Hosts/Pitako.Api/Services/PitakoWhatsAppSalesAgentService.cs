@@ -492,99 +492,106 @@ public sealed class PitakoWhatsAppSalesAgentService(
 
         foreach (var modelCandidate in PitakoWhatsAppMediaAndSecurityHelper.GetGeminiCandidateModels(apiKey))
         {
-            var url = PitakoWhatsAppMediaAndSecurityHelper.BuildGeminiGenerateContentUrl(apiKey, modelCandidate);
             var modelUnavailable = false;
-            var useThinkingConfig = true;
-
-            for (var step = 0; step < 6; step++)
+            foreach (var url in PitakoWhatsAppMediaAndSecurityHelper.BuildGeminiGenerateContentUrls(apiKey, modelCandidate))
             {
-                object genCfg = useThinkingConfig
-                    ? new { temperature = 0.45, maxOutputTokens = 1024, thinkingConfig = new { thinkingBudget = 0 } }
-                    : new { temperature = 0.45, maxOutputTokens = 1024 };
+                var endpointUnavailable = false;
+                var useThinkingConfig = PitakoWhatsAppMediaAndSecurityHelper.ShouldUseThinkingBudgetZero(modelCandidate);
 
-                var payload = JsonSerializer.Serialize(new
+                for (var step = 0; step < 6; step++)
                 {
-                    systemInstruction = new { parts = new[] { new { text = systemPrompt } } },
-                    contents,
-                    tools = new[] { new { functionDeclarations = declarations } },
-                    generationConfig = genCfg
-                });
+                    object genCfg = useThinkingConfig
+                        ? new { temperature = 0.45, maxOutputTokens = 1024, thinkingConfig = new { thinkingBudget = 0 } }
+                        : new { temperature = 0.45, maxOutputTokens = 1024 };
 
-                using var req = new HttpRequestMessage(HttpMethod.Post, url);
-                req.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
-                req.Content = new StringContent(payload, Encoding.UTF8, "application/json");
-
-                using var resp = await PitakoWhatsAppMediaAndSecurityHelper.GetSharedHttp().SendAsync(req, ct);
-                if (!resp.IsSuccessStatusCode)
-                {
-                    if (resp.StatusCode == System.Net.HttpStatusCode.BadRequest && useThinkingConfig)
+                    var payload = JsonSerializer.Serialize(new
                     {
-                        useThinkingConfig = false;
-                        step--;
+                        systemInstruction = new { parts = new[] { new { text = systemPrompt } } },
+                        contents,
+                        tools = new[] { new { functionDeclarations = declarations } },
+                        generationConfig = genCfg
+                    });
+
+                    using var req = PitakoWhatsAppMediaAndSecurityHelper.CreateGeminiPostRequest(url, apiKey, payload);
+
+                    using var resp = await PitakoWhatsAppMediaAndSecurityHelper.GetSharedHttp().SendAsync(req, ct);
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        if (resp.StatusCode == System.Net.HttpStatusCode.BadRequest && useThinkingConfig)
+                        {
+                            useThinkingConfig = false;
+                            step--;
+                            continue;
+                        }
+
+                        var errBody = await resp.Content.ReadAsStringAsync(ct);
+                        ctx.LastLlmFailureDetail = $"Gemini {modelCandidate} HTTP {(int)resp.StatusCode}";
+                        if (PitakoWhatsAppMediaAndSecurityHelper.ShouldFallbackGeminiStatus(resp.StatusCode))
+                        {
+                            endpointUnavailable = true;
+                            modelUnavailable = true;
+                            break;
+                        }
+                        return (false, null, ctx.LastLlmFailureDetail);
+                    }
+
+                    using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+                    var (pt, ctok) = PitakoWhatsAppMediaAndSecurityHelper.ExtractGeminiUsageTokens(doc.RootElement);
+                    await PitakoWhatsAppMediaAndSecurityHelper.RecordAiUsageAsync(settingRepo, ctx.Tenant.Id, pt, ctok, $"Gemini ({modelCandidate})", ctx.UtcNow, ct);
+
+                    if (!doc.RootElement.TryGetProperty("candidates", out var cands) || cands.GetArrayLength() == 0)
+                    {
+                        ctx.LastLlmFailureDetail = $"Gemini {modelCandidate} sem resposta";
+                        return (false, null, ctx.LastLlmFailureDetail);
+                    }
+
+                    var contentEl = cands[0].GetProperty("content");
+                    var partsEl = contentEl.GetProperty("parts");
+
+                    var functionCalls = new List<(string? Id, string Name, JsonElement Args)>();
+                    string? textResponse = null;
+
+                    foreach (var p in partsEl.EnumerateArray())
+                    {
+                        if (p.TryGetProperty("functionCall", out var fcEl))
+                        {
+                            var fcId = fcEl.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+                            var fnName = fcEl.GetProperty("name").GetString() ?? string.Empty;
+                            var args = fcEl.TryGetProperty("args", out var aEl) ? aEl.Clone() : SafeParseJson("{}").RootElement.Clone();
+                            functionCalls.Add((fcId, fnName, args));
+                        }
+                        else if (p.TryGetProperty("text", out var tEl) && !string.IsNullOrWhiteSpace(tEl.GetString()))
+                        {
+                            textResponse = (textResponse is null ? "" : textResponse + "\n") + tEl.GetString();
+                        }
+                    }
+
+                    if (functionCalls.Count > 0)
+                    {
+                        // Preserva thoughtSignature e id originais exigidos pelos modelos Gemini 3.x em tool loops.
+                        var rawModelParts = JsonSerializer.Deserialize<object>(partsEl.GetRawText());
+                        var responseParts = new List<object>();
+                        foreach (var fc in functionCalls)
+                        {
+                            var outputJson = await DispatchToolCallAsync(ctx, fc.Name, fc.Args, ct);
+                            var outputObj = JsonSerializer.Deserialize<object>(outputJson);
+                            object fnResp = string.IsNullOrWhiteSpace(fc.Id)
+                                ? new { name = fc.Name, response = new { result = outputObj } }
+                                : new { id = fc.Id, name = fc.Name, response = new { result = outputObj } };
+                            responseParts.Add(new { functionResponse = fnResp });
+                        }
+
+                        contents.Add(new { role = "model", parts = rawModelParts });
+                        contents.Add(new { role = "user", parts = responseParts });
                         continue;
                     }
 
-                    var errBody = await resp.Content.ReadAsStringAsync(ct);
-                    ctx.LastLlmFailureDetail = $"Gemini {modelCandidate} HTTP {(int)resp.StatusCode}";
-                    if (resp.StatusCode == System.Net.HttpStatusCode.NotFound ||
-                        resp.StatusCode == System.Net.HttpStatusCode.BadRequest ||
-                        (int)resp.StatusCode == 503)
-                    {
-                        modelUnavailable = true;
-                        break;
-                    }
-                    return (false, null, ctx.LastLlmFailureDetail);
+                    if (!string.IsNullOrWhiteSpace(textResponse))
+                        return (true, textResponse, $"Google Gemini ({modelCandidate})");
                 }
 
-                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
-                var (pt, ctok) = PitakoWhatsAppMediaAndSecurityHelper.ExtractGeminiUsageTokens(doc.RootElement);
-                await PitakoWhatsAppMediaAndSecurityHelper.RecordAiUsageAsync(settingRepo, ctx.Tenant.Id, pt, ctok, $"Gemini ({modelCandidate})", ctx.UtcNow, ct);
-
-                if (!doc.RootElement.TryGetProperty("candidates", out var cands) || cands.GetArrayLength() == 0)
-                {
-                    ctx.LastLlmFailureDetail = $"Gemini {modelCandidate} sem resposta";
-                    return (false, null, ctx.LastLlmFailureDetail);
-                }
-
-                var contentEl = cands[0].GetProperty("content");
-                var partsEl = contentEl.GetProperty("parts");
-
-                var functionCalls = new List<(string Name, JsonElement Args)>();
-                string? textResponse = null;
-
-                foreach (var p in partsEl.EnumerateArray())
-                {
-                    if (p.TryGetProperty("functionCall", out var fcEl))
-                    {
-                        var fnName = fcEl.GetProperty("name").GetString() ?? string.Empty;
-                        var args = fcEl.TryGetProperty("args", out var aEl) ? aEl.Clone() : SafeParseJson("{}").RootElement.Clone();
-                        functionCalls.Add((fnName, args));
-                    }
-                    else if (p.TryGetProperty("text", out var tEl) && !string.IsNullOrWhiteSpace(tEl.GetString()))
-                    {
-                        textResponse = (textResponse is null ? "" : textResponse + "\n") + tEl.GetString();
-                    }
-                }
-
-                if (functionCalls.Count > 0)
-                {
-                    var modelParts = new List<object>();
-                    var responseParts = new List<object>();
-                    foreach (var fc in functionCalls)
-                    {
-                        modelParts.Add(new { functionCall = new { name = fc.Name, args = JsonSerializer.Deserialize<object>(fc.Args.GetRawText()) } });
-                        var outputJson = await DispatchToolCallAsync(ctx, fc.Name, fc.Args, ct);
-                        var outputObj = JsonSerializer.Deserialize<object>(outputJson);
-                        responseParts.Add(new { functionResponse = new { name = fc.Name, response = new { result = outputObj } } });
-                    }
-
-                    contents.Add(new { role = "model", parts = modelParts });
-                    contents.Add(new { role = "user", parts = responseParts });
-                    continue;
-                }
-
-                if (!string.IsNullOrWhiteSpace(textResponse))
-                    return (true, textResponse, $"Google Gemini ({modelCandidate})");
+                if (!endpointUnavailable)
+                    break;
             }
 
             if (!modelUnavailable)

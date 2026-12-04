@@ -517,53 +517,49 @@ public static class PitakoWhatsAppMediaAndSecurityHelper
                 string? lastErr = null;
                 foreach (var modelId in GetGeminiCandidateModels(cleanKey))
                 {
-                    var url = BuildGeminiGenerateContentUrl(cleanKey, modelId);
-                    using var req = new HttpRequestMessage(HttpMethod.Post, url);
-                    req.Headers.TryAddWithoutValidation("x-goog-api-key", cleanKey);
-                    req.Content = new StringContent(payloadWithThink, Encoding.UTF8, "application/json");
-
-                    using var resp = await GetSharedHttp().SendAsync(req, ct);
-                    var activeResp = resp;
-                    HttpResponseMessage? retryResp = null;
-
-                    if (resp.StatusCode == System.Net.HttpStatusCode.BadRequest)
+                    var preferThinkingZero = ShouldUseThinkingBudgetZero(modelId);
+                    foreach (var url in BuildGeminiGenerateContentUrls(cleanKey, modelId))
                     {
-                        using var reqRetry = new HttpRequestMessage(HttpMethod.Post, url);
-                        reqRetry.Headers.TryAddWithoutValidation("x-goog-api-key", cleanKey);
-                        reqRetry.Content = new StringContent(payloadPlain, Encoding.UTF8, "application/json");
-                        retryResp = await GetSharedHttp().SendAsync(reqRetry, ct);
-                        activeResp = retryResp;
-                    }
+                        using var req = CreateGeminiPostRequest(url, cleanKey, preferThinkingZero ? payloadWithThink : payloadPlain);
 
-                    try
-                    {
-                        if (!activeResp.IsSuccessStatusCode)
+                        using var resp = await GetSharedHttp().SendAsync(req, ct);
+                        var activeResp = resp;
+                        HttpResponseMessage? retryResp = null;
+
+                        if (preferThinkingZero && resp.StatusCode == System.Net.HttpStatusCode.BadRequest)
                         {
-                            lastErr = $"Gemini Audio HTTP {(int)activeResp.StatusCode}";
-                            if (activeResp.StatusCode == System.Net.HttpStatusCode.NotFound ||
-                                activeResp.StatusCode == System.Net.HttpStatusCode.BadRequest ||
-                                (int)activeResp.StatusCode == 503)
-                            {
-                                continue;
-                            }
-                            return (false, null, lastErr);
+                            using var reqRetry = CreateGeminiPostRequest(url, cleanKey, payloadPlain);
+                            retryResp = await GetSharedHttp().SendAsync(reqRetry, ct);
+                            activeResp = retryResp;
                         }
 
-                        using var doc = JsonDocument.Parse(await activeResp.Content.ReadAsStringAsync(ct));
-                        if (doc.RootElement.TryGetProperty("candidates", out var cands) && cands.GetArrayLength() > 0)
+                        try
                         {
-                            var transcript = cands[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString();
-                            if (!string.IsNullOrWhiteSpace(transcript))
+                            if (!activeResp.IsSuccessStatusCode)
                             {
-                                var (pt, ctok) = ExtractGeminiUsageTokens(doc.RootElement);
-                                await RecordAiUsageAsync(settingRepo, tenantId, pt, ctok, $"Gemini Audio ({modelId})", utcNow, ct);
-                                return (true, transcript.Trim(), null);
+                                lastErr = $"Gemini Audio HTTP {(int)activeResp.StatusCode}";
+                                if (ShouldFallbackGeminiStatus(activeResp.StatusCode))
+                                    continue;
+
+                                return (false, null, lastErr);
+                            }
+
+                            using var doc = JsonDocument.Parse(await activeResp.Content.ReadAsStringAsync(ct));
+                            if (doc.RootElement.TryGetProperty("candidates", out var cands) && cands.GetArrayLength() > 0)
+                            {
+                                var transcript = cands[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString();
+                                if (!string.IsNullOrWhiteSpace(transcript))
+                                {
+                                    var (pt, ctok) = ExtractGeminiUsageTokens(doc.RootElement);
+                                    await RecordAiUsageAsync(settingRepo, tenantId, pt, ctok, $"Gemini Audio ({modelId})", utcNow, ct);
+                                    return (true, transcript.Trim(), null);
+                                }
                             }
                         }
-                    }
-                    finally
-                    {
-                        retryResp?.Dispose();
+                        finally
+                        {
+                            retryResp?.Dispose();
+                        }
                     }
                 }
                 return (false, null, lastErr ?? "Gemini não retornou transcrição para o áudio.");
@@ -586,10 +582,45 @@ public static class PitakoWhatsAppMediaAndSecurityHelper
             : $"https://generativelanguage.googleapis.com/v1beta/models/{modelId}:generateContent?key={Uri.EscapeDataString(cleanKey)}";
     }
 
+    internal static string[] BuildGeminiGenerateContentUrls(string apiKey, string modelId)
+    {
+        var cleanKey = apiKey.Trim();
+        var aiStudioUrl = $"https://generativelanguage.googleapis.com/v1beta/models/{modelId}:generateContent?key={Uri.EscapeDataString(cleanKey)}";
+        if (IsVertexExpressKey(cleanKey))
+        {
+            var vertexExpressUrl = $"https://aiplatform.googleapis.com/v1/publishers/google/models/{modelId}:generateContent?key={Uri.EscapeDataString(cleanKey)}";
+            return [vertexExpressUrl, aiStudioUrl];
+        }
+        return [aiStudioUrl];
+    }
+
+    internal static HttpRequestMessage CreateGeminiPostRequest(string url, string apiKey, string jsonPayload)
+    {
+        var cleanKey = apiKey.Trim();
+        var req = new HttpRequestMessage(HttpMethod.Post, url);
+        // Google AI Studio rejeita chaves AQ.* no header x-goog-api-key (HTTP 401 ACCESS_TOKEN_TYPE_UNSUPPORTED);
+        // nesses casos a chave segue apenas via query parameter ?key=...
+        if (!IsVertexExpressKey(cleanKey) || url.Contains("aiplatform.googleapis.com", StringComparison.OrdinalIgnoreCase))
+            req.Headers.TryAddWithoutValidation("x-goog-api-key", cleanKey);
+        req.Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json");
+        return req;
+    }
+
+    internal static bool ShouldUseThinkingBudgetZero(string modelId) =>
+        !string.IsNullOrWhiteSpace(modelId) &&
+        !modelId.StartsWith("gemini-3", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool ShouldFallbackGeminiStatus(System.Net.HttpStatusCode statusCode) =>
+        statusCode is System.Net.HttpStatusCode.Forbidden
+            or System.Net.HttpStatusCode.NotFound
+            or System.Net.HttpStatusCode.BadRequest
+            or System.Net.HttpStatusCode.TooManyRequests
+            or System.Net.HttpStatusCode.ServiceUnavailable;
+
     internal static string[] GetGeminiCandidateModels(string apiKey) =>
         IsVertexExpressKey(apiKey)
-            ? ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
-            : ["gemini-2.5-flash", "gemini-3-flash-preview", "gemini-3.1-flash-lite-preview", "gemini-flash-latest"];
+            ? ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-flash-lite-preview"]
+            : ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-3-flash-preview", "gemini-3.1-flash-lite-preview", "gemini-flash-latest"];
 
     internal static (int PromptTokens, int CompletionTokens) ExtractGeminiUsageTokens(JsonElement root)
     {

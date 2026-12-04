@@ -1228,7 +1228,14 @@ export function AdminWhatsAppBotPanel({
   const [newFaqKeywords, setNewFaqKeywords] = useState("");
   const [newFaqAnswer, setNewFaqAnswer] = useState("");
   const [savingTraining, setSavingTraining] = useState(false);
-  const [simQuestion, setSimQuestion] = useState("Quais tamanhos e sabores vocês têm?");
+  const [simQuestion, setSimQuestion] = useState("Oi");
+  const [simSessionId, setSimSessionId] = useState(() => `999${String(Date.now()).slice(-8)}`);
+  const [simHistory, setSimHistory] = useState<Array<{
+    role: "cliente" | "bot";
+    text: string;
+    engine?: string;
+    imageUrls?: string[];
+  }>>([]);
   const [simResult, setSimResult] = useState<{
     replyText: string;
     matchedFaqTitle?: string | null;
@@ -1521,9 +1528,13 @@ export function AdminWhatsAppBotPanel({
 
   async function handleSimulateBotTraining(e: React.FormEvent) {
     e.preventDefault();
-    if (!simQuestion.trim()) return;
+    const q = simQuestion.trim();
+    if (!q) return;
     setSimulatingBot(true);
     try {
+      const historyLines = simHistory
+        .slice(-16)
+        .map((m) => `${m.role === "cliente" ? "Cliente" : "Atendente"}: ${m.text}`);
       const res = await apiFetch<{
         replyText: string;
         matchedFaqTitle?: string | null;
@@ -1533,17 +1544,43 @@ export function AdminWhatsAppBotPanel({
         imageUrls?: string[];
       }>(
         "/api/v1/whatsapp/training/test",
-        { method: "POST", body: JSON.stringify({ question: simQuestion.trim() }) },
+        {
+          method: "POST",
+          body: JSON.stringify({
+            question: q,
+            historyLines,
+            simulationSessionId: simSessionId
+          })
+        },
         token
       );
       if (res.ok && res.data) {
-        setSimResult(res.data);
+        const reply = res.data;
+        setSimResult(reply);
+        setSimHistory((prev) => [
+          ...prev,
+          { role: "cliente", text: q },
+          {
+            role: "bot",
+            text: reply.replyText,
+            engine: reply.aiEngineLabel,
+            imageUrls: reply.imageUrls
+          }
+        ]);
+        setSimQuestion("");
       } else {
         onNotify(res.errorMessage || "Erro ao testar bot treinado.");
       }
     } finally {
       setSimulatingBot(false);
     }
+  }
+
+  function handleResetBotSimulation() {
+    setSimHistory([]);
+    setSimResult(null);
+    setSimSessionId(`999${String(Date.now()).slice(-8)}`);
+    setSimQuestion("Oi");
   }
 
   useEffect(() => {
@@ -2099,15 +2136,68 @@ export function AdminWhatsAppBotPanel({
             </label>
 
             {/* Simulador ao Vivo */}
-            <form onSubmit={handleSimulateBotTraining} className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2">
-              <p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-700">
-                🧪 Simulador: Teste como o Bot Responde Agora
-              </p>
+            <form onSubmit={handleSimulateBotTraining} className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] font-extrabold uppercase tracking-wide text-slate-700">
+                  🧪 Simulador: Teste como o Bot Responde Agora
+                </p>
+                {simHistory.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleResetBotSimulation}
+                    className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
+                  >
+                    Nova conversa
+                  </button>
+                )}
+              </div>
+              {simHistory.length > 0 && (
+                <div className="max-h-72 space-y-2 overflow-y-auto rounded-xl border border-slate-200 bg-white p-2.5">
+                  {simHistory.map((item, idx) => (
+                    <div
+                      key={`${item.role}-${idx}`}
+                      className={`rounded-xl px-3 py-2 text-xs ${
+                        item.role === "cliente"
+                          ? "ml-8 bg-slate-100 text-slate-800"
+                          : "mr-4 border border-emerald-200 bg-emerald-50/70 text-slate-900"
+                      }`}
+                    >
+                      <div className="mb-1 flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] font-extrabold uppercase text-slate-600">
+                          {item.role === "cliente" ? "Cliente" : "Bot"}
+                        </span>
+                        {item.engine && (
+                          <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-800">
+                            {item.engine}
+                          </span>
+                        )}
+                      </div>
+                      <p className="whitespace-pre-line">{item.text}</p>
+                      {item.imageUrls && item.imageUrls.length > 0 && (
+                        <div className="mt-2 flex flex-wrap gap-2">
+                          {item.imageUrls.map((imgUrl, imgIdx) => {
+                            const src = resolveMediaUrl(imgUrl);
+                            if (!src) return null;
+                            return (
+                              <img
+                                key={`${src}-${imgIdx}`}
+                                src={src}
+                                alt="Cartão visual do menu WhatsApp"
+                                className="max-h-56 rounded-xl border border-slate-200 object-contain shadow-sm"
+                              />
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
               <div className="flex gap-2">
                 <input
                   value={simQuestion}
                   onChange={(e) => setSimQuestion(e.target.value)}
-                  placeholder="Digite uma dúvida de cliente..."
+                  placeholder="Digite uma mensagem como cliente..."
                   className="flex-1 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs"
                 />
                 <button
@@ -2115,10 +2205,10 @@ export function AdminWhatsAppBotPanel({
                   disabled={simulatingBot}
                   className="rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-slate-800 disabled:opacity-50"
                 >
-                  {simulatingBot ? "Testando..." : "Testar Bot"}
+                  {simulatingBot ? "Testando..." : "Enviar"}
                 </button>
               </div>
-              {simResult && (
+              {simResult && simHistory.length === 0 && (
                 <div className="rounded-xl border border-emerald-200 bg-white p-3 text-xs text-slate-800">
                   <div className="mb-1 flex flex-wrap items-center gap-1.5">
                     <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-extrabold text-emerald-800">
