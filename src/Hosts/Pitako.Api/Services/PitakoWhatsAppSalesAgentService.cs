@@ -187,10 +187,11 @@ public sealed class PitakoWhatsAppSalesAgentService(
                 var validation = AiGroundingValidator.ValidateResponse(snapshot, reply);
                 if (validation.IsSuccess)
                 {
-                    MarkTurnCompletionFlags(ctx, reply, todaySpYmd);
+                    var normalizedReply = PitakoBotTrainingHelper.NormalizeOutgoingEmojiTone(reply);
+                    MarkTurnCompletionFlags(ctx, normalizedReply, todaySpYmd);
                     await SaveAgentStateAsync(ctx, ct);
                     return new SalesAgentTurnResult(
-                        reply.Trim(),
+                        normalizedReply,
                         true,
                         provider,
                         ctx.RequestedHumanHandoff,
@@ -2356,6 +2357,7 @@ public sealed class PitakoWhatsAppSalesAgentService(
         sb.AppendLine("8. CLIENTE NERVOSO OU ALTERADO: Acolha com calma, peça para ficar tranquilo(a) e entenda o contexto (especialmente consultando o pedido) para ajudar a resolver.");
         sb.AppendLine("9. GERENTE / HUMANO: Se o cliente pedir gerente, responsável ou atendimento humano, diga naturalmente \"Vou transferir você para o nosso gerente\" e chame transferir_para_atendente_humano.");
         sb.AppendLine("10. PALAVRÕES / OFENSAS: Nunca discuta, revide ou dê sermão; responda de forma curta, firme e cordial deixando claro o limite da loja.");
+        sb.AppendLine($"11. EMOJIS COM MODERAÇÃO E CONTEXTO: {PitakoBotTrainingHelper.EmojiStylePromptRule}");
         if (!string.IsNullOrWhiteSpace(ctx.Training.EmployeeDirectives))
             sb.AppendLine($"Diretrizes da loja: {ctx.Training.EmployeeDirectives}");
         if (!string.IsNullOrWhiteSpace(ctx.Training.StoreKnowledgeNotes))

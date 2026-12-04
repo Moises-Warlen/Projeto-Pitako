@@ -110,6 +110,23 @@ internal static class PitakoBotTrainingHelper
     public const string GlobalWaBridgeUrlKey = "platform.wa_bridge_url";
     public const string GlobalWaBridgeSecretKey = "platform.wa_bridge_apikey_protected";
     public const string GlobalWaBridgeMaskedKey = "platform.wa_bridge_apikey_masked";
+    internal const string EmojiStylePromptRule =
+        "Use pouquíssimos emojis nas respostas (no máximo 1 emoji sutil por mensagem, ou nenhum, priorizando texto natural e limpo). Quando usar 1 emoji, escolha apenas algo que combine com o assunto exato da conversa (ex.: comida/cardápio, entrega ou confirmação). NUNCA use corações (❤️, 💜, 💙, 💖 etc.) nem fique mandando emoji em todas as respostas.";
+
+    internal static string NormalizeOutgoingEmojiTone(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return string.Empty;
+
+        // Remove corações repetitivos preservando quebras de linha e formatação do cardápio/pedido.
+        var cleaned = System.Text.RegularExpressions.Regex.Replace(
+            text,
+            @"(?:❤️|❤|♥️|♥|💜|🧡|💙|💚|💛|🖤|🤍|🤎|💕|💖|💗|💘|💝|💓|💞|💟)\uFE0F?",
+            string.Empty);
+        cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, @"[ \t]+(\r?\n)", "$1");
+        cleaned = System.Text.RegularExpressions.Regex.Replace(cleaned, @"[ \t]{2,}", " ");
+        return cleaned.Trim();
+    }
 
     private sealed record CategoryPresetSpec(
         string RoleTitle,
@@ -1554,10 +1571,11 @@ internal static class PitakoBotTrainingHelper
         sb.AppendLine("6. Entenda naturalmente erros de ortografia, digitação, falta de acento e gírias brasileiras sem corrigir nem criticar.");
         sb.AppendLine("7. REGRA ZERO DE DEBATE: Nunca discuta, dê sermão ou responda provocações/palavrões. Em ofensa, responda de forma curta, firme e cordial deixando claro o limite da loja.");
         sb.AppendLine("8. Se o cliente estiver nervoso/alterado, acolha com calma e peça tranquilidade enquanto verifica a situação. Se pedir gerente/responsável ou atendimento humano, diga naturalmente que vai transferir para o nosso gerente.");
+        sb.AppendLine($"9. EMOJIS: {EmojiStylePromptRule}");
         if (!string.IsNullOrWhiteSpace(training.WelcomeGreeting))
-            sb.AppendLine($"9. Saudação padrão da loja: {training.WelcomeGreeting}");
+            sb.AppendLine($"10. Saudação padrão da loja: {training.WelcomeGreeting}");
         if (!string.IsNullOrWhiteSpace(training.EmployeeDirectives))
-            sb.AppendLine($"10. Diretrizes específicas desta loja: {training.EmployeeDirectives}");
+            sb.AppendLine($"11. Diretrizes específicas desta loja: {training.EmployeeDirectives}");
         if (!string.IsNullOrWhiteSpace(training.StoreKnowledgeNotes))
             sb.AppendLine($"Notas da loja: {training.StoreKnowledgeNotes}");
 
