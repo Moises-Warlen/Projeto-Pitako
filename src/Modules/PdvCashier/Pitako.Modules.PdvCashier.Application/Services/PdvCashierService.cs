@@ -105,7 +105,7 @@ public sealed record PdvHistoryWindow(
     DateTimeOffset PrevEndUtc,
     TimeSpan BrOffset);
 
-public sealed record PdvSettlementResult(PdvSale Sale, PdvReceiptSnapshot Receipt);
+public sealed record PdvSettlementResult(PdvSale Sale, PdvReceiptSnapshot Receipt, bool IsIdempotentReplay = false);
 
 public sealed record CashRegisterClosingReport(
     Guid CashRegisterSessionId,
@@ -247,7 +247,7 @@ public sealed class PdvCashierService
             if (existingSale is not null)
             {
                 TenantGuard.EnsureOwnership(_tenantContext, existingSale);
-                return Result.Success(new PdvSettlementResult(existingSale, existingSale.BuildReceiptSnapshot()));
+                return Result.Success(new PdvSettlementResult(existingSale, existingSale.BuildReceiptSnapshot(), IsIdempotentReplay: true));
             }
         }
 

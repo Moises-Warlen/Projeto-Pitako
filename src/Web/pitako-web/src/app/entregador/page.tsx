@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock,
+  CloudUpload,
   Download,
   FileDown,
   History,
@@ -33,6 +34,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePwaInstall } from "@/components/PwaInstallSupport";
 import { apiFetch, compressImageFileToDataUrl, loadSession, logoutSession } from "@/lib/api";
 import { downloadCourierHistoryPdf } from "@/lib/courierHistoryPdf";
+import {
+  createOfflineId,
+  enqueueOfflineCourierAction,
+  enqueueOfflineGpsPing,
+  isOfflineOrNetworkFailure,
+  listQueuedCourierActions,
+  listQueuedGpsPings,
+  loadOfflineSnapshot,
+  removeQueuedCourierAction,
+  removeQueuedGpsPings,
+  saveOfflineSnapshot
+} from "@/lib/offlineStore";
 import { usePitakoRealtime } from "@/lib/usePitakoRealtime";
 
 interface CourierStopDto {
@@ -234,6 +247,10 @@ export default function EntregadorDashboardPage() {
   const [gpsPermission, setGpsPermission] = useState<"unknown" | "granted" | "denied">("unknown");
   const [lastCoords, setLastCoords] = useState<{ lat: number; lng: number; accuracy?: number | null; at: string } | null>(null);
   const [offlineQueueCount, setOfflineQueueCount] = useState(0);
+  const [pendingActionsCount, setPendingActionsCount] = useState(0);
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== "undefined" ? navigator.onLine : true));
+  const [usingOfflineCache, setUsingOfflineCache] = useState(false);
+  const [syncingOffline, setSyncingOffline] = useState(false);
   const [wakeLockDesired, setWakeLockDesired] = useState(true);
   const [wakeLockActive, setWakeLockActive] = useState(false);
   const watchIdRef = useRef<number | null>(null);
@@ -266,7 +283,12 @@ export default function EntregadorDashboardPage() {
   const [historyRuns, setHistoryRuns] = useState<CourierRunHistoryDto[] | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
 
-  const readQueue = (): QueuedGpsPing[] => {
+  const getCourierUserKey = useCallback(() => {
+    const s = loadSession();
+    return s?.email || s?.tenantId || "courier-default";
+  }, []);
+
+  const readLegacyGpsQueue = (): QueuedGpsPing[] => {
     if (typeof window === "undefined") return [];
     try {
       const raw = window.localStorage.getItem(GPS_QUEUE_KEY);
@@ -276,11 +298,46 @@ export default function EntregadorDashboardPage() {
     }
   };
 
-  const writeQueue = (items: QueuedGpsPing[]) => {
-    if (typeof window === "undefined") return;
-    window.localStorage.setItem(GPS_QUEUE_KEY, JSON.stringify(items.slice(-50)));
-    setOfflineQueueCount(items.length);
-  };
+  const refreshCourierOfflineCounts = useCallback(async () => {
+    const userKey = getCourierUserKey();
+    const [gpsItems, actionItems] = await Promise.all([
+      listQueuedGpsPings(userKey),
+      listQueuedCourierActions(userKey)
+    ]);
+    const legacy = readLegacyGpsQueue();
+    setOfflineQueueCount(gpsItems.length + legacy.length);
+    setPendingActionsCount(actionItems.length);
+    return { gpsItems, actionItems, legacy };
+  }, [getCourierUserKey]);
+
+  const applyPendingActionsToDashboard = useCallback(
+    async (base: CourierDashboardDto, userKey: string): Promise<CourierDashboardDto> => {
+      const actions = await listQueuedCourierActions(userKey);
+      if (actions.length === 0 || !base.activeRun) return base;
+      let nextRun = { ...base.activeRun, stops: base.activeRun.stops.map((s) => ({ ...s })) };
+      for (const act of actions) {
+        if (act.kind === "start_run") {
+          nextRun = { ...nextRun, status: "InTransit", dispatchedAtUtc: nextRun.dispatchedAtUtc || act.createdAtUtc };
+        } else if (act.kind === "confirm_stop") {
+          const stopId = String(act.payload?.stopId || "");
+          nextRun = {
+            ...nextRun,
+            stops: nextRun.stops.map((s) =>
+              s.id === stopId ? { ...s, status: "Delivered", completedAtUtc: act.createdAtUtc } : s
+            )
+          };
+        } else if (act.kind === "occurrence") {
+          const stopId = String(act.payload?.stopId || "");
+          nextRun = {
+            ...nextRun,
+            stops: nextRun.stops.map((s) => (s.id === stopId ? { ...s, status: "Failed" } : s))
+          };
+        }
+      }
+      return { ...base, activeRun: nextRun };
+    },
+    []
+  );
 
   const loadDashboard = useCallback(async () => {
     const session = loadSession();
@@ -290,10 +347,17 @@ export default function EntregadorDashboardPage() {
       return;
     }
     setToken(session.accessToken);
+    const userKey = session.email || session.tenantId || "courier-default";
+    await refreshCourierOfflineCounts();
+
     const res = await apiFetch<CourierDashboardDto>("/api/v1/courier/me/dashboard", {}, session.accessToken);
     if (res.ok && res.data) {
-      setData(res.data);
+      setIsOnline(true);
+      setUsingOfflineCache(false);
+      const effectiveData = await applyPendingActionsToDashboard(res.data, userKey);
+      setData(effectiveData);
       setErrorMsg(null);
+      await saveOfflineSnapshot(`courier_dash:${userKey}`, effectiveData);
       const nextRunId = res.data.activeRun?.id ?? null;
       if (hasLoadedOnceRef.current && nextRunId && previousRunIdRef.current !== nextRunId) {
         playGentleDispatchChime();
@@ -363,12 +427,23 @@ export default function EntregadorDashboardPage() {
           at: res.data!.courier.lastLocationAtUtc || new Date().toISOString()
         }));
       }
+    } else if (isOfflineOrNetworkFailure(res.status)) {
+      setIsOnline(false);
+      const cached = await loadOfflineSnapshot<CourierDashboardDto>(`courier_dash:${userKey}`);
+      if (cached?.value) {
+        const effectiveCached = await applyPendingActionsToDashboard(cached.value, userKey);
+        setData(effectiveCached);
+        setUsingOfflineCache(true);
+        setErrorMsg(null);
+      } else if (!hasLoadedOnceRef.current) {
+        setErrorMsg(res.errorMessage || "Sem conexão no momento.");
+      }
     } else if (!hasLoadedOnceRef.current) {
       setErrorMsg(res.errorMessage || "Não foi possível carregar o painel do entregador.");
     }
     hasLoadedOnceRef.current = true;
     setLoading(false);
-  }, []);
+  }, [applyPendingActionsToDashboard, refreshCourierOfflineCounts]);
 
   const realtimeState = usePitakoRealtime(token || null, {
     onOrderUpdated: () => {
@@ -377,11 +452,11 @@ export default function EntregadorDashboardPage() {
   });
 
   useEffect(() => {
-    setOfflineQueueCount(readQueue().length);
+    void refreshCourierOfflineCounts();
     void loadDashboard();
     const id = setInterval(() => void loadDashboard(), 20000);
     return () => clearInterval(id);
-  }, [loadDashboard]);
+  }, [loadDashboard, refreshCourierOfflineCounts]);
 
   // Wake Lock API: mantém tela ativa enquanto em rota ou com GPS ligado e Online
   useEffect(() => {
@@ -486,19 +561,97 @@ export default function EntregadorDashboardPage() {
     }
   }, [activeTab, token, historyFrom, historyTo, loadHistoryByDate]);
 
-  const flushOfflineQueue = useCallback(async (authToken: string) => {
-    const queued = readQueue();
-    if (queued.length === 0) return;
-    const res = await apiFetch<{ synced: number }>(
-      "/api/v1/courier/me/gps-pings/sync",
-      { method: "POST", body: JSON.stringify({ pings: queued }) },
-      authToken
-    );
-    if (res.ok) {
-      writeQueue([]);
-      setFeedback(`Sincronizado(s) ${res.data?.synced ?? queued.length} ponto(s) GPS que estavam em fila offline.`);
-    }
-  }, []);
+  const flushOfflineQueue = useCallback(
+    async (authToken: string) => {
+      const { gpsItems, actionItems, legacy } = await refreshCourierOfflineCounts();
+      if (gpsItems.length === 0 && actionItems.length === 0 && legacy.length === 0) return;
+
+      setSyncingOffline(true);
+      let syncedActions = 0;
+      let syncedGps = 0;
+      try {
+        for (const action of actionItems) {
+          const bodyObj =
+            action.kind === "start_run"
+              ? undefined
+              : JSON.stringify(action.payload || {});
+          const actRes = await apiFetch(
+            action.path,
+            bodyObj ? { method: "POST", body: bodyObj } : { method: "POST" },
+            authToken
+          );
+          if (actRes.ok) {
+            await removeQueuedCourierAction(action.id);
+            syncedActions++;
+          } else if (isOfflineOrNetworkFailure(actRes.status)) {
+            setIsOnline(false);
+            return;
+          } else {
+            // Rejeição de negócio definitiva (ex.: parada já finalizada ou PIN incorreto) não deve travar o restante da fila.
+            await removeQueuedCourierAction(action.id);
+            setFeedback(`Ação offline "${action.label}" rejeitada ao sincronizar: ${actRes.errorMessage || `HTTP ${actRes.status}`}`);
+          }
+        }
+
+        const combinedPings = [
+          ...legacy.map((p, idx) => ({
+            id: `legacy-${idx}`,
+            latitude: p.latitude,
+            longitude: p.longitude,
+            activeDispatchRunId: p.activeDispatchRunId ?? null,
+            speedKmh: p.speedKmh ?? null,
+            recordedAtUtc: p.recordedAtUtc
+          })),
+          ...gpsItems.map((p) => ({
+            id: p.id,
+            latitude: p.latitude,
+            longitude: p.longitude,
+            activeDispatchRunId: p.activeDispatchRunId ?? null,
+            speedKmh: p.speedKmh ?? null,
+            recordedAtUtc: p.recordedAtUtc
+          }))
+        ];
+
+        if (combinedPings.length > 0) {
+          const res = await apiFetch<{ synced: number }>(
+            "/api/v1/courier/me/gps-pings/sync",
+            {
+              method: "POST",
+              body: JSON.stringify({
+                pings: combinedPings.map((p) => ({
+                  latitude: p.latitude,
+                  longitude: p.longitude,
+                  activeDispatchRunId: p.activeDispatchRunId,
+                  speedKmh: p.speedKmh,
+                  recordedAtUtc: p.recordedAtUtc
+                }))
+              })
+            },
+            authToken
+          );
+          if (res.ok) {
+            if (typeof window !== "undefined") window.localStorage.removeItem(GPS_QUEUE_KEY);
+            await removeQueuedGpsPings(gpsItems.map((p) => p.id));
+            syncedGps = res.data?.synced ?? combinedPings.length;
+          }
+        }
+
+        await refreshCourierOfflineCounts();
+        if (syncedActions > 0 || syncedGps > 0) {
+          setIsOnline(true);
+          setFeedback(
+            syncedActions > 0
+              ? `Sincronizadas ${syncedActions} ação(ões) de entrega e ${syncedGps} ponto(s) GPS offline!`
+              : `Sincronizado(s) ${syncedGps} ponto(s) GPS que estavam em fila offline.`
+          );
+          await loadDashboard();
+        }
+      } finally {
+        setSyncingOffline(false);
+      }
+    },
+    [refreshCourierOfflineCounts, loadDashboard]
+  );
 
   const sendOrQueueGpsPing = useCallback(
     async (lat: number, lng: number, speedMps: number | null, accuracyMeters?: number | null) => {
@@ -506,12 +659,22 @@ export default function EntregadorDashboardPage() {
       const nowIso = new Date().toISOString();
       const runId = data?.activeRun?.id ?? null;
       const speedKmh = speedMps != null && speedMps >= 0 ? Number((speedMps * 3.6).toFixed(1)) : null;
+      const userKey = getCourierUserKey();
 
       setLastCoords({ lat, lng, accuracy: accuracyMeters ?? null, at: nowIso });
 
       if (typeof navigator !== "undefined" && !navigator.onLine) {
-        const next = [...readQueue(), { latitude: lat, longitude: lng, activeDispatchRunId: runId, speedKmh, recordedAtUtc: nowIso }];
-        writeQueue(next);
+        setIsOnline(false);
+        await enqueueOfflineGpsPing({
+          id: createOfflineId("gps"),
+          userKey,
+          latitude: lat,
+          longitude: lng,
+          activeDispatchRunId: runId,
+          speedKmh,
+          recordedAtUtc: nowIso
+        });
+        await refreshCourierOfflineCounts();
         return;
       }
 
@@ -524,23 +687,45 @@ export default function EntregadorDashboardPage() {
         token
       );
 
-      if (!res.ok) {
-        const next = [...readQueue(), { latitude: lat, longitude: lng, activeDispatchRunId: runId, speedKmh, recordedAtUtc: nowIso }];
-        writeQueue(next);
-      } else {
+      if (!res.ok && isOfflineOrNetworkFailure(res.status)) {
+        setIsOnline(false);
+        await enqueueOfflineGpsPing({
+          id: createOfflineId("gps"),
+          userKey,
+          latitude: lat,
+          longitude: lng,
+          activeDispatchRunId: runId,
+          speedKmh,
+          recordedAtUtc: nowIso
+        });
+        await refreshCourierOfflineCounts();
+      } else if (res.ok) {
+        setIsOnline(true);
         await flushOfflineQueue(token);
       }
     },
-    [token, data?.activeRun?.id, flushOfflineQueue]
+    [token, data?.activeRun?.id, flushOfflineQueue, getCourierUserKey, refreshCourierOfflineCounts]
   );
 
   useEffect(() => {
     if (!token) return;
+    if (typeof navigator !== "undefined" && navigator.onLine) {
+      void flushOfflineQueue(token);
+    }
     const onOnline = () => {
+      setIsOnline(true);
       void flushOfflineQueue(token);
     };
+    const onOffline = () => {
+      setIsOnline(false);
+      setFeedback("Sem sinal 4G: suas entregas, ocorrências e GPS serão salvos offline para envio depois.");
+    };
     window.addEventListener("online", onOnline);
-    return () => window.removeEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
+    return () => {
+      window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
+    };
   }, [token, flushOfflineQueue]);
 
   useEffect(() => {
@@ -602,11 +787,36 @@ export default function EntregadorDashboardPage() {
   }
 
   async function handleStartRun() {
-    const res = await apiFetch("/api/v1/courier/me/start-run", { method: "POST" }, token);
+    const path = "/api/v1/courier/me/start-run";
+    const res = await apiFetch(path, { method: "POST" }, token);
     if (res.ok) {
       setGpsEnabled(true);
       setFeedback("Saída iniciada! GPS ativo e cliente notificado.");
       await loadDashboard();
+    } else if (isOfflineOrNetworkFailure(res.status)) {
+      const userKey = getCourierUserKey();
+      const nowIso = new Date().toISOString();
+      await enqueueOfflineCourierAction({
+        id: createOfflineId("run"),
+        userKey,
+        kind: "start_run",
+        path,
+        label: `Iniciar rota ${data?.activeRun?.runCode || ""}`.trim(),
+        createdAtUtc: nowIso,
+        attempts: 0
+      });
+      await refreshCourierOfflineCounts();
+      setIsOnline(false);
+      setGpsEnabled(true);
+      if (data?.activeRun) {
+        const updated: CourierDashboardDto = {
+          ...data,
+          activeRun: { ...data.activeRun, status: "InTransit", dispatchedAtUtc: nowIso }
+        };
+        setData(updated);
+        await saveOfflineSnapshot(`courier_dash:${userKey}`, updated);
+      }
+      setFeedback("Sem sinal: início da rota salvo offline e será sincronizado automaticamente!");
     } else {
       setFeedback(res.errorMessage || "Erro ao iniciar rota.");
     }
@@ -614,17 +824,20 @@ export default function EntregadorDashboardPage() {
 
   async function handleConfirmStop(stop: CourierStopDto) {
     setBusyStopId(stop.id);
+    const path = `/api/v1/courier/me/stops/${stop.id}/confirm`;
+    const bodyPayload = {
+      stopId: stop.id,
+      pinCode: (pins[stop.id] || "").trim() || null,
+      photoUrl: photos[stop.id] || null,
+      latitude: lastCoords?.lat ?? null,
+      longitude: lastCoords?.lng ?? null,
+      notes: (confirmNotes[stop.id] || "").trim() || "Entrega confirmada pelo motoboy"
+    };
     const res = await apiFetch(
-      `/api/v1/courier/me/stops/${stop.id}/confirm`,
+      path,
       {
         method: "POST",
-        body: JSON.stringify({
-          pinCode: (pins[stop.id] || "").trim() || null,
-          photoUrl: photos[stop.id] || null,
-          latitude: lastCoords?.lat ?? null,
-          longitude: lastCoords?.lng ?? null,
-          notes: (confirmNotes[stop.id] || "").trim() || "Entrega confirmada pelo motoboy"
-        })
+        body: JSON.stringify(bodyPayload)
       },
       token
     );
@@ -632,6 +845,35 @@ export default function EntregadorDashboardPage() {
     if (res.ok) {
       setFeedback(`Entrega ${stop.orderNumber} confirmada com sucesso!`);
       await loadDashboard();
+    } else if (isOfflineOrNetworkFailure(res.status)) {
+      const userKey = getCourierUserKey();
+      const nowIso = new Date().toISOString();
+      await enqueueOfflineCourierAction({
+        id: createOfflineId("stop"),
+        userKey,
+        kind: "confirm_stop",
+        path,
+        label: `Entrega ${stop.orderNumber}`,
+        payload: bodyPayload,
+        createdAtUtc: nowIso,
+        attempts: 0
+      });
+      await refreshCourierOfflineCounts();
+      setIsOnline(false);
+      if (data?.activeRun) {
+        const updated: CourierDashboardDto = {
+          ...data,
+          activeRun: {
+            ...data.activeRun,
+            stops: data.activeRun.stops.map((s) =>
+              s.id === stop.id ? { ...s, status: "Delivered", completedAtUtc: nowIso } : s
+            )
+          }
+        };
+        setData(updated);
+        await saveOfflineSnapshot(`courier_dash:${userKey}`, updated);
+      }
+      setFeedback(`Sem sinal: entrega ${stop.orderNumber} salva na fila offline e será enviada ao reconectar!`);
     } else {
       setFeedback(res.errorMessage || "PIN incorreto ou dados obrigatórios ausentes.");
     }
@@ -639,16 +881,19 @@ export default function EntregadorDashboardPage() {
 
   async function handleReportOccurrence(stop: CourierStopDto) {
     setBusyStopId(stop.id);
+    const path = `/api/v1/courier/me/stops/${stop.id}/occurrence`;
+    const bodyPayload = {
+      stopId: stop.id,
+      reasonCode: Number(occReason),
+      details: occDetails.trim() || null,
+      latitude: lastCoords?.lat ?? null,
+      longitude: lastCoords?.lng ?? null
+    };
     const res = await apiFetch(
-      `/api/v1/courier/me/stops/${stop.id}/occurrence`,
+      path,
       {
         method: "POST",
-        body: JSON.stringify({
-          reasonCode: Number(occReason),
-          details: occDetails.trim() || null,
-          latitude: lastCoords?.lat ?? null,
-          longitude: lastCoords?.lng ?? null
-        })
+        body: JSON.stringify(bodyPayload)
       },
       token
     );
@@ -658,6 +903,35 @@ export default function EntregadorDashboardPage() {
       setOccDetails("");
       setFeedback(`Ocorrência registrada para ${stop.orderNumber}. A loja foi avisada!`);
       await loadDashboard();
+    } else if (isOfflineOrNetworkFailure(res.status)) {
+      const userKey = getCourierUserKey();
+      const nowIso = new Date().toISOString();
+      await enqueueOfflineCourierAction({
+        id: createOfflineId("occ"),
+        userKey,
+        kind: "occurrence",
+        path,
+        label: `Ocorrência ${stop.orderNumber}`,
+        payload: bodyPayload,
+        createdAtUtc: nowIso,
+        attempts: 0
+      });
+      await refreshCourierOfflineCounts();
+      setIsOnline(false);
+      setOccStopId(null);
+      setOccDetails("");
+      if (data?.activeRun) {
+        const updated: CourierDashboardDto = {
+          ...data,
+          activeRun: {
+            ...data.activeRun,
+            stops: data.activeRun.stops.map((s) => (s.id === stop.id ? { ...s, status: "Failed" } : s))
+          }
+        };
+        setData(updated);
+        await saveOfflineSnapshot(`courier_dash:${userKey}`, updated);
+      }
+      setFeedback(`Sem sinal: ocorrência ${stop.orderNumber} salva offline e será enviada ao reconectar!`);
     } else {
       setFeedback(res.errorMessage || "Erro ao registrar ocorrência.");
     }
@@ -1158,10 +1432,28 @@ export default function EntregadorDashboardPage() {
                 </div>
 
                 <div className="flex shrink-0 items-center gap-2">
-                  {offlineQueueCount > 0 && (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-900">
-                      <WifiOff className="h-3 w-3" /> {offlineQueueCount}
+                  {(offlineQueueCount > 0 || pendingActionsCount > 0 || !isOnline || usingOfflineCache) && (
+                    <span
+                      data-testid="courier-offline-status-pill"
+                      className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-900"
+                    >
+                      <WifiOff className="h-3 w-3" />
+                      {!isOnline || usingOfflineCache ? "Offline" : "Fila"}
+                      {(pendingActionsCount > 0 || offlineQueueCount > 0) &&
+                        ` · ${pendingActionsCount > 0 ? `${pendingActionsCount} ação ` : ""}${offlineQueueCount > 0 ? `${offlineQueueCount} GPS` : ""}`.trim()}
                     </span>
+                  )}
+                  {(pendingActionsCount > 0 || offlineQueueCount > 0) && isOnline && (
+                    <button
+                      type="button"
+                      disabled={syncingOffline}
+                      onClick={() => void flushOfflineQueue(token)}
+                      className="inline-flex items-center gap-1 rounded-full bg-slate-900 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+                      title="Sincronizar entregas e GPS pendentes"
+                    >
+                      <CloudUpload className="h-3 w-3" />
+                      {syncingOffline ? "..." : "Sync"}
+                    </button>
                   )}
                   <Signal className={`h-6 w-6 ${gpsEnabled && !isOffline ? "text-emerald-600" : "text-slate-300"}`} />
                 </div>

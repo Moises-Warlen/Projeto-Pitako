@@ -9,6 +9,7 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  CloudUpload,
   CreditCard,
   DollarSign,
   Eye,
@@ -30,6 +31,7 @@ import {
   ShoppingCart,
   User as UserIcon,
   Wallet,
+  WifiOff,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -37,6 +39,16 @@ import { StoreBrandShell } from "@/components/StoreBrandShell";
 import { StorePageHeader } from "@/components/StorePageHeader";
 import { DailySalesPoint, SalesHistoryChart } from "@/components/pdv/SalesHistoryChart";
 import { apiFetch as rawApiFetch, loadSession, resolveMediaUrl } from "@/lib/api";
+import {
+  OfflinePdvSaleRecord,
+  createOfflineId,
+  enqueueOfflinePdvSale,
+  isOfflineOrNetworkFailure,
+  listQueuedPdvSales,
+  loadOfflineSnapshot,
+  removeQueuedPdvSale,
+  saveOfflineSnapshot,
+} from "@/lib/offlineStore";
 
 async function authedApi<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = loadSession()?.accessToken;
@@ -405,6 +417,11 @@ export default function PdvPage() {
   const [cancelTargetSale, setCancelTargetSale] = useState<PdvHistoryItemDto | null>(null);
   const [cancelReason, setCancelReason] = useState("Cancelamento a pedido do cliente");
 
+  const [isOnline, setIsOnline] = useState(() => (typeof navigator !== "undefined" ? navigator.onLine : true));
+  const [usingOfflineSnapshot, setUsingOfflineSnapshot] = useState(false);
+  const [offlinePendingSales, setOfflinePendingSales] = useState<OfflinePdvSaleRecord[]>([]);
+  const [syncingOfflineSales, setSyncingOfflineSales] = useState(false);
+
   const [msg, setMsg] = useState<{ type: "ok" | "err" | "info"; text: string } | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const couponInputRef = useRef<HTMLInputElement | null>(null);
@@ -496,6 +513,17 @@ export default function PdvPage() {
     setLogoFailed(false);
   }, [storeLogoUrl]);
 
+  const getPdvTenantKey = useCallback(() => {
+    const s = loadSession();
+    return s?.tenantId || s?.storeSlug || s?.email || "default";
+  }, []);
+
+  const refreshOfflineQueue = useCallback(async () => {
+    const queued = await listQueuedPdvSales(getPdvTenantKey());
+    setOfflinePendingSales(queued);
+    return queued;
+  }, [getPdvTenantKey]);
+
   const loadPdvState = useCallback(async () => {
     const session = loadSession();
     if (!session || session.scope !== "Establishment") {
@@ -507,9 +535,18 @@ export default function PdvPage() {
       return;
     }
     setAuthenticated(true);
-    try {
-      const [pdvRes, brandRes, catRes, scaleRes] = await Promise.all([
-        authedApi<{ activeSession: PdvSessionDto | null; sales: PdvSaleSummaryDto[] }>("/api/v1/pdv/sessions/open"),
+    const tenantKey = session.tenantId || session.storeSlug || session.email || "default";
+    const queued = await listQueuedPdvSales(tenantKey);
+    setOfflinePendingSales(queued);
+
+    const openRes = await rawApiFetch<{ activeSession: PdvSessionDto | null; sales: PdvSaleSummaryDto[] }>(
+      "/api/v1/pdv/sessions/open",
+      {},
+      session.accessToken
+    );
+
+    if (openRes.ok && openRes.data) {
+      const [brandRes, catRes, scaleRes] = await Promise.all([
         authedApi<StoreBrandingInfo>("/api/v1/store/branding").catch(() => null),
         authedApi<{ bestSellers: CatalogProductQuick[]; products: CatalogProductQuick[] }>("/api/v1/pdv/catalog").catch(() => ({
           bestSellers: [],
@@ -517,18 +554,130 @@ export default function PdvPage() {
         })),
         authedApi<ScaleAutoReadDto>("/api/v1/weighing/auto-read").catch(() => null),
       ]);
-      setActiveSession(pdvRes.activeSession);
-      if (pdvRes.activeSession) {
-        setCloseCountedCash(pdvRes.activeSession.expectedCashBalance.toFixed(2));
+
+      const nextActiveSession = openRes.data.activeSession;
+      const nextBestSellers = (catRes.bestSellers ?? []).slice(0, 6);
+      const nextCatalog = (catRes.products ?? []).filter((p) => p.status !== "Inactive");
+
+      setUsingOfflineSnapshot(false);
+      setIsOnline(true);
+      setActiveSession(nextActiveSession);
+      if (nextActiveSession) {
+        setCloseCountedCash(nextActiveSession.expectedCashBalance.toFixed(2));
       }
       if (brandRes) setBranding(brandRes);
-      setBestSellerProducts((catRes.bestSellers ?? []).slice(0, 6));
-      setCatalogProducts((catRes.products ?? []).filter((p) => p.status !== "Inactive"));
+      setBestSellerProducts(nextBestSellers);
+      setCatalogProducts(nextCatalog);
       if (scaleRes) setScaleStatus(scaleRes);
-    } catch (e) {
-      setMsg({ type: "err", text: e instanceof Error ? e.message : "Erro ao carregar estado do PDV." });
+
+      await saveOfflineSnapshot(`pdv:${tenantKey}`, {
+        activeSession: nextActiveSession,
+        branding: brandRes,
+        bestSellers: nextBestSellers,
+        products: nextCatalog,
+      });
+      return;
     }
+
+    if (isOfflineOrNetworkFailure(openRes.status)) {
+      const cached = await loadOfflineSnapshot<{
+        activeSession: PdvSessionDto | null;
+        branding: StoreBrandingInfo | null;
+        bestSellers: CatalogProductQuick[];
+        products: CatalogProductQuick[];
+      }>(`pdv:${tenantKey}`);
+
+      setIsOnline(false);
+      if (cached?.value) {
+        const offlineCashDelta = queued.reduce((sum, sale) => {
+          const cashNet = sale.receiptPreview.payments
+            .filter((p) => p.methodLabel.toLowerCase().includes("dinheiro"))
+            .reduce((acc, p) => acc + p.allocated, 0);
+          return sum + cashNet;
+        }, 0);
+
+        const cachedSession = cached.value.activeSession
+          ? {
+              ...cached.value.activeSession,
+              expectedCashBalance: Number(
+                (cached.value.activeSession.expectedCashBalance + offlineCashDelta).toFixed(2)
+              ),
+            }
+          : null;
+
+        setUsingOfflineSnapshot(true);
+        setActiveSession(cachedSession);
+        if (cachedSession) setCloseCountedCash(cachedSession.expectedCashBalance.toFixed(2));
+        if (cached.value.branding) setBranding(cached.value.branding);
+        setBestSellerProducts(cached.value.bestSellers || []);
+        setCatalogProducts(cached.value.products || []);
+        setMsg({
+          type: "info",
+          text: "Sem conexão: PDV operando em modo offline com cardápio e sessão em cache local.",
+        });
+        return;
+      }
+    }
+
+    setMsg({ type: "err", text: openRes.errorMessage || "Erro ao carregar estado do PDV." });
   }, []);
+
+  const syncOfflineSales = useCallback(
+    async (silent = false): Promise<number> => {
+      const session = loadSession();
+      if (!session || session.scope !== "Establishment") return 0;
+      const tenantKey = getPdvTenantKey();
+      const queued = await listQueuedPdvSales(tenantKey);
+      if (queued.length === 0) return 0;
+
+      setSyncingOfflineSales(true);
+      let syncedCount = 0;
+      try {
+        for (const item of queued) {
+          const res = await rawApiFetch<{ receipt?: { receiptNumber?: string } }>(
+            "/api/v1/pdv/sales",
+            {
+              method: "POST",
+              body: JSON.stringify(item.payload),
+            },
+            session.accessToken
+          );
+          if (res.ok) {
+            await removeQueuedPdvSale(item.idempotencyKey);
+            syncedCount++;
+          } else if (isOfflineOrNetworkFailure(res.status)) {
+            setIsOnline(false);
+            break;
+          } else {
+            await enqueueOfflinePdvSale({
+              ...item,
+              attempts: item.attempts + 1,
+              lastError: res.errorMessage || `HTTP ${res.status}`,
+            });
+            setMsg({
+              type: "err",
+              text: `Venda offline ${item.localReceiptNumber} não pôde sincronizar: ${res.errorMessage || `HTTP ${res.status}`}`,
+            });
+          }
+        }
+        await refreshOfflineQueue();
+        if (syncedCount > 0) {
+          setIsOnline(true);
+          if (!silent) {
+            setMsg({
+              type: "ok",
+              text: `${syncedCount} venda(s) offline sincronizada(s) com sucesso no servidor!`,
+            });
+          }
+          await loadPdvState();
+        }
+      } finally {
+        setSyncingOfflineSales(false);
+      }
+      return syncedCount;
+    },
+    [getPdvTenantKey, refreshOfflineQueue, loadPdvState]
+  );
 
   const loadHistory = useCallback(
     async (override?: {
@@ -627,6 +776,30 @@ export default function PdvPage() {
   useEffect(() => {
     void loadPdvState();
   }, [loadPdvState]);
+
+  useEffect(() => {
+    if (!authenticated) return;
+    if (typeof navigator !== "undefined" && navigator.onLine) {
+      void syncOfflineSales(true);
+    }
+    const handleOnline = () => {
+      setIsOnline(true);
+      void syncOfflineSales(false);
+    };
+    const handleOffline = () => {
+      setIsOnline(false);
+      setMsg({
+        type: "info",
+        text: "Conexão perdida: vendas finalizadas agora serão salvas localmente na fila offline.",
+      });
+    };
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, [authenticated, syncOfflineSales]);
 
   useEffect(() => {
     if (authenticated && activeTab === "history") {
@@ -778,6 +951,17 @@ export default function PdvPage() {
 
   async function handleCloseSession() {
     if (!activeSession) return;
+    if (offlinePendingSales.length > 0) {
+      await syncOfflineSales(false);
+      const remaining = await listQueuedPdvSales(getPdvTenantKey());
+      if (remaining.length > 0) {
+        setMsg({
+          type: "err",
+          text: `Sincronize as ${remaining.length} venda(s) offline pendente(s) antes de fechar o caixa.`,
+        });
+        return;
+      }
+    }
     try {
       const report = await authedApi<{
         terminalCode: string;
@@ -1135,7 +1319,31 @@ export default function PdvPage() {
         }))
       );
 
-      const result = await authedApi<{
+      const idempotencyKey = createOfflineId("pdv");
+      const salePayload: Record<string, unknown> = {
+        cashRegisterSessionId: activeSession.id,
+        grossAmount: basketGross,
+        discountAmount: discountVal,
+        discountReason: appliedCoupon ? `Cupom ${appliedCoupon.code}` : discountVal > 0 ? "Desconto aplicado no caixa" : null,
+        payments: allocatedPayments,
+        idempotencyKey,
+        soldProductCounts: soldProductCounts.length > 0 ? soldProductCounts : undefined,
+        customerName: informCpf && customerName.trim() ? customerName.trim() : null,
+        customerCpf: informCpf ? formatCpfMask(customerCpf) : null,
+        itemsSnapshotJson,
+        fulfillmentMode,
+        appliedCouponCode: appliedCoupon?.code ?? null,
+        couponBasketItems: appliedCoupon
+          ? currentLines.map((l) => ({
+              productId: l.productId ?? null,
+              categoryId: null,
+              lineSubtotal: l.total,
+            }))
+          : undefined,
+      };
+
+      const session = loadSession();
+      const apiRes = await rawApiFetch<{
         receipt: {
           receiptNumber: string;
           settledAtUtc: string;
@@ -1148,31 +1356,96 @@ export default function PdvPage() {
           operatorName?: string | null;
           payments: { method: number; allocated: unknown; tendered: unknown; change: unknown }[];
         };
-      }>("/api/v1/pdv/sales", {
-        method: "POST",
-        body: JSON.stringify({
-          cashRegisterSessionId: activeSession.id,
-          grossAmount: basketGross,
-          discountAmount: discountVal,
-          discountReason: appliedCoupon ? `Cupom ${appliedCoupon.code}` : discountVal > 0 ? "Desconto aplicado no caixa" : null,
-          payments: allocatedPayments,
-          soldProductCounts: soldProductCounts.length > 0 ? soldProductCounts : undefined,
-          customerName: informCpf && customerName.trim() ? customerName.trim() : null,
-          customerCpf: informCpf ? formatCpfMask(customerCpf) : null,
-          itemsSnapshotJson,
-          fulfillmentMode,
-          appliedCouponCode: appliedCoupon?.code ?? null,
-          couponBasketItems: appliedCoupon
-            ? currentLines.map((l) => ({
-                productId: l.productId ?? null,
-                categoryId: null,
-                lineSubtotal: l.total,
-              }))
-            : undefined,
-        }),
-      });
+      }>(
+        "/api/v1/pdv/sales",
+        {
+          method: "POST",
+          body: JSON.stringify(salePayload),
+        },
+        session?.accessToken
+      );
 
-      const r = result.receipt;
+      if (!apiRes.ok || !apiRes.data) {
+        if (isOfflineOrNetworkFailure(apiRes.status)) {
+          const nowIso = new Date().toISOString();
+          const localReceiptNumber = `#OFF-${nowIso.slice(11, 19).replace(/:/g, "")}`;
+          const previewPayments = paymentSummary.rows.map((p) => ({
+            methodLabel: PAYMENT_METHODS.find((m) => m.id === p.method)?.label ?? `Método ${p.method}`,
+            allocated: p.allocated,
+            tendered: p.tendered,
+            change: p.change,
+          }));
+          const receiptPreview = {
+            grossAmount: basketGross,
+            discountAmount: discountVal,
+            netTotalAmount: basketNet,
+            fulfillmentMode,
+            totalChangeGiven: paymentSummary.totalCashChange,
+            customerName: informCpf && customerName.trim() ? customerName.trim() : null,
+            customerCpf: informCpf ? formatCpfMask(customerCpf) : null,
+            operatorName: session?.email || "Operador Local",
+            lines: currentLines,
+            payments: previewPayments,
+          };
+
+          await enqueueOfflinePdvSale({
+            idempotencyKey,
+            tenantKey: getPdvTenantKey(),
+            localReceiptNumber,
+            createdAtUtc: nowIso,
+            payload: salePayload,
+            receiptPreview,
+            attempts: 0,
+            lastError: null,
+          });
+          await refreshOfflineQueue();
+          setIsOnline(false);
+
+          setLastReceipt({
+            receiptNumber: localReceiptNumber,
+            settledAtUtc: nowIso,
+            lines: currentLines,
+            grossAmount: basketGross,
+            discountAmount: discountVal,
+            netTotalAmount: basketNet,
+            fulfillmentMode,
+            totalChangeGiven: paymentSummary.totalCashChange,
+            customerName: receiptPreview.customerName,
+            customerCpf: receiptPreview.customerCpf,
+            operatorName: receiptPreview.operatorName,
+            payments: previewPayments,
+          });
+
+          const cashAllocated = paymentSummary.rows
+            .filter((p) => p.method === 1)
+            .reduce((sum, p) => sum + p.allocated, 0);
+          if (cashAllocated > 0) {
+            setActiveSession((prev) =>
+              prev ? { ...prev, expectedCashBalance: Number((prev.expectedCashBalance + cashAllocated).toFixed(2)) } : prev
+            );
+          }
+
+          setBasket([]);
+          setAppliedCoupon(null);
+          setCouponCodeInput("");
+          setCouponFeedback(null);
+          setFulfillmentMode(3);
+          setInformCpf(false);
+          setCustomerCpf("");
+          setCustomerName("");
+          setPayments([{ id: `pay-${Date.now()}`, method: 1, amount: "" }]);
+          setEditingNoteLineId(null);
+          setEditingNoteText("");
+          setMsg({
+            type: "info",
+            text: `Sem internet: venda ${localReceiptNumber} salva no caixa offline e pronta para impressão! Sincronizará automaticamente ao reconectar.`,
+          });
+          return;
+        }
+        throw new Error(apiRes.errorMessage || "Erro ao finalizar venda no PDV.");
+      }
+
+      const r = apiRes.data.receipt;
       setLastReceipt({
         receiptNumber: r.receiptNumber,
         settledAtUtc: r.settledAtUtc,
@@ -1479,6 +1752,34 @@ export default function PdvPage() {
                   >
                     Abrir Caixa
                   </button>
+                </div>
+              )}
+
+              {(!isOnline || usingOfflineSnapshot || offlinePendingSales.length > 0) && (
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <span
+                    data-testid="pdv-offline-status-pill"
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-bold shadow-xs ${
+                      !isOnline || usingOfflineSnapshot
+                        ? "border-amber-300 bg-amber-50 text-amber-900"
+                        : "border-sky-200 bg-sky-50 text-sky-900"
+                    }`}
+                  >
+                    <WifiOff className="h-3.5 w-3.5" />
+                    {!isOnline || usingOfflineSnapshot ? "Offline (Cache local)" : "Fila Offline"}
+                    {offlinePendingSales.length > 0 && ` · ${offlinePendingSales.length} pendente(s)`}
+                  </span>
+                  {offlinePendingSales.length > 0 && isOnline && (
+                    <button
+                      type="button"
+                      disabled={syncingOfflineSales}
+                      onClick={() => void syncOfflineSales(false)}
+                      className="inline-flex items-center gap-1 rounded-full bg-slate-900 px-3 py-1 text-[11px] font-bold text-white hover:bg-slate-800 disabled:opacity-50"
+                    >
+                      <CloudUpload className="h-3.5 w-3.5" />
+                      {syncingOfflineSales ? "Sincronizando..." : "Sincronizar agora"}
+                    </button>
+                  )}
                 </div>
               )}
 

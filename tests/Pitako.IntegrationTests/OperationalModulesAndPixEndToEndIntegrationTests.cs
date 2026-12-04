@@ -228,15 +228,37 @@ public sealed class OperationalModulesAndPixEndToEndIntegrationTests : IAsyncLif
 
         using var pdvSaleReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/pdv/sales");
         pdvSaleReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", storeToken);
+        var offlineIdemKey = $"pdv-offline-{Guid.NewGuid():N}";
         pdvSaleReq.Content = JsonContent.Create(new
         {
             cashRegisterSessionId = pdvSessionId,
             grossAmount = 42.00m,
             discountAmount = 0m,
+            idempotencyKey = offlineIdemKey,
             payments = new[] { new { method = 2, allocatedAmount = 42.00m, tenderedAmount = 42.00m } }
         });
         var pdvSaleRes = await client.SendAsync(pdvSaleReq);
         Assert.Equal(HttpStatusCode.Created, pdvSaleRes.StatusCode);
+        var firstPdvJson = await pdvSaleRes.Content.ReadFromJsonAsync<JsonElement>();
+        var firstReceiptNum = firstPdvJson.GetProperty("receipt").GetProperty("receiptNumber").GetString();
+        Assert.False(firstPdvJson.GetProperty("isIdempotentReplay").GetBoolean());
+
+        // Replay com mesma idempotencyKey (simula retry de fila offline do PDV sem duplicar venda)
+        using var pdvReplayReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/pdv/sales");
+        pdvReplayReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", storeToken);
+        pdvReplayReq.Content = JsonContent.Create(new
+        {
+            cashRegisterSessionId = pdvSessionId,
+            grossAmount = 42.00m,
+            discountAmount = 0m,
+            idempotencyKey = offlineIdemKey,
+            payments = new[] { new { method = 2, allocatedAmount = 42.00m, tenderedAmount = 42.00m } }
+        });
+        var pdvReplayRes = await client.SendAsync(pdvReplayReq);
+        Assert.Equal(HttpStatusCode.Created, pdvReplayRes.StatusCode);
+        var replayJson = await pdvReplayRes.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(replayJson.GetProperty("isIdempotentReplay").GetBoolean());
+        Assert.Equal(firstReceiptNum, replayJson.GetProperty("receipt").GetProperty("receiptNumber").GetString());
 
         // 5. Orders All + Route Optimize
         using var allOrdersReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/orders/all");

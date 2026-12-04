@@ -3746,7 +3746,7 @@ public static class PitakoV1Endpoints
                     user!.FullName,
                     req.ItemsSnapshotJson),
                 ct);
-            if (settleRes.IsSuccess && !string.IsNullOrWhiteSpace(redeemedCouponCode) && couponLines is not null)
+            if (settleRes.IsSuccess && !settleRes.Value.IsIdempotentReplay && !string.IsNullOrWhiteSpace(redeemedCouponCode) && couponLines is not null)
             {
                 await couponSvc.RedeemCouponForOrderAsync(
                     redeemedCouponCode,
@@ -3756,7 +3756,7 @@ public static class PitakoV1Endpoints
                     Money.Zero(),
                     ct);
             }
-            if (settleRes.IsSuccess && req.SoldProductCounts is { Count: > 0 } && user!.TenantId.HasValue)
+            if (settleRes.IsSuccess && !settleRes.Value.IsIdempotentReplay && req.SoldProductCounts is { Count: > 0 } && user!.TenantId.HasValue)
             {
                 if (catalogStockItems.Count > 0)
                 {
@@ -3781,7 +3781,7 @@ public static class PitakoV1Endpoints
                     clock.UtcNow,
                     ct);
             }
-            if (settleRes.IsSuccess && !req.OrderId.HasValue && !settleRes.Value.Sale.OrderId.HasValue && user!.TenantId is Guid tenantId)
+            if (settleRes.IsSuccess && !settleRes.Value.IsIdempotentReplay && !req.OrderId.HasValue && !settleRes.Value.Sale.OrderId.HasValue && user!.TenantId is Guid tenantId)
             {
                 var createdOrder = await CreateAndLinkPdvKanbanOrderAsync(
                     user,
