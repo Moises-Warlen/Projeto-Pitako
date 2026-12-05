@@ -79,6 +79,22 @@ public sealed class EfPrintJobRepository(PrintingDbContext db) : IPrintJobReposi
         return all.OrderByDescending(j => j.JobCreatedAtUtc).Take(limit).ToList();
     }
 
+    public async Task<IReadOnlyList<PrintJob>> ListPendingAsync(int limit = 25, CancellationToken cancellationToken = default)
+    {
+        if (db.Database.IsNpgsql())
+        {
+            return await db.PrintJobs
+                .AsNoTracking()
+                .Where(j => j.Status == PrintJobStatus.Pending)
+                .OrderBy(j => j.JobCreatedAtUtc)
+                .Take(limit)
+                .ToListAsync(cancellationToken);
+        }
+
+        var all = await db.PrintJobs.AsNoTracking().Where(j => j.Status == PrintJobStatus.Pending).ToListAsync(cancellationToken);
+        return all.OrderBy(j => j.JobCreatedAtUtc).Take(limit).ToList();
+    }
+
     public async Task AddAsync(PrintJob job, CancellationToken cancellationToken = default) =>
         await db.PrintJobs.AddAsync(job, cancellationToken);
 

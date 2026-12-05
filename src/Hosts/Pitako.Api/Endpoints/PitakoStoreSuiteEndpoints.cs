@@ -1890,6 +1890,7 @@ public static partial class PitakoStoreSuiteEndpoints
     private static void MapPrintingSuiteEndpoints(RouteGroupBuilder v1)
     {
         var printing = v1.MapGroup("/printing");
+        PitakoLocalAgentEndpoints.MapLocalAgentEndpoints(printing);
 
         printing.MapGet("/printers", async (
             ApiSecurityGuard guard,
@@ -2123,6 +2124,8 @@ public static partial class PitakoStoreSuiteEndpoints
             Guid id,
             ApiSecurityGuard guard,
             IPrinterProfileRepository printerRepo,
+            IPrintJobRepository jobRepo,
+            IGlobalSettingRepository settingRepo,
             IStorePrintIdentityProvider identityProvider,
             IThermalPrinterTransport transport,
             IClock clock,
@@ -2162,6 +2165,24 @@ public static partial class PitakoStoreSuiteEndpoints
             var text = sb.ToString();
             var bytes = Encoding.UTF8.GetBytes(text);
             var sendRes = await transport.SendEscPosAsync(printer, bytes, 1, ct);
+            var queuedForLocalAgent = false;
+            if (!sendRes.IsSuccess)
+            {
+                queuedForLocalAgent = await PitakoLocalAgentEndpoints.TryEnqueuePendingJobForAgentAsync(
+                    settingRepo,
+                    jobRepo,
+                    user.TenantId!.Value,
+                    storeId,
+                    printer,
+                    ProductionSectorType.Counter,
+                    PrintDocumentKind.OrderReceiptNonFiscal,
+                    $"TESTE-{printer.PrinterCode}",
+                    text,
+                    Convert.ToBase64String(bytes),
+                    1,
+                    clock.UtcNow,
+                    ct);
+            }
 
             return Results.Ok(new
             {
@@ -2173,9 +2194,12 @@ public static partial class PitakoStoreSuiteEndpoints
                 storeTradeName = storeId.TradeName,
                 storeCnpj = storeId.Cnpj.Formatted,
                 hardwareDispatched = sendRes.IsSuccess,
+                queuedForLocalAgent,
                 statusMessage = sendRes.IsSuccess
                     ? "Comando ESC/POS enviado à impressora."
-                    : "Prévia térmica gerada com sucesso (sem spooler físico USB/TCP conectado neste host).",
+                    : queuedForLocalAgent
+                        ? "Teste enviado para a fila do Agente Local (Windows) desta loja!"
+                        : "Prévia térmica gerada com sucesso (sem spooler físico USB/TCP conectado neste host).",
                 previewTicketText = text
             });
         });
@@ -2188,6 +2212,8 @@ public static partial class PitakoStoreSuiteEndpoints
             ApiSecurityGuard guard,
             IOrderRepository orderRepo,
             IPrinterProfileRepository printerRepo,
+            IPrintJobRepository jobRepo,
+            IGlobalSettingRepository settingRepo,
             IStorePrintIdentityProvider identityProvider,
             IThermalPrinterTransport transport,
             IClock clock,
@@ -2299,10 +2325,28 @@ public static partial class PitakoStoreSuiteEndpoints
                     .FirstOrDefault();
 
             var hardwareDispatched = false;
+            var queuedForLocalAgent = false;
             if (!isTestOrder && targetPrinter is not null)
             {
                 var sendRes = await transport.SendEscPosAsync(targetPrinter, Encoding.UTF8.GetBytes(finalTicketText), 1, ct);
                 hardwareDispatched = sendRes.IsSuccess;
+                if (!hardwareDispatched)
+                {
+                    queuedForLocalAgent = await PitakoLocalAgentEndpoints.TryEnqueuePendingJobForAgentAsync(
+                        settingRepo,
+                        jobRepo,
+                        user.TenantId!.Value,
+                        idRes.Value,
+                        targetPrinter,
+                        sec,
+                        docKind,
+                        order.OrderNumber,
+                        finalTicketText,
+                        finalEscPos,
+                        1,
+                        clock.UtcNow,
+                        ct);
+                }
             }
 
             return Results.Ok(new
@@ -2317,10 +2361,15 @@ public static partial class PitakoStoreSuiteEndpoints
                 storeAddress = idRes.Value.Address,
                 storePhone = idRes.Value.Phone,
                 hardwareDispatched,
+                queuedForLocalAgent,
                 printerName = targetPrinter?.DisplayName,
+                printerConnectionKind = targetPrinter?.ConnectionKind.ToString(),
+                printerEndpointOrPort = targetPrinter?.EndpointOrPort,
                 statusMessage = hardwareDispatched
                     ? $"Comanda {widthMm}mm enviada para {targetPrinter!.DisplayName}."
-                    : $"Comanda {widthMm}mm pronta para impressão no navegador ou spooler ESC/POS.",
+                    : queuedForLocalAgent
+                        ? $"Comanda {widthMm}mm enviada para fila do Agente Local ({targetPrinter!.DisplayName})!"
+                        : $"Comanda {widthMm}mm pronta para impressão no navegador ou spooler ESC/POS.",
                 previewTicketText = finalTicketText,
                 escPosBase64 = finalEscPos
             });

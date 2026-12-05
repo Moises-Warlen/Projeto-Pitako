@@ -1,8 +1,9 @@
 "use client";
 
-import { Download, Printer, X } from "lucide-react";
+import { Download, Printer, Usb, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { apiFetch, resolveMediaUrl } from "@/lib/api";
+import { printViaLocalAgent, probeLocalAgent } from "@/lib/localAgentBridge";
 
 export interface PrintedOrderTicketDto {
   orderId: string;
@@ -15,7 +16,10 @@ export interface PrintedOrderTicketDto {
   storeAddress?: string | null;
   storePhone?: string | null;
   hardwareDispatched: boolean;
+  queuedForLocalAgent?: boolean;
   printerName?: string | null;
+  printerConnectionKind?: string | null;
+  printerEndpointOrPort?: string | null;
   statusMessage: string;
   previewTicketText: string;
   escPosBase64: string;
@@ -42,11 +46,19 @@ export function ThermalComandaModal({
   const [ticket, setTicket] = useState<PrintedOrderTicketDto | null>(null);
   const [loading, setLoading] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [localAgentOnline, setLocalAgentOnline] = useState(false);
+  const [directPrintMsg, setDirectPrintMsg] = useState<string | null>(null);
 
   useEffect(() => {
     setWidthMm(initialWidthMm);
     setSelectedPrinterId(initialPrinterId ?? "");
+    setDirectPrintMsg(null);
   }, [initialWidthMm, initialPrinterId, orderId]);
+
+  useEffect(() => {
+    if (!open) return;
+    void probeLocalAgent().then((h) => setLocalAgentOnline(Boolean(h?.online)));
+  }, [open]);
 
   useEffect(() => {
     if (!open || !token) return;
@@ -84,6 +96,19 @@ export function ThermalComandaModal({
   function handleBrowserPrint() {
     if (typeof window === "undefined") return;
     window.print();
+  }
+
+  async function handleLocalAgentPrint() {
+    if (!ticket) return;
+    setDirectPrintMsg("Enviando para impressora térmica...");
+    const res = await printViaLocalAgent({
+      connectionKind: ticket.printerConnectionKind || undefined,
+      endpointOrPort: ticket.printerEndpointOrPort || undefined,
+      escPosBase64: ticket.escPosBase64,
+      plainText: ticket.previewTicketText,
+      copies: 1
+    });
+    setDirectPrintMsg(res.message);
   }
 
   function handleDownloadEscPos() {
@@ -212,26 +237,41 @@ export function ThermalComandaModal({
           ) : null}
         </div>
 
-        <div className="flex flex-wrap gap-2 border-t border-slate-200 bg-white px-5 py-3.5 print:hidden">
-          <button
-            type="button"
-            disabled={!ticket}
-            onClick={handleBrowserPrint}
-            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-extrabold text-white hover:bg-slate-800 disabled:opacity-50"
-          >
-            <Printer className="h-3.5 w-3.5" /> Imprimir ({widthMm}mm)
-          </button>
-          <button
-            type="button"
-            disabled={!ticket}
-            onClick={handleDownloadEscPos}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          >
-            <Download className="h-3.5 w-3.5" /> ESC/POS .bin
-          </button>
-          <button type="button" onClick={onClose} className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-bold text-slate-700">
-            Fechar
-          </button>
+        <div className="flex flex-col gap-2 border-t border-slate-200 bg-white px-5 py-3.5 print:hidden">
+          {directPrintMsg && (
+            <p className="rounded-lg bg-emerald-50 px-3 py-1.5 text-[11px] font-bold text-emerald-800">{directPrintMsg}</p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {localAgentOnline && (
+              <button
+                type="button"
+                disabled={!ticket}
+                onClick={() => void handleLocalAgentPrint()}
+                className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-extrabold text-white hover:bg-emerald-700 disabled:opacity-50"
+              >
+                <Usb className="h-3.5 w-3.5" /> Imprimir Direto (Agente)
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={!ticket}
+              onClick={handleBrowserPrint}
+              className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-slate-900 px-4 py-2 text-xs font-extrabold text-white hover:bg-slate-800 disabled:opacity-50"
+            >
+              <Printer className="h-3.5 w-3.5" /> Imprimir ({widthMm}mm)
+            </button>
+            <button
+              type="button"
+              disabled={!ticket}
+              onClick={handleDownloadEscPos}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              <Download className="h-3.5 w-3.5" /> ESC/POS .bin
+            </button>
+            <button type="button" onClick={onClose} className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-bold text-slate-700">
+              Fechar
+            </button>
+          </div>
         </div>
       </div>
     </div>

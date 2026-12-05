@@ -254,6 +254,43 @@ public sealed class PrintJob : TenantScopedAggregateRoot
             utcNow));
     }
 
+    public static Result<PrintJob> CreatePendingRaw(
+        Guid tenantId,
+        PrintableStoreIdentity storeIdentity,
+        PrinterProfile targetPrinter,
+        ProductionSectorType sectorType,
+        PrintDocumentKind documentKind,
+        string orderOrTabReference,
+        string renderedPlainText,
+        string escPosPayloadBase64,
+        int copiesCount,
+        DateTimeOffset utcNow)
+    {
+        ArgumentNullException.ThrowIfNull(storeIdentity);
+        ArgumentNullException.ThrowIfNull(targetPrinter);
+
+        if (tenantId == Guid.Empty || storeIdentity.TenantId != tenantId || targetPrinter.TenantId != tenantId)
+            return Result.Failure<PrintJob>(Error.Forbidden("PrintJob.CrossTenant", "Dados de impressão pertencem a outro estabelecimento."));
+        if (string.IsNullOrWhiteSpace(orderOrTabReference) || string.IsNullOrWhiteSpace(renderedPlainText))
+            return Result.Failure<PrintJob>(Error.Validation("PrintJob.RefRequired", "Referência e conteúdo da impressão são obrigatórios."));
+
+        var safeCopies = Math.Clamp(copiesCount, 1, 5);
+        return Result.Success(new PrintJob(
+            Guid.NewGuid(),
+            tenantId,
+            sectorType,
+            documentKind,
+            orderOrTabReference.Trim(),
+            targetPrinter.Id,
+            storeIdentity.TradeName,
+            storeIdentity.Cnpj.Formatted,
+            storeIdentity.LogoReference,
+            renderedPlainText,
+            escPosPayloadBase64,
+            safeCopies,
+            utcNow));
+    }
+
     public void MarkPrinted(Guid actualPrinterId, bool usedFallback, string? fallbackReason, DateTimeOffset utcNow)
     {
         AttemptCount++;

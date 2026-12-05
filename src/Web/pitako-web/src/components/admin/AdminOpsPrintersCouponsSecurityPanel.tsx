@@ -1,8 +1,9 @@
 "use client";
 
-import { CheckCircle2, Copy, CreditCard, MapPin, MessageCircle, Pause, Play, Plus, Printer, Save, ShieldAlert, Tag, Ticket, Trash2, Truck } from "lucide-react";
+import { CheckCircle2, Copy, CreditCard, Download, KeyRound, MapPin, MessageCircle, Pause, Play, Plus, Printer, RefreshCw, Save, ShieldAlert, Tag, Ticket, Trash2, Truck, Usb } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
+import { LocalAgentHealth, downloadTextFile, probeLocalAgent } from "@/lib/localAgentBridge";
 import { StoreOperatingHoursEntry } from "@/types/menu";
 import { AdminCouponDto } from "./AdminCommercialAndStoreTab";
 
@@ -45,10 +46,30 @@ export function AdminPrintersPanel({
     statusMessage: string;
     previewTicketText: string;
   } | null>(null);
+  const [agentStatus, setAgentStatus] = useState<{
+    hasToken: boolean;
+    tokenMasked?: string | null;
+    isOnline: boolean;
+    lastSeenUtc?: string | null;
+    machineName?: string | null;
+    installedPrinters: string[];
+    serialPorts: string[];
+    pendingJobsCount: number;
+    printedRecentCount: number;
+    suggestedApiUrl: string;
+    storeSlug: string;
+  } | null>(null);
+  const [localBridgeHealth, setLocalBridgeHealth] = useState<LocalAgentHealth | null>(null);
+  const [agentBusy, setAgentBusy] = useState(false);
+  const [freshAgentConfig, setFreshAgentConfig] = useState<{ token: string; configJson: string } | null>(null);
 
   const loadPrinters = useCallback(async () => {
     if (!token) return;
-    const res = await apiFetch<{ printers: typeof printers }>("/api/v1/printing/printers", {}, token);
+    const [res, agRes, localProbe] = await Promise.all([
+      apiFetch<{ printers: typeof printers }>("/api/v1/printing/printers", {}, token),
+      apiFetch<typeof agentStatus>("/api/v1/printing/agent/status", {}, token),
+      probeLocalAgent()
+    ]);
     if (res.ok && res.data) {
       const list = res.data.printers || [];
       setPrinters(list);
@@ -56,7 +77,60 @@ export function AdminPrintersPanel({
         setSelectedPrinterId((prev) => (prev && list.some((p) => p.id === prev) ? prev : list[0].id));
       }
     }
+    if (agRes.ok && agRes.data) {
+      setAgentStatus(agRes.data);
+    }
+    setLocalBridgeHealth(localProbe);
   }, [token]);
+
+  async function handleGenerateAgentConfig() {
+    setAgentBusy(true);
+    const res = await apiFetch<{ agentToken: string; tokenMasked: string; configJson: string }>(
+      "/api/v1/printing/agent/token",
+      { method: "POST" },
+      token
+    );
+    setAgentBusy(false);
+    if (res.ok && res.data) {
+      setFreshAgentConfig({ token: res.data.agentToken, configJson: res.data.configJson });
+      downloadTextFile("pitako-agent.json", res.data.configJson, "application/json;charset=utf-8");
+      onNotify("Token do Agente Local gerado e pitako-agent.json baixado! Coloque junto ao Pitako.LocalAgent.exe.");
+      await loadPrinters();
+    } else {
+      onNotify(res.errorMessage || "Erro ao gerar token do Agente Local.");
+    }
+  }
+
+  async function handleRevokeAgentToken() {
+    setAgentBusy(true);
+    const res = await apiFetch("/api/v1/printing/agent/token", { method: "DELETE" }, token);
+    setAgentBusy(false);
+    if (res.ok) {
+      setFreshAgentConfig(null);
+      onNotify("Token do Agente Local revogado.");
+      await loadPrinters();
+    } else {
+      onNotify(res.errorMessage || "Erro ao revogar token.");
+    }
+  }
+
+  function handleDownloadStarterBat() {
+    const bat = [
+      "@echo off",
+      "title PITAKO Local Agent (Impressora e Balanca)",
+      "cd /d \"%~dp0\"",
+      "if not exist \"Pitako.LocalAgent.exe\" (",
+      "  echo Coloque Pitako.LocalAgent.exe e pitako-agent.json nesta pasta antes de executar.",
+      "  pause",
+      "  exit /b 1",
+      ")",
+      "echo Iniciando PITAKO Local Agent...",
+      "\"%~dp0Pitako.LocalAgent.exe\"",
+      ""
+    ].join("\r\n");
+    downloadTextFile("Iniciar-Pitako-Agente.bat", bat);
+    onNotify("Atalho Iniciar-Pitako-Agente.bat baixado!");
+  }
 
   useEffect(() => {
     void loadPrinters();
@@ -129,6 +203,114 @@ export function AdminPrintersPanel({
 
   return (
     <div className="space-y-5">
+      {/* Agente Local Windows (Impressão Direta ESC/POS & Balança) */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
+                <Usb className="h-5 w-5 text-indigo-700" /> Agente Local Windows (Impressão Direta &amp; Balança)
+              </h2>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
+                  agentStatus?.isOnline || localBridgeHealth?.online
+                    ? "bg-emerald-100 text-emerald-800"
+                    : agentStatus?.hasToken
+                      ? "bg-amber-100 text-amber-900"
+                      : "bg-slate-100 text-slate-600"
+                }`}
+              >
+                {localBridgeHealth?.online
+                  ? `Bridge Local Ativa (${localBridgeHealth.machineName || "Este PC"})`
+                  : agentStatus?.isOnline
+                    ? `Online na Loja (${agentStatus.machineName || "PC Caixa"})`
+                    : agentStatus?.hasToken
+                      ? "Aguardando Agente conectar"
+                      : "Opcional (Não pareado)"}
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              Imprime direto na térmica USB do Windows ou TCP/IP (:9100) sem abrir diálogo do navegador e lê balanças COM/TCP no PDV.
+              {agentStatus?.tokenMasked && (
+                <span className="ml-1 font-mono font-bold text-slate-700">Token: {agentStatus.tokenMasked}</span>
+              )}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void loadPrinters()}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Atualizar
+            </button>
+            <button
+              type="button"
+              disabled={agentBusy}
+              onClick={() => void handleGenerateAgentConfig()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-extrabold text-white hover:bg-indigo-700 disabled:opacity-50"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              {agentStatus?.hasToken ? "Gerar Novo Token + pitako-agent.json" : "Parear e Baixar pitako-agent.json"}
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadStarterBat}
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-bold text-slate-800 hover:bg-slate-50"
+            >
+              <Download className="h-3.5 w-3.5" /> Baixar .bat
+            </button>
+            {agentStatus?.hasToken && (
+              <button
+                type="button"
+                disabled={agentBusy}
+                onClick={() => void handleRevokeAgentToken()}
+                className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100"
+              >
+                Revogar
+              </button>
+            )}
+          </div>
+        </div>
+
+        {freshAgentConfig && (
+          <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-950">
+            <p className="font-extrabold">Arquivo <code>pitako-agent.json</code> gerado com sucesso!</p>
+            <p className="mt-1">
+              Coloque o arquivo baixado <strong>na mesma pasta de <code>Pitako.LocalAgent.exe</code></strong> e dê dois cliques para iniciar.
+            </p>
+          </div>
+        )}
+
+        {((localBridgeHealth?.installedPrinters?.length ?? 0) > 0 || (agentStatus?.installedPrinters?.length ?? 0) > 0) && (
+          <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs">
+            <p className="font-bold text-slate-700">
+              Impressoras Windows detectadas (clique para preencher no cadastro abaixo):
+            </p>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {(localBridgeHealth?.installedPrinters?.length
+                ? localBridgeHealth.installedPrinters
+                : agentStatus?.installedPrinters || []
+              ).map((name) => (
+                <button
+                  key={name}
+                  type="button"
+                  onClick={() => {
+                    setNewName(name);
+                    setNewConnKind("UsbSpooler");
+                    setNewEndpoint(name);
+                    setAddFormOpen(true);
+                  }}
+                  className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-[11px] font-bold text-indigo-800 hover:bg-indigo-50"
+                >
+                  + {name}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>

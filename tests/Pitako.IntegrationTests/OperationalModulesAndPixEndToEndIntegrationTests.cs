@@ -765,4 +765,91 @@ public sealed class OperationalModulesAndPixEndToEndIntegrationTests : IAsyncLif
             o.GetProperty("customerName").GetString() == "Cliente Realmente Novo" &&
             o.GetProperty("customerOrderCount").GetInt32() >= 1);
     }
+
+    [Fact]
+    public async Task LocalAgent_Pairing_PrintQueue_Poll_Ack_And_Revoke_ShouldWorkEndToEnd()
+    {
+        var client = _client!;
+        var loginRes = await client.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "acai-demo",
+            email = "admin@tropicalexpress.com.br",
+            password = "Store@12345"
+        });
+        Assert.Equal(HttpStatusCode.OK, loginRes.StatusCode);
+        var storeToken = (await loginRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("accessToken")
+            .GetString()!;
+
+        // 1. Gerar token do Agente Local para a loja
+        using var tokenReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/printing/agent/token");
+        tokenReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", storeToken);
+        var tokenRes = await client.SendAsync(tokenReq);
+        Assert.Equal(HttpStatusCode.OK, tokenRes.StatusCode);
+        var tokenJson = await tokenRes.Content.ReadFromJsonAsync<JsonElement>();
+        var agentToken = tokenJson.GetProperty("agentToken").GetString()!;
+        Assert.StartsWith("pitako_ag_", agentToken, StringComparison.Ordinal);
+
+        // 2. Listar impressoras e disparar impressão teste -> deve enfileirar para o Agente Local
+        using var printersReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/printing/printers");
+        printersReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", storeToken);
+        var printersRes = await client.SendAsync(printersReq);
+        Assert.Equal(HttpStatusCode.OK, printersRes.StatusCode);
+        var firstPrinterId = (await printersRes.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("printers")[0]
+            .GetProperty("id")
+            .GetGuid();
+
+        using var testPrintReq = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/printing/printers/{firstPrinterId}/test");
+        testPrintReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", storeToken);
+        var testPrintRes = await client.SendAsync(testPrintReq);
+        Assert.Equal(HttpStatusCode.OK, testPrintRes.StatusCode);
+        var testPrintJson = await testPrintRes.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(testPrintJson.GetProperty("queuedForLocalAgent").GetBoolean());
+
+        // 3. Agente consulta fila (/agent/poll) e confirma impressão (/agent/jobs/{id}/ack)
+        using var pollReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/printing/agent/poll");
+        pollReq.Headers.Add("X-Pitako-Agent-Token", agentToken);
+        pollReq.Content = JsonContent.Create(new
+        {
+            agentVersion = "1.0.0",
+            machineName = "CAIXA-WIN-01",
+            localBridgePort = 18450,
+            installedPrinters = new[] { "EPSON TM-T20X" },
+            serialPorts = new[] { "COM3" }
+        });
+        var pollRes = await client.SendAsync(pollReq);
+        Assert.Equal(HttpStatusCode.OK, pollRes.StatusCode);
+        var pollJson = await pollRes.Content.ReadFromJsonAsync<JsonElement>();
+        var pendingJobs = pollJson.GetProperty("pendingJobs").EnumerateArray().ToList();
+        Assert.Single(pendingJobs);
+        var jobId = pendingJobs[0].GetProperty("jobId").GetGuid();
+
+        using var ackReq = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/printing/agent/jobs/{jobId}/ack");
+        ackReq.Headers.Add("X-Pitako-Agent-Token", agentToken);
+        ackReq.Content = JsonContent.Create(new { printed = true });
+        var ackRes = await client.SendAsync(ackReq);
+        Assert.Equal(HttpStatusCode.OK, ackRes.StatusCode);
+        var ackJson = await ackRes.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Printed", ackJson.GetProperty("status").GetString());
+
+        // 4. Status do painel deve mostrar Online com máquina e impressoras detectadas
+        using var stReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/printing/agent/status");
+        stReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", storeToken);
+        var stRes = await client.SendAsync(stReq);
+        Assert.Equal(HttpStatusCode.OK, stRes.StatusCode);
+        var stJson = await stRes.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(stJson.GetProperty("isOnline").GetBoolean());
+        Assert.Equal("CAIXA-WIN-01", stJson.GetProperty("machineName").GetString());
+
+        // 5. Revogação do token bloqueia novo poll (401)
+        using var delReq = new HttpRequestMessage(HttpMethod.Delete, "/api/v1/printing/agent/token");
+        delReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", storeToken);
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(delReq)).StatusCode);
+
+        using var pollRevokedReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/printing/agent/poll");
+        pollRevokedReq.Headers.Add("X-Pitako-Agent-Token", agentToken);
+        pollRevokedReq.Content = JsonContent.Create(new { machineName = "CAIXA-WIN-01" });
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.SendAsync(pollRevokedReq)).StatusCode);
+    }
 }

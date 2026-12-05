@@ -26,6 +26,7 @@ public interface IPrintJobRepository
 {
     Task<PrintJob?> FindByIdAsync(Guid id, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PrintJob>> ListRecentAsync(int limit = 50, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<PrintJob>> ListPendingAsync(int limit = 25, CancellationToken cancellationToken = default);
     Task AddAsync(PrintJob job, CancellationToken cancellationToken = default);
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
 }

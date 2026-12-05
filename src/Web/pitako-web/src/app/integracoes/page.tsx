@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { StoreBrandShell } from "@/components/StoreBrandShell";
 import { StorePageHeader } from "@/components/StorePageHeader";
 import { API_BASE_URL, apiFetch, loadSession } from "@/lib/api";
+import { readScaleViaLocalAgent } from "@/lib/localAgentBridge";
 
 interface CapabilityDto {
   provider: number;
@@ -384,6 +385,25 @@ export default function StoreMarketplacesPage() {
       message: string;
       device: ScaleDeviceDto;
     }>(`/api/v1/weighing/devices/${scaleId}/test`, { method: "POST" }, token);
+    if (res.ok && res.data && !res.data.connected && res.data.device) {
+      const localReading = await readScaleViaLocalAgent({
+        connectionType: res.data.device.connectionType,
+        endpointOrPort: res.data.device.endpointOrPort,
+        baudRate: res.data.device.baudRate,
+      });
+      setTestingScaleId(null);
+      if (localReading?.connected) {
+        setMsg({ type: "ok", text: `Agente Local conectado! ${localReading.message}` });
+        await loadData();
+        return;
+      }
+      setMsg({
+        type: "info",
+        text: localReading ? `${res.data.message} (${localReading.message})` : res.data.message,
+      });
+      await loadData();
+      return;
+    }
     setTestingScaleId(null);
     if (res.ok && res.data) {
       setMsg({

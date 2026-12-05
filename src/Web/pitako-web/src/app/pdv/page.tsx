@@ -49,6 +49,7 @@ import {
   removeQueuedPdvSale,
   saveOfflineSnapshot,
 } from "@/lib/offlineStore";
+import { printViaLocalAgent, probeLocalAgent, readScaleViaLocalAgent } from "@/lib/localAgentBridge";
 
 async function authedApi<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = loadSession()?.accessToken;
@@ -993,7 +994,28 @@ export default function PdvPage() {
 
   async function handlePullConnectedScaleWeight(p?: CatalogProductQuick) {
     try {
-      const fresh = await authedApi<ScaleAutoReadDto>("/api/v1/weighing/auto-read");
+      let fresh = await rawApiFetch<ScaleAutoReadDto>("/api/v1/weighing/auto-read", {}, loadSession()?.accessToken)
+        .then((r) => (r.ok && r.data ? r.data : null));
+
+      if (!fresh || !fresh.connected || !fresh.weightGrams || fresh.weightGrams <= 0) {
+        const localReading = await readScaleViaLocalAgent();
+        if (localReading?.connected && localReading.weightGrams && localReading.weightGrams > 0) {
+          fresh = {
+            hasScale: true,
+            connected: true,
+            connectionStatus: "Connected",
+            weightGrams: localReading.weightGrams,
+            defaultTareGrams: fresh?.defaultTareGrams ?? 0,
+            message: localReading.message,
+          };
+        }
+      }
+
+      if (!fresh) {
+        setMsg({ type: "info", text: "Balança não conectada no momento." });
+        return;
+      }
+
       setScaleStatus(fresh);
       if (!fresh.connected || !fresh.weightGrams || fresh.weightGrams <= 0) {
         setMsg({ type: "info", text: fresh.message });
@@ -1222,17 +1244,59 @@ export default function PdvPage() {
     setCouponFeedback(null);
   }
 
+  function buildPdvThermalPlainText(receipt: ReceiptData | null, previewLines: BasketLine[]): string {
+    const lines = receipt ? receipt.lines : previewLines;
+    const gross = receipt ? receipt.grossAmount : basketGross;
+    const discount = receipt ? receipt.discountAmount : discountVal;
+    const net = receipt ? receipt.netTotalAmount : basketNet;
+    const mode: number = receipt?.fulfillmentMode ?? fulfillmentMode;
+    const modeText = mode === 2 ? "=== PREPARAR PARA VIAGEM ===" : mode === 1 ? "=== CONSUMIR NO LOCAL ===" : "";
+    const out: string[] = [
+      storeHeaderName.toUpperCase(),
+      `CNPJ: ${branding?.cnpj || "Nao informado"}`,
+      "------------------------------------------------",
+      "DOCUMENTO NAO FISCAL - CONFERENCIA PDV",
+      receipt ? `Cupom: ${receipt.receiptNumber}` : "Pre-conferencia de caixa",
+      ...(modeText ? [modeText] : []),
+      "------------------------------------------------",
+      ...lines.map((l) => `${l.quantity}x ${l.title} ... R$ ${l.total.toFixed(2)}${l.note ? `\n   Obs: ${l.note}` : ""}`),
+      "------------------------------------------------",
+      `Subtotal: R$ ${gross.toFixed(2)}`,
+      ...(discount > 0 ? [`Desconto: -R$ ${discount.toFixed(2)}`] : []),
+      `TOTAL:    R$ ${net.toFixed(2)}`,
+      "------------------------------------------------",
+      "PITAKO PDV"
+    ];
+    return out.join("\n");
+  }
+
+  async function tryPrintReceiptViaLocalAgentOrBrowser(receipt: ReceiptData | null, fallbackMsg?: string) {
+    const health = await probeLocalAgent();
+    if (health?.online) {
+      const text = buildPdvThermalPlainText(receipt, basket);
+      const printRes = await printViaLocalAgent({ plainText: text, copies: 1 });
+      if (printRes.printed) {
+        setMsg({ type: "ok", text: printRes.message });
+        return;
+      }
+    }
+    if (fallbackMsg) {
+      setMsg({ type: "ok", text: fallbackMsg });
+    }
+    setTimeout(() => window.print(), 80);
+  }
+
   function handlePrintFirstCopy() {
     if (!lastReceipt && basket.length === 0) {
       setMsg({ type: "info", text: "Monte uma venda ou emita um cupom para imprimir a 1ª via." });
       return;
     }
-    window.print();
+    void tryPrintReceiptViaLocalAgentOrBrowser(lastReceipt);
   }
 
   async function handleReprintLastReceipt() {
     if (lastReceipt) {
-      setTimeout(() => window.print(), 80);
+      await tryPrintReceiptViaLocalAgentOrBrowser(lastReceipt);
       return;
     }
     try {
@@ -1242,8 +1306,10 @@ export default function PdvPage() {
       if (res.items && res.items.length > 0) {
         const rebuilt = buildReceiptFromHistory(res.items[0]);
         setLastReceipt(rebuilt);
-        setMsg({ type: "ok", text: `Último cupom #${rebuilt.receiptNumber} carregado para reimpressão.` });
-        setTimeout(() => window.print(), 140);
+        await tryPrintReceiptViaLocalAgentOrBrowser(
+          rebuilt,
+          `Último cupom #${rebuilt.receiptNumber} carregado para reimpressão.`
+        );
       } else {
         setMsg({ type: "info", text: "Nenhum cupom finalizado ainda para reimprimir." });
       }
@@ -1579,7 +1645,7 @@ export default function PdvPage() {
           </div>
         )}
         {(() => {
-          const mode = receipt?.fulfillmentMode ?? fulfillmentMode;
+          const mode: number = receipt?.fulfillmentMode ?? fulfillmentMode;
           const isTakeout = mode === 2;
           return (
             <div
