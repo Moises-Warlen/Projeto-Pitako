@@ -73,9 +73,29 @@ interface CatalogMappingDto {
   isPausedExternally: boolean;
 }
 
+interface PlatformIFoodDto {
+  configured: boolean;
+  source: string;
+  clientId: string;
+  maskedSecret: string;
+  accountLabel: string;
+  mode: string;
+  centralizedWebhookUrl: string;
+  storeWebhookUrl: string;
+}
+
+interface IFoodMerchantOptionDto {
+  id: string;
+  name: string;
+  corporateName?: string | null;
+  status?: string | null;
+  alreadyBound?: boolean;
+}
+
 interface OverviewDto {
   storeSlug: string;
   storeTradeName: string;
+  platformIFood?: PlatformIFoodDto;
   capabilities: CapabilityDto[];
   accounts: PartnerAccountDto[];
   bindings: StoreBindingDto[];
@@ -153,6 +173,11 @@ export default function StoreMarketplacesPage() {
 
   // Simulate order customer name
   const [simCustomer, setSimCustomer] = useState("");
+
+  // iFood Live API discovery & sync state
+  const [ifoodMerchants, setIfoodMerchants] = useState<IFoodMerchantOptionDto[]>([]);
+  const [ifoodDiscoveredAccountId, setIfoodDiscoveredAccountId] = useState<string>("");
+  const [ifoodBusy, setIfoodBusy] = useState(false);
 
   // Store Scale (Balança) configuration state
   const [scaleDevices, setScaleDevices] = useState<ScaleDeviceDto[]>([]);
@@ -326,7 +351,7 @@ export default function StoreMarketplacesPage() {
   }
 
   async function handleToggleRemoteStore(binding: StoreBindingDto, pauseStore: boolean) {
-    const res = await apiFetch<{ succeededCount?: number; failedCount?: number }>(
+    const res = await apiFetch<{ succeededCount?: number; failedCount?: number; errors?: string[] }>(
       `/api/v1/marketplaces/bindings/${binding.id}/toggle-store`,
       {
         method: "POST",
@@ -334,14 +359,99 @@ export default function StoreMarketplacesPage() {
       },
       token
     );
-    if (res.ok) {
+    if (res.ok && (res.data?.succeededCount ?? 0) > 0) {
+      setMsg({
+        type: "ok",
+        text: `${binding.providerName}: loja ${pauseStore ? "pausada" : "reaberta"} com sucesso via API oficial!`,
+      });
+      await loadData();
+    } else if (res.ok) {
       setMsg({
         type: "info",
-        text: `Solicitação enviada para ${binding.providerName} (${pauseStore ? "Pausar" : "Abrir"}). Sem credencial OAuth de produção configurada no servidor externo, o gateway registra o retorno remoto com transparência.`,
+        text: `Solicitação registrada para ${binding.providerName} (${pauseStore ? "Pausar" : "Abrir"}). Confira o último retorno no cartão da loja.`,
       });
       await loadData();
     } else {
       setMsg({ type: "err", text: res.errorMessage || "Erro ao acionar gateway remoto." });
+    }
+  }
+
+  async function handleDiscoverIFoodMerchants() {
+    setIfoodBusy(true);
+    const res = await apiFetch<{
+      accountId: string;
+      accountLabel: string;
+      clientId: string;
+      merchants: IFoodMerchantOptionDto[];
+    }>("/api/v1/marketplaces/ifood/merchants", {}, token);
+    setIfoodBusy(false);
+    if (res.ok && res.data) {
+      setIfoodDiscoveredAccountId(res.data.accountId);
+      setIfoodMerchants(res.data.merchants ?? []);
+      setBindAccountId(res.data.accountId);
+      setMsg({
+        type: "ok",
+        text: `OAuth2 iFood conectado! ${res.data.merchants.length} loja(s) autorizada(s) encontrada(s).`,
+      });
+      await loadData();
+    } else {
+      setMsg({ type: "err", text: res.errorMessage || "Falha ao consultar lojas no iFood." });
+    }
+  }
+
+  async function handleQuickBindIFoodMerchant(merchant: IFoodMerchantOptionDto) {
+    const accId =
+      ifoodDiscoveredAccountId ||
+      overview?.accounts.find((a) => a.provider === 1 && a.isActive)?.id ||
+      bindAccountId;
+    if (!accId) {
+      setMsg({ type: "err", text: "Conecte ou herde a conta iFood antes de vincular a loja." });
+      return;
+    }
+    setIfoodBusy(true);
+    const res = await apiFetch<StoreBindingDto>(
+      "/api/v1/marketplaces/bindings",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          partnerAccountId: accId,
+          externalMerchantId: merchant.id,
+          externalStoreName: merchant.name || overview?.storeTradeName || "Loja iFood",
+          autoAcceptOrders,
+        }),
+      },
+      token
+    );
+    setIfoodBusy(false);
+    if (res.ok && res.data) {
+      setIfoodMerchants((prev) => prev.map((m) => (m.id === merchant.id ? { ...m, alreadyBound: true } : m)));
+      setMsg({ type: "ok", text: `Loja '${merchant.name}' vinculada no Pitako e pronta para receber pedidos iFood!` });
+      await loadData();
+    } else {
+      setMsg({ type: "err", text: res.errorMessage || "Erro ao vincular Merchant iFood." });
+    }
+  }
+
+  async function handleSyncIFoodNow() {
+    setIfoodBusy(true);
+    const res = await apiFetch<{
+      synced: boolean;
+      receivedEvents: number;
+      createdOrders: number;
+      createdOrderNumbers: string[];
+    }>("/api/v1/marketplaces/ifood/sync-now", { method: "POST" }, token);
+    setIfoodBusy(false);
+    if (res.ok && res.data) {
+      setMsg({
+        type: "ok",
+        text:
+          res.data.createdOrders > 0
+            ? `Polling iFood concluiu: ${res.data.createdOrders} pedido(s) novo(s) enviado(s) ao Kanban (${res.data.createdOrderNumbers.join(", ")})!`
+            : `Polling iFood OK (${res.data.receivedEvents} evento(s) verificado(s), nenhum pedido pendente novo).`,
+      });
+      await loadData();
+    } else {
+      setMsg({ type: "err", text: res.errorMessage || "Falha ao executar polling manual no iFood." });
     }
   }
 
@@ -527,25 +637,90 @@ export default function StoreMarketplacesPage() {
 
       {token && (
         <>
-          {/* Webhook Endpoint Banner per Store */}
+          {/* Webhook Endpoint Banner + iFood Live Discovery */}
           <div className="mb-6 space-y-3 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 text-xs text-indigo-950">
-            <div>
-              <div className="font-bold">Endpoint Webhook Exclusivo desta Loja ({overview?.storeSlug})</div>
-              <p className="mt-0.5 text-indigo-800">
-                Configure no iFood, 99Food, Rappi, <strong>MenuDino</strong> ou no seu <strong>site / cardápio próprio externo</strong> (`OwnDeliveryWebhook`) usando `X-Api-Key` (sua chave cadastrada abaixo) ou assinatura HMAC-SHA256:
-              </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="font-bold">Endpoints Webhook desta Loja ({overview?.storeSlug}) &amp; iFood Oficial</div>
+                <p className="mt-0.5 text-indigo-800">
+                  Suporta <strong>iFood (Aplicativo Centralizado / Loja de Teste / Produção com KEEPALIVE + Polling)</strong>, 99Food, Rappi, MenuDino e site próprio.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={ifoodBusy}
+                  onClick={() => void handleDiscoverIFoodMerchants()}
+                  className="rounded-lg bg-rose-600 px-3 py-1.5 text-[11px] font-bold text-white shadow-sm hover:bg-rose-700 disabled:opacity-60"
+                >
+                  {ifoodBusy ? "Consultando iFood..." : "Buscar Lojas Autorizadas no iFood"}
+                </button>
+                <button
+                  type="button"
+                  disabled={ifoodBusy}
+                  onClick={() => void handleSyncIFoodNow()}
+                  className="rounded-lg border border-rose-300 bg-white px-3 py-1.5 text-[11px] font-bold text-rose-700 shadow-sm hover:bg-rose-50 disabled:opacity-60"
+                >
+                  Sincronizar Pedidos iFood Agora
+                </button>
+              </div>
             </div>
+
+            {overview?.platformIFood?.configured && (
+              <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-950">
+                <strong>App Global iFood Herdado pela Plataforma:</strong> {overview.platformIFood.accountLabel} · Modo{" "}
+                <span className="font-bold">{overview.platformIFood.mode}</span> · Client ID{" "}
+                <code className="font-mono">{overview.platformIFood.clientId}</code>
+              </div>
+            )}
+
+            {ifoodMerchants.length > 0 && (
+              <div className="rounded-xl border border-rose-200 bg-white p-3">
+                <div className="mb-2 text-[11px] font-extrabold text-rose-900">
+                  Lojas Encontradas no iFood ({ifoodMerchants.length}) — Vincule em 1 Clique:
+                </div>
+                <div className="space-y-1.5">
+                  {ifoodMerchants.map((m) => (
+                    <div key={m.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                      <div>
+                        <span className="font-bold text-slate-900">{m.name}</span>
+                        <div className="font-mono text-[10px] text-slate-500">Merchant ID: {m.id}</div>
+                      </div>
+                      {m.alreadyBound ? (
+                        <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-[10px] font-bold text-emerald-800">
+                          Já Vinculada nesta Loja
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={ifoodBusy}
+                          onClick={() => void handleQuickBindIFoodMerchant(m)}
+                          className="rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-slate-800"
+                        >
+                          + Vincular esta Loja ao Pitako
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="grid gap-2 md:grid-cols-2">
-              <div className="rounded-xl border border-indigo-200 bg-white p-3">
-                <p className="text-[10px] font-extrabold uppercase tracking-wide text-indigo-700">MenuDino (Webhook de Pedidos)</p>
+              <div className="rounded-xl border border-rose-200 bg-white p-3">
+                <p className="text-[10px] font-extrabold uppercase tracking-wide text-rose-700">
+                  iFood Webhook Centralizado (Portal iFood Developer — 1 URL p/ todas as lojas)
+                </p>
                 <code className="mt-1 block overflow-x-auto font-mono text-[11px] text-slate-800">
-                  POST {API_BASE_URL}/api/v1/public/webhooks/marketplaces/MenuDino/{overview?.storeSlug || "slug-da-loja"}
+                  POST {overview?.platformIFood?.centralizedWebhookUrl || `${API_BASE_URL}/api/v1/public/webhooks/marketplaces/ifood`}
                 </code>
               </div>
               <div className="rounded-xl border border-indigo-200 bg-white p-3">
-                <p className="text-[10px] font-extrabold uppercase tracking-wide text-emerald-700">Delivery Próprio / Site Externo (API Aberta)</p>
+                <p className="text-[10px] font-extrabold uppercase tracking-wide text-indigo-700">
+                  Webhook Exclusivo por Loja (iFood / MenuDino / Site Próprio)
+                </p>
                 <code className="mt-1 block overflow-x-auto font-mono text-[11px] text-slate-800">
-                  POST {API_BASE_URL}/api/v1/public/webhooks/marketplaces/OwnDeliveryWebhook/{overview?.storeSlug || "slug-da-loja"}
+                  POST {overview?.platformIFood?.storeWebhookUrl || `${API_BASE_URL}/api/v1/public/webhooks/marketplaces/ifood/${overview?.storeSlug || "slug-da-loja"}`}
                 </code>
               </div>
             </div>

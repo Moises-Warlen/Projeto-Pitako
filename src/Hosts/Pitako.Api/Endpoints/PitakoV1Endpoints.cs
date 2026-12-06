@@ -87,6 +87,7 @@ public static class PitakoV1Endpoints
         PitakoUniversalMenuEndpoints.MapUniversalMenuAndAdminExtensions(v1);
         PitakoOperationsEndpoints.MapOperationalExtensions(v1);
         PitakoStoreSuiteEndpoints.MapStoreSuiteExtensions(v1);
+        PitakoIFoodEndpoints.MapIFoodEndpoints(v1);
 
         return app;
     }
@@ -3530,6 +3531,7 @@ public static class PitakoV1Endpoints
             IWhatsAppConversationRepository convRepo,
             IGlobalSettingRepository settingRepo,
             IWhatsAppSecretProtector protector,
+            IFoodIntegrationCoordinator ifoodCoordinator,
             IConfiguration configuration,
             IInboxRealtimeNotifier inboxNotifier,
             IClock clock,
@@ -3613,6 +3615,8 @@ public static class PitakoV1Endpoints
                     protector,
                     configuration,
                     inboxNotifier);
+
+                await ifoodCoordinator.SyncKanbanTransitionToIFoodAsync(res.Value, req.NextStatus, req.Reason, ct);
             }
             return ToHttp(res);
         });

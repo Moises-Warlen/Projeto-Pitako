@@ -430,6 +430,16 @@ export default function MasterPanelPage() {
   const [mapsProviderMode, setMapsProviderMode] = useState("GoogleWithOsmFallback");
   const [mapsMasked, setMapsMasked] = useState<string | null>(null);
   const [mapsConfigured, setMapsConfigured] = useState(false);
+  const [globalIfoodClientId, setGlobalIfoodClientId] = useState("");
+  const [globalIfoodSecret, setGlobalIfoodSecret] = useState("");
+  const [globalIfoodMasked, setGlobalIfoodMasked] = useState<string | null>(null);
+  const [globalIfoodLabel, setGlobalIfoodLabel] = useState("App Centralizado iFood (Pitako)");
+  const [globalIfoodMode, setGlobalIfoodMode] = useState<"TEST" | "PRODUCTION">("TEST");
+  const [globalIfoodConfigured, setGlobalIfoodConfigured] = useState(false);
+  const [globalIfoodWebhookUrl, setGlobalIfoodWebhookUrl] = useState("");
+  const [globalIfoodMerchants, setGlobalIfoodMerchants] = useState<Array<{ id: string; name: string; corporateName?: string | null; status?: string | null }>>([]);
+  const [globalIfoodTestMsg, setGlobalIfoodTestMsg] = useState<string | null>(null);
+  const [testingIfood, setTestingIfood] = useState(false);
 
   async function fetchStoresPage(
     pageOverride = storesPage,
@@ -619,7 +629,7 @@ export default function MasterPanelPage() {
     }
     setSaasToken(session.accessToken);
 
-    const [meRes, plansRes, custRes, indRes, smtpRes, outboxRes, aiRes, waBridgeRes, mapsRes] = await Promise.all([
+    const [meRes, plansRes, custRes, indRes, smtpRes, outboxRes, aiRes, waBridgeRes, mapsRes, ifoodRes] = await Promise.all([
       apiFetch<{ effectiveModules?: string[] }>("/api/v1/auth/me", {}, session.accessToken),
       apiFetch<PlanItem[]>("/api/v1/master/plans", {}, session.accessToken),
       apiFetch<MasterOverviewResponse>("/api/v1/master/customers", {}, session.accessToken),
@@ -628,7 +638,8 @@ export default function MasterPanelPage() {
       apiFetch<{ id: string; sentAtUtc: string; toEmail: string; subject: string; bodyText: string; kind: string; deliveryStatus: string; errorDetail?: string | null }[]>("/api/v1/master/email-outbox", {}, session.accessToken),
       apiFetch<{ hasGlobalAiKey: boolean; maskedKey?: string | null }>("/api/v1/master/ai-settings", {}, session.accessToken),
       apiFetch<{ isConfigured: boolean; bridgeUrl?: string; maskedApiKey?: string | null }>("/api/v1/master/wa-bridge-settings", {}, session.accessToken),
-      apiFetch<{ isConfigured: boolean; providerMode?: string; maskedApiKey?: string | null }>("/api/v1/master/maps-settings", {}, session.accessToken)
+      apiFetch<{ isConfigured: boolean; providerMode?: string; maskedApiKey?: string | null }>("/api/v1/master/maps-settings", {}, session.accessToken),
+      apiFetch<{ configured: boolean; clientId?: string; maskedSecret?: string | null; accountLabel?: string; mode?: string; centralizedWebhookUrl?: string }>("/api/v1/master/marketplaces/ifood", {}, session.accessToken)
     ]);
 
     void fetchStoresPage();
@@ -658,6 +669,15 @@ export default function MasterPanelPage() {
       setMapsConfigured(Boolean(mapsRes.data.isConfigured));
       setMapsProviderMode(mapsRes.data.providerMode || "GoogleWithOsmFallback");
       setMapsMasked(mapsRes.data.maskedApiKey || null);
+    }
+
+    if (ifoodRes.ok && ifoodRes.data) {
+      setGlobalIfoodConfigured(Boolean(ifoodRes.data.configured));
+      setGlobalIfoodClientId(ifoodRes.data.clientId || "");
+      setGlobalIfoodMasked(ifoodRes.data.maskedSecret || null);
+      setGlobalIfoodLabel(ifoodRes.data.accountLabel || "App Centralizado iFood (Pitako)");
+      setGlobalIfoodMode(ifoodRes.data.mode === "PRODUCTION" ? "PRODUCTION" : "TEST");
+      setGlobalIfoodWebhookUrl(ifoodRes.data.centralizedWebhookUrl || "");
     }
 
     if (indRes.ok && indRes.data) {
@@ -3150,6 +3170,207 @@ export default function MasterPanelPage() {
                   )}
                 </div>
               </form>
+            </div>
+
+            <div className="mt-6 border-t border-zinc-800 pt-5">
+              <h3 className="mb-1 text-sm font-bold text-white">
+                iFood Global (Aplicativo Centralizado — Herança Automática para Todas as Lojas)
+              </h3>
+              <p className="mb-3 text-[11px] text-zinc-400">
+                Configure uma única vez o Client ID e Client Secret do Aplicativo iFood (Teste/Homologação ou Produção).
+                Todas as lojas atuais e todas as novas lojas criadas herdarão esta integração automaticamente em /integracoes.
+                {globalIfoodConfigured && (
+                  <span className="ml-1 font-bold text-emerald-400">
+                    Ativo ({globalIfoodMode === "PRODUCTION" ? "Produção" : "Teste"} · {globalIfoodMasked || "Salvo"})
+                  </span>
+                )}
+              </p>
+
+              {globalIfoodWebhookUrl && (
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-[11px]">
+                  <div className="min-w-0 flex-1">
+                    <span className="font-bold text-rose-400">URL Única do Webhook (iFood Developer): </span>
+                    <code className="break-all font-mono text-zinc-200">{globalIfoodWebhookUrl}</code>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(globalIfoodWebhookUrl);
+                      notifyAction("URL do Webhook iFood copiada!");
+                    }}
+                    className="rounded border border-zinc-600 px-2.5 py-1 text-[10px] font-bold text-white hover:bg-zinc-800"
+                  >
+                    Copiar URL
+                  </button>
+                </div>
+              )}
+
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  await withSubmitLock(async () => {
+                    const session = loadSession();
+                    if (!session) return;
+                    const res = await apiFetch<{
+                      configured: boolean;
+                      clientId?: string;
+                      maskedSecret?: string | null;
+                      accountLabel?: string;
+                      mode?: string;
+                      backfilledStoresCount?: number;
+                      oauthConnected?: boolean | null;
+                      oauthMessage?: string | null;
+                      merchants?: Array<{ id: string; name: string; corporateName?: string | null; status?: string | null }>;
+                      centralizedWebhookUrl?: string;
+                    }>(
+                      "/api/v1/master/marketplaces/ifood",
+                      {
+                        method: "PUT",
+                        body: JSON.stringify({
+                          clientId: globalIfoodClientId.trim(),
+                          clientSecret: globalIfoodSecret.trim() || null,
+                          accountLabel: globalIfoodLabel.trim(),
+                          mode: globalIfoodMode,
+                          applyToExistingStores: true
+                        })
+                      },
+                      session.accessToken
+                    );
+                    if (res.ok && res.data) {
+                      setGlobalIfoodConfigured(Boolean(res.data.configured));
+                      setGlobalIfoodClientId(res.data.clientId || "");
+                      setGlobalIfoodMasked(res.data.maskedSecret || null);
+                      setGlobalIfoodSecret("");
+                      if (res.data.centralizedWebhookUrl) setGlobalIfoodWebhookUrl(res.data.centralizedWebhookUrl);
+                      setGlobalIfoodMerchants(res.data.merchants ?? []);
+                      setGlobalIfoodTestMsg(res.data.oauthMessage || null);
+                      notifyAction(
+                        `App iFood Global salvo! (${res.data.backfilledStoresCount ?? 0} loja(s) existente(s) herdaram agora)`
+                      );
+                    } else {
+                      notifyAction(res.errorMessage || "Erro ao salvar credencial global do iFood.", "error");
+                    }
+                  });
+                }}
+                className="space-y-2 text-xs"
+              >
+                <div className="grid gap-2 sm:grid-cols-3">
+                  <select
+                    value={globalIfoodMode}
+                    onChange={(e) => setGlobalIfoodMode(e.target.value === "PRODUCTION" ? "PRODUCTION" : "TEST")}
+                    aria-label="Modo iFood"
+                    className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
+                  >
+                    <option value="TEST">Homologação / Loja Teste (TEST)</option>
+                    <option value="PRODUCTION">Produção Real (PRODUCTION)</option>
+                  </select>
+                  <input
+                    required
+                    value={globalIfoodClientId}
+                    onChange={(e) => setGlobalIfoodClientId(e.target.value)}
+                    placeholder="iFood Client ID (UUID)"
+                    className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
+                  />
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={globalIfoodSecret}
+                    onChange={(e) => setGlobalIfoodSecret(e.target.value)}
+                    placeholder={globalIfoodMasked ? `Client Secret (${globalIfoodMasked} · vazio mantém)` : "iFood Client Secret"}
+                    className="rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 font-mono text-white"
+                  />
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    value={globalIfoodLabel}
+                    onChange={(e) => setGlobalIfoodLabel(e.target.value)}
+                    placeholder="Apelido (ex: App Centralizado iFood)"
+                    className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-white"
+                  />
+                  <button
+                    type="submit"
+                    disabled={submittingForm}
+                    className="rounded-lg bg-rose-600 px-3.5 py-2 font-bold text-white hover:bg-rose-700 disabled:opacity-50"
+                  >
+                    Salvar &amp; Aplicar às Lojas
+                  </button>
+                  <button
+                    type="button"
+                    disabled={testingIfood}
+                    onClick={async () => {
+                      const session = loadSession();
+                      if (!session) return;
+                      setTestingIfood(true);
+                      const res = await apiFetch<{
+                        connected: boolean;
+                        message: string;
+                        merchants: Array<{ id: string; name: string; corporateName?: string | null; status?: string | null }>;
+                      }>(
+                        "/api/v1/master/marketplaces/ifood/test",
+                        {
+                          method: "POST",
+                          body: JSON.stringify({
+                            clientId: globalIfoodClientId.trim() || null,
+                            clientSecret: globalIfoodSecret.trim() || null
+                          })
+                        },
+                        session.accessToken
+                      );
+                      setTestingIfood(false);
+                      if (res.ok && res.data) {
+                        setGlobalIfoodTestMsg(res.data.message);
+                        setGlobalIfoodMerchants(res.data.merchants ?? []);
+                        notifyAction(res.data.message, res.data.connected ? "success" : "error");
+                      } else {
+                        notifyAction(res.errorMessage || "Erro ao testar OAuth2 iFood.", "error");
+                      }
+                    }}
+                    className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 font-bold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
+                  >
+                    {testingIfood ? "Testando..." : "Testar OAuth & Ver Lojas"}
+                  </button>
+                  {globalIfoodConfigured && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const session = loadSession();
+                        if (!session) return;
+                        const res = await apiFetch("/api/v1/master/marketplaces/ifood", { method: "PUT", body: JSON.stringify({ clientId: "" }) }, session.accessToken);
+                        if (res.ok) {
+                          setGlobalIfoodConfigured(false);
+                          setGlobalIfoodClientId("");
+                          setGlobalIfoodSecret("");
+                          setGlobalIfoodMasked(null);
+                          setGlobalIfoodMerchants([]);
+                          setGlobalIfoodTestMsg(null);
+                          notifyAction("Credencial global iFood removida.");
+                        }
+                      }}
+                      className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 font-bold text-rose-300 hover:bg-rose-500/20"
+                    >
+                      Remover
+                    </button>
+                  )}
+                </div>
+              </form>
+
+              {globalIfoodTestMsg && (
+                <p className="mt-2 text-[11px] font-semibold text-emerald-300">{globalIfoodTestMsg}</p>
+              )}
+
+              {globalIfoodMerchants.length > 0 && (
+                <div className="mt-2 rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 text-[11px]">
+                  <p className="mb-1.5 font-bold text-zinc-300">Merchants iFood Autorizados nesta Credencial ({globalIfoodMerchants.length}):</p>
+                  <div className="space-y-1">
+                    {globalIfoodMerchants.map((m) => (
+                      <div key={m.id} className="flex flex-wrap items-center justify-between gap-2 rounded bg-zinc-900 px-2.5 py-1.5">
+                        <span className="font-semibold text-white">{m.name}</span>
+                        <code className="font-mono text-[10px] text-emerald-300">{m.id}</code>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </section>
         </div>

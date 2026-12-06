@@ -7,6 +7,7 @@ public interface IMarketplacePartnerAccountRepository
 {
     Task<MarketplacePartnerAccount?> FindByIdAsync(Guid id, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<MarketplacePartnerAccount>> ListAllAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<MarketplacePartnerAccount>> ListGlobalActiveByProviderAsync(MarketplaceProvider provider, CancellationToken cancellationToken = default);
     Task AddAsync(MarketplacePartnerAccount account, CancellationToken cancellationToken = default);
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
 }
@@ -15,6 +16,8 @@ public interface IMarketplaceStoreBindingRepository
 {
     Task<MarketplaceStoreBinding?> FindByIdAsync(Guid id, CancellationToken cancellationToken = default);
     Task<MarketplaceStoreBinding?> FindByProviderAndMerchantAsync(MarketplaceProvider provider, string externalMerchantId, CancellationToken cancellationToken = default);
+    Task<MarketplaceStoreBinding?> FindGlobalByProviderAndMerchantAsync(MarketplaceProvider provider, string externalMerchantId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<MarketplaceStoreBinding>> ListGlobalByProviderAsync(MarketplaceProvider provider, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<MarketplaceStoreBinding>> ListByIdsAsync(IEnumerable<Guid> ids, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<MarketplaceStoreBinding>> ListAllAsync(CancellationToken cancellationToken = default);
     Task AddAsync(MarketplaceStoreBinding binding, CancellationToken cancellationToken = default);
@@ -24,6 +27,7 @@ public interface IMarketplaceStoreBindingRepository
 public interface IMarketplaceInboundEventRepository
 {
     Task<MarketplaceInboundEvent?> FindByExternalEventIdAsync(MarketplaceProvider provider, string externalEventId, CancellationToken cancellationToken = default);
+    Task<MarketplaceInboundEvent?> FindByInternalOrderIdAsync(Guid internalOrderId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<MarketplaceInboundEvent>> ListRecentAsync(int limit = 50, CancellationToken cancellationToken = default);
     Task AddAsync(MarketplaceInboundEvent inboundEvent, CancellationToken cancellationToken = default);
     Task SaveChangesAsync(CancellationToken cancellationToken = default);

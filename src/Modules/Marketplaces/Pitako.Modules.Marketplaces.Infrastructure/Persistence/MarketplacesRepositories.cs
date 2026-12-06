@@ -12,6 +12,9 @@ public sealed class EfMarketplacePartnerAccountRepository(MarketplacesDbContext 
     public async Task<IReadOnlyList<MarketplacePartnerAccount>> ListAllAsync(CancellationToken cancellationToken = default) =>
         await db.PartnerAccounts.AsNoTracking().OrderBy(a => a.AccountLabel).ToListAsync(cancellationToken);
 
+    public async Task<IReadOnlyList<MarketplacePartnerAccount>> ListGlobalActiveByProviderAsync(MarketplaceProvider provider, CancellationToken cancellationToken = default) =>
+        await db.PartnerAccounts.IgnoreQueryFilters().AsNoTracking().Where(a => a.Provider == provider && a.IsActive).ToListAsync(cancellationToken);
+
     public async Task AddAsync(MarketplacePartnerAccount account, CancellationToken cancellationToken = default) =>
         await db.PartnerAccounts.AddAsync(account, cancellationToken);
 
@@ -29,6 +32,17 @@ public sealed class EfMarketplaceStoreBindingRepository(MarketplacesDbContext db
         string externalMerchantId,
         CancellationToken cancellationToken = default) =>
         db.StoreBindings.FirstOrDefaultAsync(b => b.Provider == provider && b.ExternalMerchantId == externalMerchantId, cancellationToken);
+
+    public Task<MarketplaceStoreBinding?> FindGlobalByProviderAndMerchantAsync(
+        MarketplaceProvider provider,
+        string externalMerchantId,
+        CancellationToken cancellationToken = default) =>
+        db.StoreBindings.IgnoreQueryFilters().AsNoTracking().FirstOrDefaultAsync(b => b.Provider == provider && b.ExternalMerchantId == externalMerchantId, cancellationToken);
+
+    public async Task<IReadOnlyList<MarketplaceStoreBinding>> ListGlobalByProviderAsync(
+        MarketplaceProvider provider,
+        CancellationToken cancellationToken = default) =>
+        await db.StoreBindings.IgnoreQueryFilters().AsNoTracking().Where(b => b.Provider == provider).ToListAsync(cancellationToken);
 
     public async Task<IReadOnlyList<MarketplaceStoreBinding>> ListByIdsAsync(
         IEnumerable<Guid> ids,
@@ -55,6 +69,11 @@ public sealed class EfMarketplaceInboundEventRepository(MarketplacesDbContext db
         string externalEventId,
         CancellationToken cancellationToken = default) =>
         db.InboundEvents.FirstOrDefaultAsync(e => e.Provider == provider && e.ExternalEventId == externalEventId, cancellationToken);
+
+    public Task<MarketplaceInboundEvent?> FindByInternalOrderIdAsync(
+        Guid internalOrderId,
+        CancellationToken cancellationToken = default) =>
+        db.InboundEvents.FirstOrDefaultAsync(e => e.InternalOrderId == internalOrderId, cancellationToken);
 
     public async Task<IReadOnlyList<MarketplaceInboundEvent>> ListRecentAsync(int limit = 50, CancellationToken cancellationToken = default)
     {

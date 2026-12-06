@@ -366,7 +366,21 @@ public static class PitakoServiceCollectionExtensions
         services.AddScoped<IMarketplaceBulkJobRepository, EfMarketplaceBulkJobRepository>();
         services.AddSingleton<ISecretProtector>(
             _ => AesGcmSecretProtector.FromPassphrase(encPassphrase));
-        services.AddSingleton<IMarketplaceRemoteGateway, UnavailableExternalMarketplaceGateway>();
+        services.AddHttpClient("ifood", client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(15);
+        });
+        services.AddSingleton<IIFoodPlatformClient>(sp =>
+        {
+            var cfg = sp.GetRequiredService<IConfiguration>();
+            var httpFactory = sp.GetRequiredService<IHttpClientFactory>();
+            return new IFoodHttpApiClient(() => httpFactory.CreateClient("ifood"), cfg["IFood:BaseUrl"]);
+        });
+        services.AddSingleton<IMarketplaceRemoteGateway>(sp =>
+            new HybridExternalMarketplaceGateway(
+                sp.GetRequiredService<IIFoodPlatformClient>(),
+                sp.GetRequiredService<ISecretProtector>()));
+        services.AddScoped<IFoodIntegrationCoordinator>();
         services.AddSingleton<IMarketplaceConnector, IFoodConnector>();
         services.AddSingleton<IMarketplaceConnector, RappiConnector>();
         services.AddSingleton<IMarketplaceConnector, AiqfomeConnector>();
@@ -439,6 +453,7 @@ public static class PitakoServiceCollectionExtensions
         services.AddScoped<SaasBillingLifecycleCoordinator>();
         services.AddHostedService<SaasBillingBackgroundService>();
         services.AddHostedService<WhatsAppInactivityWorkerService>();
+        services.AddHostedService<IFoodPollingBackgroundService>();
 
         return services;
     }

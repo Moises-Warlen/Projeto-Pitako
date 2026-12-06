@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Pitako.Api.Services;
 using Pitako.Modules.AcaiBuilder.Application.Abstractions;
 using Pitako.Modules.AcaiBuilder.Application.Services;
 using Pitako.Modules.AcaiBuilder.Domain;
@@ -66,6 +67,7 @@ public sealed class StoreStarterProvisioner(
     CouponsManagementService couponsService,
     IWhatsAppChannelConfigRepository waRepo,
     WhatsAppSupportService waService,
+    IFoodIntegrationCoordinator ifoodCoordinator,
     IClock clock)
 {
     public sealed record KitImportSummary(int SuppliesCreated, int ProductsCreated, int SheetsCreated, int CombosCreated);
@@ -251,6 +253,13 @@ public sealed class StoreStarterProvisioner(
                 null,
                 ct);
         }
+
+        // 9. Herança automática do Aplicativo Centralizado iFood da Plataforma (caso configurado no Master)
+        try
+        {
+            await ifoodCoordinator.EnsureEffectiveIFoodAccountForCurrentTenantAsync(tenant.Id, ct);
+        }
+        catch { /* não bloqueia criação da loja se iFood global ainda não estiver configurado */ }
     }
 
     public async Task<KitImportSummary> ImportSpreadsheetKitAsync(User actor, string segmentCode, CancellationToken ct = default)

@@ -3355,11 +3355,20 @@ public static class PitakoOperationsEndpoints
             IMarketplaceInboundEventRepository eventRepo,
             IMarketplaceCatalogMappingRepository mapRepo,
             IMarketplaceBulkJobRepository jobRepo,
+            Services.IFoodIntegrationCoordinator ifoodCoordinator,
+            IConfiguration configuration,
             HttpContext http,
             CancellationToken ct) =>
         {
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Marketplaces, ct);
             if (err is not null) return err;
+
+            if (user!.TenantId.HasValue)
+            {
+                await ifoodCoordinator.EnsureEffectiveIFoodAccountForCurrentTenantAsync(user.TenantId.Value, ct);
+            }
+            var platformIFood = await ifoodCoordinator.ResolveGlobalCredentialsAsync(ct);
+            var publicApiBase = PitakoIFoodEndpoints.ResolvePublicApiUrl(configuration, http);
 
             var tenant = user!.TenantId.HasValue ? await tenantRepo.FindByIdAsync(user.TenantId.Value, ct) : null;
             var capabilities = hubSvc.ListCapabilitiesMatrix();
@@ -3373,6 +3382,17 @@ public static class PitakoOperationsEndpoints
             {
                 storeSlug = tenant?.Slug ?? "",
                 storeTradeName = tenant?.TradeName ?? "",
+                platformIFood = new
+                {
+                    configured = platformIFood.Configured,
+                    source = platformIFood.Source,
+                    clientId = platformIFood.ClientId,
+                    maskedSecret = platformIFood.MaskedSecret,
+                    accountLabel = platformIFood.AccountLabel,
+                    mode = platformIFood.Mode,
+                    centralizedWebhookUrl = $"{publicApiBase}/api/v1/public/webhooks/marketplaces/ifood",
+                    storeWebhookUrl = $"{publicApiBase}/api/v1/public/webhooks/marketplaces/ifood/{tenant?.Slug ?? "slug-da-loja"}"
+                },
                 capabilities = capabilities.Select(c => new
                 {
                     provider = (int)c.Provider,
@@ -3520,6 +3540,7 @@ public static class PitakoOperationsEndpoints
             ApiSecurityGuard guard,
             IMarketplaceStoreBindingRepository bindRepo,
             IMarketplacePartnerAccountRepository accRepo,
+            IMarketplaceInboundEventRepository eventRepo,
             ISecretProtector secretProtector,
             MarketplaceHubService hubSvc,
             IOrderRepository orderRepo,
@@ -3584,6 +3605,12 @@ public static class PitakoOperationsEndpoints
                 clock,
                 ct);
 
+            if (!inboundRes.Value.InternalOrderId.HasValue)
+            {
+                inboundRes.Value.MarkDispatchedOrAcknowledged(MarketplaceOrderSyncStatus.AcknowledgedAtPartner, order.Id, clock.UtcNow);
+                await eventRepo.SaveChangesAsync(ct);
+            }
+
             return Results.Created($"/api/v1/orders/{order.Id}", new
             {
                 inboundEventId = inboundRes.Value.Id,
@@ -3602,6 +3629,8 @@ public static class PitakoOperationsEndpoints
             ITenantContextSetter setter,
             MarketplaceHubService hubSvc,
             IMarketplaceStoreBindingRepository bindRepo,
+            IMarketplaceInboundEventRepository eventRepo,
+            Services.IFoodIntegrationCoordinator ifoodCoordinator,
             IOrderRepository orderRepo,
             IProductRepository productRepo,
             CatalogManagementService catalogSvc,
@@ -3615,12 +3644,6 @@ public static class PitakoOperationsEndpoints
             if (!Enum.TryParse<MarketplaceProvider>(provider, true, out var parsedProvider))
                 return ApiSecurityGuard.ProblemFromError(Error.Validation("Marketplace.UnknownProvider", $"Provedor '{provider}' desconhecido."));
 
-            var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
-            if (tenant is null)
-                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
-
-            setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
-
             using var reader = new StreamReader(http.Request.Body, Encoding.UTF8);
             var rawBody = await reader.ReadToEndAsync(ct);
 
@@ -3631,6 +3654,28 @@ public static class PitakoOperationsEndpoints
                 ?? http.Request.Headers["X-Signature"].FirstOrDefault()
                 ?? http.Request.Headers["X-Api-Key"].FirstOrDefault()
                 ?? http.Request.Headers.Authorization.FirstOrDefault()?.Replace("Bearer ", string.Empty, StringComparison.OrdinalIgnoreCase).Trim();
+
+            if (parsedProvider == MarketplaceProvider.IFood)
+            {
+                var ifoodRes = await ifoodCoordinator.ProcessIFoodWebhookPayloadAsync(rawBody, slug, merchantId, eventId, signature, ct);
+                if (ifoodRes.IsFailure) return ApiSecurityGuard.ProblemFromError(ifoodRes.Error);
+                return Results.Ok(new
+                {
+                    status = "ok",
+                    provider = parsedProvider.ToString(),
+                    received = ifoodRes.Value.ReceivedCount,
+                    keepAlive = ifoodRes.Value.KeepAliveCount,
+                    processedOrders = ifoodRes.Value.ProcessedOrdersCount,
+                    createdOrderNumbers = ifoodRes.Value.CreatedOrderNumbers,
+                    orderNumber = ifoodRes.Value.CreatedOrderNumbers.FirstOrDefault()
+                });
+            }
+
+            var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
+            if (tenant is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+
+            setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
 
             if (string.IsNullOrWhiteSpace(signature))
             {
@@ -3700,6 +3745,12 @@ public static class PitakoOperationsEndpoints
                 extractedAddress,
                 extractedPaymentMethod);
 
+            if (!res.Value.InternalOrderId.HasValue)
+            {
+                res.Value.MarkDispatchedOrAcknowledged(MarketplaceOrderSyncStatus.AcknowledgedAtPartner, order.Id, clock.UtcNow);
+                await eventRepo.SaveChangesAsync(ct);
+            }
+
             return Results.Ok(new
             {
                 inboundEventId = res.Value.Id,
@@ -3710,7 +3761,7 @@ public static class PitakoOperationsEndpoints
         });
     }
 
-    private static async Task<Order> DispatchNormalizedMarketplaceOrderAsync(
+    internal static async Task<Order> DispatchNormalizedMarketplaceOrderAsync(
         Guid tenantId,
         MarketplaceStoreBinding? binding,
         MarketplaceInboundEvent inbound,
@@ -3728,9 +3779,13 @@ public static class PitakoOperationsEndpoints
         CancellationToken ct,
         string? customerPhone = null,
         string? deliveryAddressSummary = null,
-        string? paymentMethodLabel = null)
+        string? paymentMethodLabel = null,
+        string? customOrderIdempotencyKey = null)
     {
-        var existingByKey = await orderRepo.FindByIdempotencyKeyAsync($"mp-{inbound.Provider}-{inbound.ExternalEventId}", ct);
+        var resolvedIdemKey = !string.IsNullOrWhiteSpace(customOrderIdempotencyKey)
+            ? customOrderIdempotencyKey.Trim()
+            : $"mp-{inbound.Provider}-{inbound.ExternalEventId}";
+        var existingByKey = await orderRepo.FindByIdempotencyKeyAsync(resolvedIdemKey, ct);
         if (existingByKey is not null)
             return existingByKey;
 
@@ -3822,7 +3877,7 @@ public static class PitakoOperationsEndpoints
             null,
             binding?.StoreUnitId,
             null,
-            $"mp-{inbound.Provider}-{inbound.ExternalEventId}",
+            resolvedIdemKey,
             utcNow,
             !string.IsNullOrWhiteSpace(paymentMethodLabel) ? paymentMethodLabel.Trim() : $"{inbound.Provider} (Online)").Value;
 
