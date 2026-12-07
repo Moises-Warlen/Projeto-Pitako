@@ -9,6 +9,7 @@ public interface IMarketplacePartnerAccountRepository
     Task<IReadOnlyList<MarketplacePartnerAccount>> ListAllAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<MarketplacePartnerAccount>> ListGlobalActiveByProviderAsync(MarketplaceProvider provider, CancellationToken cancellationToken = default);
     Task AddAsync(MarketplacePartnerAccount account, CancellationToken cancellationToken = default);
+    void Remove(MarketplacePartnerAccount account);
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
 }
 
@@ -21,6 +22,7 @@ public interface IMarketplaceStoreBindingRepository
     Task<IReadOnlyList<MarketplaceStoreBinding>> ListByIdsAsync(IEnumerable<Guid> ids, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<MarketplaceStoreBinding>> ListAllAsync(CancellationToken cancellationToken = default);
     Task AddAsync(MarketplaceStoreBinding binding, CancellationToken cancellationToken = default);
+    void Remove(MarketplaceStoreBinding binding);
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
 }
 

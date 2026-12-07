@@ -18,6 +18,9 @@ public sealed class EfMarketplacePartnerAccountRepository(MarketplacesDbContext 
     public async Task AddAsync(MarketplacePartnerAccount account, CancellationToken cancellationToken = default) =>
         await db.PartnerAccounts.AddAsync(account, cancellationToken);
 
+    public void Remove(MarketplacePartnerAccount account) =>
+        db.PartnerAccounts.Remove(account);
+
     public Task SaveChangesAsync(CancellationToken cancellationToken = default) =>
         db.SaveChangesAsync(cancellationToken);
 }
@@ -57,6 +60,9 @@ public sealed class EfMarketplaceStoreBindingRepository(MarketplacesDbContext db
 
     public async Task AddAsync(MarketplaceStoreBinding binding, CancellationToken cancellationToken = default) =>
         await db.StoreBindings.AddAsync(binding, cancellationToken);
+
+    public void Remove(MarketplaceStoreBinding binding) =>
+        db.StoreBindings.Remove(binding);
 
     public Task SaveChangesAsync(CancellationToken cancellationToken = default) =>
         db.SaveChangesAsync(cancellationToken);

@@ -106,6 +106,10 @@ public sealed class MarketplaceHubService
         if (existing is not null)
             return Result.Failure<MarketplaceStoreBinding>(Error.Conflict("Marketplace.DuplicateStoreBinding", $"Loja externa '{externalMerchantId}' já vinculada para {account.Provider}."));
 
+        var existingGlobal = await _bindingRepo.FindGlobalByProviderAndMerchantAsync(account.Provider, externalMerchantId.Trim(), cancellationToken);
+        if (existingGlobal is not null && existingGlobal.TenantId != account.TenantId)
+            return Result.Failure<MarketplaceStoreBinding>(Error.Conflict("Marketplace.MerchantAlreadyBoundToAnotherStore", $"Este Merchant ID ({externalMerchantId.Trim()}) já está vinculado a outro estabelecimento no Pitako."));
+
         var res = MarketplaceStoreBinding.Create(
             guard.Value,
             account,
@@ -155,6 +159,53 @@ public sealed class MarketplaceHubService
         await _mappingRepo.AddAsync(res.Value, cancellationToken);
         await _mappingRepo.SaveChangesAsync(cancellationToken);
         return res;
+    }
+
+    public async Task<Result> UnbindExternalStoreAsync(
+        User actor,
+        Guid storeBindingId,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = ValidateActor(actor, PermissionAction.Delete);
+        if (guard.IsFailure)
+            return Result.Failure(guard.Error);
+
+        var binding = await _bindingRepo.FindByIdAsync(storeBindingId, cancellationToken);
+        if (binding is null)
+            return Result.Failure(Error.NotFound("Marketplace.StoreBindingNotFound", "Vínculo de loja externa não encontrado."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, binding);
+        _bindingRepo.Remove(binding);
+        await _bindingRepo.SaveChangesAsync(cancellationToken);
+        return Result.Success();
+    }
+
+    public async Task<Result> RemovePartnerAccountAsync(
+        User actor,
+        Guid partnerAccountId,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = ValidateActor(actor, PermissionAction.Delete);
+        if (guard.IsFailure)
+            return Result.Failure(guard.Error);
+
+        var account = await _accountRepo.FindByIdAsync(partnerAccountId, cancellationToken);
+        if (account is null)
+            return Result.Failure(Error.NotFound("Marketplace.AccountNotFound", "Conta parceira não encontrada."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, account);
+
+        var bindings = await _bindingRepo.ListAllAsync(cancellationToken);
+        if (bindings.Any(b => b.PartnerAccountId == partnerAccountId))
+        {
+            return Result.Failure(Error.Conflict(
+                "Marketplace.AccountHasBindings",
+                "Remova primeiro os vínculos de lojas conectados a esta conta antes de excluí-la."));
+        }
+
+        _accountRepo.Remove(account);
+        await _accountRepo.SaveChangesAsync(cancellationToken);
+        return Result.Success();
     }
 
     public async Task<Result<MarketplaceInboundEvent>> ReceiveAndNormalizeWebhookAsync(

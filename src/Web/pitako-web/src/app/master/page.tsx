@@ -437,7 +437,7 @@ export default function MasterPanelPage() {
   const [globalIfoodMode, setGlobalIfoodMode] = useState<"TEST" | "PRODUCTION">("TEST");
   const [globalIfoodConfigured, setGlobalIfoodConfigured] = useState(false);
   const [globalIfoodWebhookUrl, setGlobalIfoodWebhookUrl] = useState("");
-  const [globalIfoodMerchants, setGlobalIfoodMerchants] = useState<Array<{ id: string; name: string; corporateName?: string | null; status?: string | null }>>([]);
+  const [globalIfoodMerchants, setGlobalIfoodMerchants] = useState<Array<{ id: string; name: string; corporateName?: string | null; status?: string | null; boundStoreName?: string | null; boundStoreSlug?: string | null }>>([]);
   const [globalIfoodTestMsg, setGlobalIfoodTestMsg] = useState<string | null>(null);
   const [testingIfood, setTestingIfood] = useState(false);
 
@@ -3364,7 +3364,18 @@ export default function MasterPanelPage() {
                   <div className="space-y-1">
                     {globalIfoodMerchants.map((m) => (
                       <div key={m.id} className="flex flex-wrap items-center justify-between gap-2 rounded bg-zinc-900 px-2.5 py-1.5">
-                        <span className="font-semibold text-white">{m.name}</span>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-white">{m.name}</span>
+                          {m.boundStoreName ? (
+                            <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                              Vinculado: {m.boundStoreName} ({m.boundStoreSlug})
+                            </span>
+                          ) : (
+                            <span className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">
+                              Disponível
+                            </span>
+                          )}
+                        </div>
                         <code className="font-mono text-[10px] text-emerald-300">{m.id}</code>
                       </div>
                     ))}

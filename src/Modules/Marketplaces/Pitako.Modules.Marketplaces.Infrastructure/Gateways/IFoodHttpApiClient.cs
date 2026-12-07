@@ -86,6 +86,43 @@ public sealed class IFoodHttpApiClient : IIFoodPlatformClient
         }
     }
 
+    public async Task<Result<IFoodMerchantSummary>> GetMerchantByIdAsync(
+        string clientId,
+        string clientSecret,
+        string merchantId,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(merchantId))
+            return Result.Failure<IFoodMerchantSummary>(Error.Validation("IFood.MerchantRequired", "Merchant ID é obrigatório."));
+
+        var tokenRes = await GetOrRefreshAccessTokenAsync(clientId, clientSecret, forceRefresh: false, cancellationToken);
+        if (tokenRes.IsFailure)
+            return Result.Failure<IFoodMerchantSummary>(tokenRes.Error);
+
+        using var req = CreateAuthorizedRequest(HttpMethod.Get, $"/merchant/v1.0/merchants/{Uri.EscapeDataString(merchantId.Trim())}", tokenRes.Value);
+        using var client = _httpFactory();
+        using var resp = await client.SendAsync(req, cancellationToken);
+        var body = await resp.Content.ReadAsStringAsync(cancellationToken);
+
+        if (!resp.IsSuccessStatusCode)
+            return Result.Failure<IFoodMerchantSummary>(BuildHttpError("IFood.GetMerchantFailed", resp.StatusCode, body));
+
+        try
+        {
+            using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(body) ? "{}" : body);
+            var root = doc.RootElement;
+            var id = ReadStr(root, "id") ?? merchantId.Trim();
+            var name = ReadStr(root, "name") ?? ReadStr(root, "corporateName") ?? id;
+            var corp = ReadStr(root, "corporateName");
+            var status = ReadStr(root, "status");
+            return Result.Success(new IFoodMerchantSummary(id, name, corp, status));
+        }
+        catch (JsonException ex)
+        {
+            return Result.Failure<IFoodMerchantSummary>(Error.Validation("IFood.InvalidMerchantJson", ex.Message));
+        }
+    }
+
     public async Task<Result<IReadOnlyList<IFoodPolledEvent>>> PollEventsAsync(
         string clientId,
         string clientSecret,

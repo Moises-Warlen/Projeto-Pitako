@@ -177,6 +177,9 @@ export default function StoreMarketplacesPage() {
   // iFood Live API discovery & sync state
   const [ifoodMerchants, setIfoodMerchants] = useState<IFoodMerchantOptionDto[]>([]);
   const [ifoodDiscoveredAccountId, setIfoodDiscoveredAccountId] = useState<string>("");
+  const [ifoodDiscoveryHint, setIfoodDiscoveryHint] = useState<string | null>(null);
+  const [ifoodMerchantIdInput, setIfoodMerchantIdInput] = useState("");
+  const [ifoodStoreNameInput, setIfoodStoreNameInput] = useState("");
   const [ifoodBusy, setIfoodBusy] = useState(false);
 
   // Store Scale (Balança) configuration state
@@ -382,20 +385,113 @@ export default function StoreMarketplacesPage() {
       accountId: string;
       accountLabel: string;
       clientId: string;
+      restrictedProductionDiscovery?: boolean;
+      discoveryHint?: string | null;
       merchants: IFoodMerchantOptionDto[];
     }>("/api/v1/marketplaces/ifood/merchants", {}, token);
     setIfoodBusy(false);
     if (res.ok && res.data) {
       setIfoodDiscoveredAccountId(res.data.accountId);
       setIfoodMerchants(res.data.merchants ?? []);
+      setIfoodDiscoveryHint(res.data.discoveryHint || null);
       setBindAccountId(res.data.accountId);
       setMsg({
         type: "ok",
-        text: `OAuth2 iFood conectado! ${res.data.merchants.length} loja(s) autorizada(s) encontrada(s).`,
+        text: res.data.restrictedProductionDiscovery
+          ? `OAuth2 iFood OK! Modo Produção ativo: cole o Merchant ID oficial da loja abaixo (${res.data.merchants.length} loja(s) visível(is) para este CNPJ).`
+          : `OAuth2 iFood conectado! ${res.data.merchants.length} loja(s) disponível(is) encontrada(s).`,
       });
       await loadData();
     } else {
       setMsg({ type: "err", text: res.errorMessage || "Falha ao consultar lojas no iFood." });
+    }
+  }
+
+  async function handleBindIFoodByMerchantId(e: React.FormEvent) {
+    e.preventDefault();
+    if (!ifoodMerchantIdInput.trim()) return;
+    setIfoodBusy(true);
+    const res = await apiFetch<StoreBindingDto>(
+      "/api/v1/marketplaces/ifood/bind-by-merchant-id",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          merchantId: ifoodMerchantIdInput.trim(),
+          externalStoreName: ifoodStoreNameInput.trim() || null,
+          autoAcceptOrders,
+        }),
+      },
+      token
+    );
+    setIfoodBusy(false);
+    if (res.ok && res.data) {
+      setIfoodMerchantIdInput("");
+      setIfoodStoreNameInput("");
+      setMsg({
+        type: "ok",
+        text: `Loja '${res.data.externalStoreName}' validada e vinculada ao Pitako com sucesso!`,
+      });
+      await loadData();
+    } else {
+      setMsg({ type: "err", text: res.errorMessage || "Não foi possível validar/vincular este Merchant ID no iFood." });
+    }
+  }
+
+  async function handleUnbindStore(binding: StoreBindingDto) {
+    if (typeof window !== "undefined" && !window.confirm(`Desvincular a loja "${binding.externalStoreName}" (${binding.providerName}) deste estabelecimento?`)) {
+      return;
+    }
+    const res = await apiFetch(`/api/v1/marketplaces/bindings/${binding.id}`, { method: "DELETE" }, token);
+    if (res.ok) {
+      setIfoodMerchants((prev) => prev.map((m) => (m.id === binding.externalMerchantId ? { ...m, alreadyBound: false } : m)));
+      setMsg({ type: "ok", text: `Vínculo '${binding.externalStoreName}' removido.` });
+      await loadData();
+    } else {
+      setMsg({ type: "err", text: res.errorMessage || "Erro ao remover vínculo da loja." });
+    }
+  }
+
+  async function handleRemoveAccount(acc: PartnerAccountDto) {
+    if (typeof window !== "undefined" && !window.confirm(`Remover a conta "${acc.accountLabel}" (${acc.providerName})?`)) {
+      return;
+    }
+    const res = await apiFetch(`/api/v1/marketplaces/accounts/${acc.id}`, { method: "DELETE" }, token);
+    if (res.ok) {
+      setMsg({ type: "ok", text: `Conta '${acc.accountLabel}' removida.` });
+      await loadData();
+    } else {
+      setMsg({ type: "err", text: res.errorMessage || "Erro ao remover conta parceira." });
+    }
+  }
+
+  async function handleBulkToggleStores(pauseStore: boolean) {
+    const res = await apiFetch<{
+      totalTargets: number;
+      succeededCount: number;
+      failedCount: number;
+      errors?: string[];
+    }>(
+      "/api/v1/marketplaces/bindings/bulk-toggle",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          bindingIds: null,
+          pauseStore,
+          reason: pauseStore ? "Pausa em lote pelo painel da loja" : "Reabertura em lote pelo painel da loja",
+        }),
+      },
+      token
+    );
+    if (res.ok && res.data) {
+      const okType = res.data.succeededCount > 0 ? "ok" : "info";
+      const errDetail = res.data.errors && res.data.errors.length > 0 ? ` (${res.data.errors[0]})` : "";
+      setMsg({
+        type: okType,
+        text: `${pauseStore ? "Pausa" : "Reabertura"} em lote: ${res.data.succeededCount}/${res.data.totalTargets} loja(s) atualizada(s).${errDetail}`,
+      });
+      await loadData();
+    } else {
+      setMsg({ type: "err", text: res.errorMessage || "Erro ao pausar/reabrir lojas em lote." });
     }
   }
 
@@ -673,6 +769,39 @@ export default function StoreMarketplacesPage() {
                 <code className="font-mono">{overview.platformIFood.clientId}</code>
               </div>
             )}
+
+            {ifoodDiscoveryHint && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-950">
+                {ifoodDiscoveryHint}
+              </div>
+            )}
+
+            <form
+              onSubmit={handleBindIFoodByMerchantId}
+              className="flex flex-wrap items-center gap-2 rounded-xl border border-rose-200 bg-white p-3"
+            >
+              <span className="text-[11px] font-extrabold text-rose-900">Vincular iFood por Merchant ID:</span>
+              <input
+                required
+                value={ifoodMerchantIdInput}
+                onChange={(e) => setIfoodMerchantIdInput(e.target.value)}
+                placeholder="Cole o Merchant ID (UUID da loja no iFood)"
+                className="min-w-[230px] flex-1 rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono text-[11px]"
+              />
+              <input
+                value={ifoodStoreNameInput}
+                onChange={(e) => setIfoodStoreNameInput(e.target.value)}
+                placeholder="Nome na tela (opcional · busca do iFood)"
+                className="w-56 rounded-lg border border-slate-300 px-2.5 py-1.5 text-[11px]"
+              />
+              <button
+                type="submit"
+                disabled={ifoodBusy}
+                className="rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-slate-800 disabled:opacity-60"
+              >
+                {ifoodBusy ? "Validando..." : "Validar & Vincular"}
+              </button>
+            </form>
 
             {ifoodMerchants.length > 0 && (
               <div className="rounded-xl border border-rose-200 bg-white p-3">
@@ -1204,14 +1333,24 @@ export default function StoreMarketplacesPage() {
                 </h3>
                 <div className="space-y-1.5 text-xs">
                   {(overview?.accounts ?? []).map((acc) => (
-                    <div key={acc.id} className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2">
-                      <div>
+                    <div key={acc.id} className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2">
+                      <div className="min-w-0">
                         <span className="font-bold text-slate-900">{acc.providerName}</span> · {acc.accountLabel}
-                        <div className="font-mono text-[10px] text-slate-500">{acc.clientOrMerchantIdentifier}</div>
+                        <div className="truncate font-mono text-[10px] text-slate-500">{acc.clientOrMerchantIdentifier}</div>
                       </div>
-                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
-                        {acc.isActive ? "Ativa" : "Inativa"}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                          {acc.isActive ? "Ativa" : "Inativa"}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleRemoveAccount(acc)}
+                          className="rounded border border-rose-200 p-1 text-rose-600 hover:bg-rose-50"
+                          title="Remover conta parceira"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1278,9 +1417,29 @@ export default function StoreMarketplacesPage() {
               </form>
 
               <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-bold text-slate-800">
-                  Vínculos Ativos ({overview?.bindings.length ?? 0})
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-bold text-slate-800">
+                    Vínculos Ativos ({overview?.bindings.length ?? 0})
+                  </span>
+                  {(overview?.bindings ?? []).length > 0 && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void handleBulkToggleStores(true)}
+                        className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-900 hover:bg-amber-100"
+                      >
+                        Pausar Todas
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleBulkToggleStores(false)}
+                        className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100"
+                      >
+                        Reabrir Todas
+                      </button>
+                    </div>
+                  )}
+                </div>
                 <input
                   value={simCustomer}
                   onChange={(e) => setSimCustomer(e.target.value)}
@@ -1310,7 +1469,7 @@ export default function StoreMarketplacesPage() {
                             {b.autoAcceptOrders ? "Aceite Automático ON" : "Aceite Manual"}
                           </div>
                         </div>
-                        <div className="flex flex-wrap gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <button
                             onClick={() => void handleSimulateOrder(b)}
                             className="rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-emerald-700"
@@ -1322,6 +1481,14 @@ export default function StoreMarketplacesPage() {
                             className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
                           >
                             {b.status === "Paused" ? "Reabrir Loja" : "Pausar Loja"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleUnbindStore(b)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-[11px] font-bold text-rose-700 hover:bg-rose-100"
+                            title="Remover vínculo desta loja"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" /> Remover
                           </button>
                         </div>
                       </div>

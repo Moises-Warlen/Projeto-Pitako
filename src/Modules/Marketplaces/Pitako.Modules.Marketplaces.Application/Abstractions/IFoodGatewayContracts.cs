@@ -39,6 +39,7 @@ public interface IIFoodPlatformClient
 {
     Task<Result<string>> AuthenticateAsync(string clientId, string clientSecret, CancellationToken cancellationToken = default);
     Task<Result<IReadOnlyList<IFoodMerchantSummary>>> ListMerchantsAsync(string clientId, string clientSecret, CancellationToken cancellationToken = default);
+    Task<Result<IFoodMerchantSummary>> GetMerchantByIdAsync(string clientId, string clientSecret, string merchantId, CancellationToken cancellationToken = default);
     Task<Result<IReadOnlyList<IFoodPolledEvent>>> PollEventsAsync(string clientId, string clientSecret, IReadOnlyList<string>? merchantIds = null, CancellationToken cancellationToken = default);
     Task<Result> AcknowledgeEventsAsync(string clientId, string clientSecret, IReadOnlyList<string> eventIds, CancellationToken cancellationToken = default);
     Task<Result<IFoodOrderHydrationDto>> GetOrderDetailsAsync(string clientId, string clientSecret, string orderId, CancellationToken cancellationToken = default);

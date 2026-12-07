@@ -212,7 +212,15 @@ public sealed class IFoodGlobalInheritanceAndWebhookTests : IAsyncLifetime
             externalStoreName = "Explosão Açaí - iFood",
             autoAcceptOrders = true
         });
-        Assert.Equal(HttpStatusCode.Created, (await client.SendAsync(bindReq)).StatusCode);
+        var bindRes = await client.SendAsync(bindReq);
+        Assert.Equal(HttpStatusCode.Created, bindRes.StatusCode);
+        var bindingId = (await bindRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        // Tentativa de outra loja (loja-preexistente) vincular o MESMO Merchant ID deve falhar (409 Conflict)
+        using var hijackReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/marketplaces/ifood/bind-by-merchant-id");
+        hijackReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", store1Token);
+        hijackReq.Content = JsonContent.Create(new { merchantId = merchantUuid, externalStoreName = "Invasão", autoAcceptOrders = true });
+        Assert.Equal(HttpStatusCode.Conflict, (await client.SendAsync(hijackReq)).StatusCode);
 
         // 4. Testar Webhook Centralizado iFood: KEEPALIVE inválido (401) e válido (200 OK)
         const string keepAliveBody = """{"id":"evt-ka-1","code":"KEEPALIVE","fullCode":"KEEPALIVE","merchantIds":["aaaa1111-bbbb-2222-cccc-333344445555"]}""";
@@ -276,6 +284,24 @@ public sealed class IFoodGlobalInheritanceAndWebhookTests : IAsyncLifetime
         kanban1Req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", store1Token);
         var kanban1Body = await (await client.SendAsync(kanban1Req)).Content.ReadAsStringAsync();
         Assert.DoesNotContain("Lucas iFood", kanban1Body);
+
+        // 6. Pausa em lote e Remoção de vínculo na Explosão Açaí + re-vínculo liberado para outra loja
+        using var bulkReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/marketplaces/bindings/bulk-toggle");
+        bulkReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", store2Token);
+        bulkReq.Content = JsonContent.Create(new { bindingIds = (Guid[]?)null, pauseStore = true, reason = "Teste pausa lote" });
+        var bulkRes = await client.SendAsync(bulkReq);
+        Assert.Equal(HttpStatusCode.OK, bulkRes.StatusCode);
+        Assert.Equal(1, (await bulkRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("totalTargets").GetInt32());
+
+        using var delReq = new HttpRequestMessage(HttpMethod.Delete, $"/api/v1/marketplaces/bindings/{bindingId}");
+        delReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", store2Token);
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(delReq)).StatusCode);
+
+        // Agora liberado, loja-preexistente consegue vincular o Merchant ID via endpoint iFood direto
+        using var rebindReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/marketplaces/ifood/bind-by-merchant-id");
+        rebindReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", store1Token);
+        rebindReq.Content = JsonContent.Create(new { merchantId = merchantUuid, externalStoreName = "Loja Preexistente iFood", autoAcceptOrders = false });
+        Assert.Equal(HttpStatusCode.Created, (await client.SendAsync(rebindReq)).StatusCode);
     }
 
     private static string SignHmac(string secret, string rawBody) =>

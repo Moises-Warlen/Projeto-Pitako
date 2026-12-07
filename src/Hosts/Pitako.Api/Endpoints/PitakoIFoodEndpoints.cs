@@ -1,10 +1,14 @@
+using System.Globalization;
 using System.Text;
 using Pitako.Api.Security;
 using Pitako.Api.Services;
 using Pitako.Modules.Marketplaces.Application.Abstractions;
+using Pitako.Modules.Marketplaces.Application.Services;
 using Pitako.Modules.Marketplaces.Domain;
 using Pitako.Modules.MasterPanel.Domain;
 using Pitako.Modules.Security.Domain;
+using Pitako.Modules.Tenants.Application.Abstractions;
+using Pitako.Modules.Tenants.Domain;
 using Pitako.SharedKernel.Results;
 
 namespace Pitako.Api.Endpoints;
@@ -22,6 +26,11 @@ public static class PitakoIFoodEndpoints
         Guid? AccountId = null,
         string? ClientId = null,
         string? ClientSecret = null);
+
+    public sealed record BindIFoodByMerchantReq(
+        string MerchantId,
+        string? ExternalStoreName = null,
+        bool AutoAcceptOrders = true);
 
     public static void MapIFoodEndpoints(RouteGroupBuilder v1)
     {
@@ -121,6 +130,8 @@ public static class PitakoIFoodEndpoints
             ApiSecurityGuard guard,
             IFoodIntegrationCoordinator coordinator,
             IIFoodPlatformClient ifoodClient,
+            IMarketplaceStoreBindingRepository bindRepo,
+            ITenantRepository tenantRepo,
             HttpContext http,
             CancellationToken ct) =>
         {
@@ -136,16 +147,46 @@ public static class PitakoIFoodEndpoints
 
             var authRes = await ifoodClient.AuthenticateAsync(cid, csec, ct);
             if (authRes.IsFailure)
-                return Results.Ok(new { connected = false, message = authRes.Error.Message, merchants = Array.Empty<IFoodMerchantSummary>() });
+                return Results.Ok(new { connected = false, message = authRes.Error.Message, merchants = Array.Empty<object>() });
 
             var merchRes = await ifoodClient.ListMerchantsAsync(cid, csec, ct);
+            if (merchRes.IsFailure)
+            {
+                return Results.Ok(new
+                {
+                    connected = true,
+                    message = "OAuth2 autenticado! (Aviso ao listar lojas: " + merchRes.Error.Message + ")",
+                    merchants = Array.Empty<object>()
+                });
+            }
+
+            var globalBindings = await bindRepo.ListGlobalByProviderAsync(MarketplaceProvider.IFood, ct);
+            var tenantsById = (await tenantRepo.ListAllAsync(ct)).ToDictionary(t => t.Id);
+            var bindingByMerchant = globalBindings
+                .GroupBy(b => b.ExternalMerchantId, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+            var enriched = merchRes.Value.Select(m =>
+            {
+                Tenant? owner = null;
+                if (bindingByMerchant.TryGetValue(m.Id, out var b))
+                    tenantsById.TryGetValue(b.TenantId, out owner);
+                return new
+                {
+                    m.Id,
+                    m.Name,
+                    m.CorporateName,
+                    m.Status,
+                    boundStoreName = owner?.TradeName,
+                    boundStoreSlug = owner?.Slug
+                };
+            }).ToList();
+
             return Results.Ok(new
             {
                 connected = true,
-                message = merchRes.IsSuccess
-                    ? $"Conectado ao iFood! {merchRes.Value.Count} loja(s) autorizada(s) encontrada(s)."
-                    : "OAuth2 autenticado! (Aviso ao listar lojas: " + merchRes.Error.Message + ")",
-                merchants = merchRes.IsSuccess ? merchRes.Value : []
+                message = $"Conectado ao iFood! {enriched.Count} loja(s) autorizada(s) encontrada(s).",
+                merchants = enriched
             });
         });
 
@@ -182,6 +223,7 @@ public static class PitakoIFoodEndpoints
             Guid? accountId,
             ApiSecurityGuard guard,
             IFoodIntegrationCoordinator coordinator,
+            ITenantRepository tenantRepo,
             IMarketplacePartnerAccountRepository accRepo,
             IMarketplaceStoreBindingRepository bindRepo,
             ISecretProtector secretProtector,
@@ -208,24 +250,128 @@ public static class PitakoIFoodEndpoints
             if (merchRes.IsFailure)
                 return ApiSecurityGuard.ProblemFromError(merchRes.Error);
 
-            var existingBindings = await bindRepo.ListAllAsync(ct);
-            var boundByMerchant = existingBindings
-                .Where(b => b.Provider == MarketplaceProvider.IFood)
-                .ToDictionary(b => b.ExternalMerchantId, StringComparer.OrdinalIgnoreCase);
+            var globalBindings = await bindRepo.ListGlobalByProviderAsync(MarketplaceProvider.IFood, ct);
+            var boundToOtherTenantIds = globalBindings
+                .Where(b => b.TenantId != user!.TenantId)
+                .Select(b => b.ExternalMerchantId)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var boundHereIds = globalBindings
+                .Where(b => b.TenantId == user!.TenantId)
+                .Select(b => b.ExternalMerchantId)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+            var platformCfg = await coordinator.ResolveGlobalCredentialsAsync(ct);
+            var usingSharedPlatformApp = platformCfg.Configured &&
+                string.Equals(targetAcc.ClientOrMerchantIdentifier.Trim(), platformCfg.ClientId.Trim(), StringComparison.OrdinalIgnoreCase);
+            var restrictedProductionDiscovery = usingSharedPlatformApp &&
+                string.Equals(platformCfg.Mode, "PRODUCTION", StringComparison.OrdinalIgnoreCase);
+
+            var currentTenant = user!.TenantId.HasValue ? await tenantRepo.FindByIdAsync(user.TenantId.Value, ct) : null;
+
+            var filteredMerchants = merchRes.Value
+                .Where(m => !boundToOtherTenantIds.Contains(m.Id))
+                .Where(m =>
+                {
+                    if (!restrictedProductionDiscovery)
+                        return true;
+                    if (boundHereIds.Contains(m.Id))
+                        return true;
+                    return currentTenant is not null && MerchantLikelyBelongsToTenant(m, currentTenant);
+                })
+                .Select(m => new
+                {
+                    m.Id,
+                    m.Name,
+                    m.CorporateName,
+                    m.Status,
+                    alreadyBound = boundHereIds.Contains(m.Id)
+                })
+                .ToList();
 
             return Results.Ok(new
             {
                 accountId = targetAcc.Id,
                 accountLabel = targetAcc.AccountLabel,
                 clientId = targetAcc.ClientOrMerchantIdentifier,
-                merchants = merchRes.Value.Select(m => new
-                {
-                    m.Id,
-                    m.Name,
-                    m.CorporateName,
-                    m.Status,
-                    alreadyBound = boundByMerchant.ContainsKey(m.Id)
-                })
+                restrictedProductionDiscovery,
+                discoveryHint = restrictedProductionDiscovery
+                    ? "Modo Produção com App Global ativo: lojas de outros clientes ficam ocultas por privacidade. Informe abaixo o Merchant ID oficial da loja iFood para vincular."
+                    : null,
+                merchants = filteredMerchants
+            });
+        });
+
+        storeIfood.MapPost("/bind-by-merchant-id", async (
+            BindIFoodByMerchantReq req,
+            ApiSecurityGuard guard,
+            IFoodIntegrationCoordinator coordinator,
+            MarketplaceHubService hubSvc,
+            IMarketplaceStoreBindingRepository bindRepo,
+            ISecretProtector secretProtector,
+            IIFoodPlatformClient ifoodClient,
+            ITenantRepository tenantRepo,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Marketplaces, ct);
+            if (err is not null) return err;
+
+            var cleanMerchantId = (req.MerchantId ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(cleanMerchantId))
+                return ApiSecurityGuard.ProblemFromError(Error.Validation("IFood.MerchantRequired", "Informe o Merchant ID (UUID) da loja no iFood."));
+
+            var targetAcc = await coordinator.EnsureEffectiveIFoodAccountForCurrentTenantAsync(user!.TenantId!.Value, ct);
+            if (targetAcc is null)
+                return ApiSecurityGuard.ProblemFromError(Error.Conflict("IFood.AccountRequired", "Conecte o Client ID e Client Secret do iFood nesta loja (ou configure o App Global no /master)."));
+
+            var existingGlobal = await bindRepo.FindGlobalByProviderAndMerchantAsync(MarketplaceProvider.IFood, cleanMerchantId, ct);
+            if (existingGlobal is not null)
+            {
+                if (existingGlobal.TenantId == user.TenantId)
+                    return ApiSecurityGuard.ProblemFromError(Error.Conflict("Marketplace.DuplicateStoreBinding", $"Esta loja iFood ({cleanMerchantId}) já está vinculada aqui."));
+                return ApiSecurityGuard.ProblemFromError(Error.Conflict("Marketplace.MerchantAlreadyBoundToAnotherStore", $"Este Merchant ID ({cleanMerchantId}) já está vinculado a outro estabelecimento no Pitako."));
+            }
+
+            var resolvedName = string.IsNullOrWhiteSpace(req.ExternalStoreName) ? null : req.ExternalStoreName.Trim();
+            if (Guid.TryParse(targetAcc.ClientOrMerchantIdentifier.Trim(), out _) && Guid.TryParse(cleanMerchantId, out _))
+            {
+                var secret = secretProtector.Unprotect(targetAcc.EncryptedCredentialsBlob);
+                var verifyRes = await ifoodClient.GetMerchantByIdAsync(targetAcc.ClientOrMerchantIdentifier, secret, cleanMerchantId, ct);
+                if (verifyRes.IsFailure)
+                    return ApiSecurityGuard.ProblemFromError(verifyRes.Error);
+
+                resolvedName ??= verifyRes.Value.Name;
+            }
+
+            if (string.IsNullOrWhiteSpace(resolvedName))
+            {
+                var tenant = user.TenantId.HasValue ? await tenantRepo.FindByIdAsync(user.TenantId.Value, ct) : null;
+                resolvedName = !string.IsNullOrWhiteSpace(tenant?.TradeName) ? $"{tenant.TradeName} (iFood)" : $"Loja iFood ({cleanMerchantId})";
+            }
+
+            var bindRes = await hubSvc.BindExternalStoreAsync(
+                user,
+                targetAcc.Id,
+                cleanMerchantId,
+                resolvedName,
+                null,
+                req.AutoAcceptOrders,
+                ct);
+
+            if (bindRes.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(bindRes.Error);
+
+            var b = bindRes.Value;
+            return Results.Created($"/api/v1/marketplaces/bindings/{b.Id}", new
+            {
+                b.Id,
+                b.PartnerAccountId,
+                provider = (int)b.Provider,
+                providerName = b.Provider.ToString(),
+                b.ExternalMerchantId,
+                b.ExternalStoreName,
+                status = b.Status.ToString(),
+                b.AutoAcceptOrders
             });
         });
 
@@ -344,5 +490,34 @@ public static class PitakoIFoodEndpoints
             return configured.Trim().TrimEnd('/');
 
         return $"{http.Request.Scheme}://{http.Request.Host}";
+    }
+
+    private static bool MerchantLikelyBelongsToTenant(IFoodMerchantSummary merchant, Tenant tenant)
+    {
+        static string Norm(string? s)
+        {
+            if (string.IsNullOrWhiteSpace(s)) return string.Empty;
+            var formD = s.Trim().ToLowerInvariant().Normalize(NormalizationForm.FormD);
+            var sb = new StringBuilder(formD.Length);
+            foreach (var ch in formD)
+            {
+                if (CharUnicodeInfo.GetUnicodeCategory(ch) != UnicodeCategory.NonSpacingMark && char.IsLetterOrDigit(ch))
+                    sb.Append(ch);
+            }
+            return sb.ToString();
+        }
+
+        var cnpjDigits = new string((tenant.Cnpj.Digits ?? string.Empty).Where(char.IsDigit).ToArray());
+        var merchText = $"{merchant.Name} {merchant.CorporateName}";
+        if (!string.IsNullOrWhiteSpace(cnpjDigits) && new string(merchText.Where(char.IsDigit).ToArray()).Contains(cnpjDigits, StringComparison.Ordinal))
+            return true;
+
+        var tradeNorm = Norm(tenant.TradeName);
+        var legalNorm = Norm(tenant.LegalName);
+        var merchNorm = Norm(merchText);
+        if (string.IsNullOrWhiteSpace(merchNorm)) return false;
+
+        return (!string.IsNullOrWhiteSpace(tradeNorm) && tradeNorm.Length >= 4 && merchNorm.Contains(tradeNorm, StringComparison.Ordinal)) ||
+               (!string.IsNullOrWhiteSpace(legalNorm) && legalNorm.Length >= 4 && merchNorm.Contains(legalNorm, StringComparison.Ordinal));
     }
 }

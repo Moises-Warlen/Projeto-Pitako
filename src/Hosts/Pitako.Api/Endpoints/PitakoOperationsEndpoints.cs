@@ -3534,6 +3534,53 @@ public static class PitakoOperationsEndpoints
             return ToHttp(await bulkSvc.BulkToggleStoresOpenCloseAsync(user!, [id], req.PauseStore, req.Reason, ct));
         });
 
+        mp.MapPost("/bindings/bulk-toggle", async (
+            BulkToggleMarketplaceStoresReq req,
+            ApiSecurityGuard guard,
+            IMarketplaceStoreBindingRepository bindRepo,
+            MarketplaceBulkSyncService bulkSvc,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Marketplaces, ct);
+            if (err is not null) return err;
+
+            var allBindings = await bindRepo.ListAllAsync(ct);
+            var targetIds = req.BindingIds is { Count: > 0 }
+                ? req.BindingIds.Distinct().ToList()
+                : allBindings.Select(b => b.Id).ToList();
+
+            if (targetIds.Count == 0)
+                return ApiSecurityGuard.ProblemFromError(Error.Validation("Marketplace.NoBindings", "Nenhuma loja vinculada para pausar/reabrir."));
+
+            var res = await bulkSvc.BulkToggleStoresOpenCloseAsync(user!, targetIds, req.PauseStore, req.Reason, ct);
+            if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
+
+            var j = res.Value;
+            return Results.Ok(new
+            {
+                j.Id,
+                j.TotalTargets,
+                j.SucceededCount,
+                j.FailedCount,
+                errors = j.Items.Where(i => i.Outcome != MarketplaceBulkItemOutcome.Succeeded).Select(i => $"{i.ExternalStoreName}: {i.ErrorMessage}").ToList()
+            });
+        });
+
+        mp.MapDelete("/bindings/{id:guid}", async (Guid id, ApiSecurityGuard guard, MarketplaceHubService hubSvc, HttpContext http, CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Marketplaces, PermissionAction.Delete, ct);
+            if (err is not null) return err;
+            return ToHttp(await hubSvc.UnbindExternalStoreAsync(user!, id, ct));
+        });
+
+        mp.MapDelete("/accounts/{id:guid}", async (Guid id, ApiSecurityGuard guard, MarketplaceHubService hubSvc, HttpContext http, CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Marketplaces, PermissionAction.Delete, ct);
+            if (err is not null) return err;
+            return ToHttp(await hubSvc.RemovePartnerAccountAsync(user!, id, ct));
+        });
+
         mp.MapPost("/bindings/{id:guid}/simulate-order", async (
             Guid id,
             SimulateMarketplaceOrderReq? req,
@@ -4285,6 +4332,7 @@ public sealed record ConnectMarketplaceAccountReq(MarketplaceProvider Provider, 
 public sealed record BindMarketplaceStoreReq(Guid PartnerAccountId, string ExternalMerchantId, string ExternalStoreName, bool AutoAcceptOrders = false);
 public sealed record MapMarketplaceCatalogReq(Guid StoreBindingId, Guid InternalProductId, string InternalItemTitle, string ExternalSkuCode, decimal CurrentPrice);
 public sealed record ToggleMarketplaceStoreReq(bool PauseStore, string? Reason = null);
+public sealed record BulkToggleMarketplaceStoresReq(IReadOnlyList<Guid>? BindingIds, bool PauseStore, string? Reason = null);
 public sealed record SimulateMarketplaceOrderReq(string? ExternalOrderCode = null, string? CustomerName = null, string? ItemTitle = null, decimal UnitPrice = 26.90m, decimal DeliveryFee = 5.00m);
 
 public sealed record DeliveryHubSettingsDto(bool AutoDispatchEnabled, int SlaTargetMinutes, bool ExternalHubActive, string ExternalHubPartner, bool AutoSyncMarketplaces, bool RequireDeliveryPin = true, bool RequireDeliveryPhoto = false, bool WhatsappNotifyOnDispatch = true);
