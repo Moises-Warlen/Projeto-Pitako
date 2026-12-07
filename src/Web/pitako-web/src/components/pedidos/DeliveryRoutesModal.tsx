@@ -1665,7 +1665,7 @@ export function DeliveryRoutesModal({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-4 py-3 sm:px-5">
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-base font-extrabold text-white">Central Logística, Rotas & GPS Real</h2>
+              <h2 className="text-base font-extrabold text-white">Central Logística, Rotas | GPS Real</h2>
               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[10px] font-extrabold text-emerald-300">
                 <Radio className="h-3 w-3" /> {rtState === "connected" ? "GPS Ao Vivo Conectado" : "Frota Própria"}
               </span>
@@ -1731,7 +1731,7 @@ export function DeliveryRoutesModal({
                   ? "border-violet-400 bg-violet-600 text-white hover:bg-violet-500"
                   : "border-violet-400/40 bg-violet-500/15 text-violet-200 hover:bg-violet-500/25"
               }`}
-              title="Expandir Central Logística & Mapa em Tela Cheia para TV"
+              title="Expandir Central Logística | Mapa em Tela Cheia para TV"
             >
               {isFullscreenTv ? <Minimize2 className="h-3.5 w-3.5" /> : <Monitor className="h-3.5 w-3.5" />}
               {isFullscreenTv ? "Sair Tela Cheia" : "Tela Cheia / TV"}
@@ -1754,10 +1754,10 @@ export function DeliveryRoutesModal({
         {/* Navigation sub-tabs */}
         <div className="flex flex-wrap items-center gap-1.5 border-b border-white/10 bg-[#1b1330] px-4 py-2.5 text-xs sm:px-5">
           {[
-            { id: "routes" as const, label: "Roteirizador & GPS Ao Vivo", icon: Navigation },
-            { id: "orders_sla" as const, label: `SLA, PIN & Ocorrências (${openOccurrences.length})`, icon: ShieldCheck },
-            { id: "courier_hub" as const, label: `Frota Própria (${couriers.length}), Escalas & Chat`, icon: Truck },
-            { id: "analytics" as const, label: "Taxas, Auditoria & BI", icon: TrendingUp }
+            { id: "routes" as const, label: "Roteirizador | GPS Ao Vivo", icon: Navigation },
+            { id: "orders_sla" as const, label: `SLA, PIN | Ocorrências (${openOccurrences.length})`, icon: ShieldCheck },
+            { id: "courier_hub" as const, label: `Frota Própria (${couriers.length}), Escalas | Chat`, icon: Truck },
+            { id: "analytics" as const, label: "Taxas, Auditoria | BI", icon: TrendingUp }
           ].map((t) => {
             const Icon = t.icon;
             return (
@@ -2803,7 +2803,7 @@ export function DeliveryRoutesModal({
 
               <div className="space-y-2 border-t border-white/10 pt-3">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="text-xs font-bold text-white">Romaneios, Reordenação & Transferências ({todayRuns.length})</div>
+                  <div className="text-xs font-bold text-white">Romaneios, Reordenação | Transferências ({todayRuns.length})</div>
                   <span className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-semibold text-slate-300">Hoje</span>
                 </div>
                 {todayRuns.length === 0 ? (
@@ -2935,7 +2935,7 @@ export function DeliveryRoutesModal({
                 </label>
               </div>
               <div className="rounded-xl border border-white/10 bg-white/5 p-3.5 space-y-1.5">
-                <p className="text-[10px] font-bold uppercase text-slate-400">Notificações & Atrasos</p>
+                <p className="text-[10px] font-bold uppercase text-slate-400">Notificações | Atrasos</p>
                 <label className="flex items-center gap-2 font-bold text-amber-300">
                   <input type="checkbox" checked={hubOps?.settings.whatsappNotifyOnDispatch ?? true} onChange={(e) => void handleSaveHubSettings({ whatsappNotifyOnDispatch: e.target.checked })} />
                   WhatsApp ao Sair (com PIN)
@@ -2975,7 +2975,7 @@ export function DeliveryRoutesModal({
             )}
 
             <div className="space-y-2.5">
-              <h3 className="text-sm font-extrabold text-white">Cronômetro SLA, PIN, Rastreio Cliente & Baixa Direta</h3>
+              <h3 className="text-sm font-extrabold text-white">Cronômetro SLA, PIN, Rastreio Cliente | Baixa Direta</h3>
               {deliveryOrders.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-white/15 p-6 text-center text-slate-400">
                   Nenhum pedido de delivery ativo no momento.
@@ -3196,7 +3196,7 @@ export function DeliveryRoutesModal({
 
               {/* Escalas / Diárias */}
               <div className="border-t border-white/10 pt-3 space-y-2.5">
-                <h4 className="font-extrabold text-amber-300">Escalas & Diárias da Frota</h4>
+                <h4 className="font-extrabold text-amber-300">Escalas | Diárias da Frota</h4>
                 <form onSubmit={handleAddShift} className="grid gap-2 sm:grid-cols-4">
                   <input value={shiftCourier} onChange={(e) => setShiftCourier(e.target.value)} placeholder="Motoboy / Turno" className="rounded-lg border border-white/20 bg-[#1b1330] px-2.5 py-1.5 text-white" />
                   <input value={shiftWindow} onChange={(e) => setShiftWindow(e.target.value)} placeholder="18:00 - 23:30" className="rounded-lg border border-white/20 bg-[#1b1330] px-2.5 py-1.5 text-white" />
@@ -3303,7 +3303,7 @@ export function DeliveryRoutesModal({
               <div className="rounded-xl border border-white/10 bg-white/5 p-4 space-y-2">
                 <div className="flex items-center justify-between">
                   <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-white">
-                    <Link2 className="h-4 w-4 text-emerald-400" /> Integrações PDV & Marketplaces
+                    <Link2 className="h-4 w-4 text-emerald-400" /> Integrações PDV | Marketplaces
                   </h3>
                   <Link href="/integracoes" className="rounded-lg bg-rose-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-rose-500">
                     Abrir Marketplaces
@@ -3331,7 +3331,7 @@ export function DeliveryRoutesModal({
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-extrabold text-white">Controle Financeiro dos Entregadores</h3>
                   <Link href="/admin?tab=reports" className="inline-flex items-center gap-1 rounded-lg bg-white/10 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-white/20">
-                    <Printer className="h-3.5 w-3.5" /> Acertos & CSV / PDF
+                    <Printer className="h-3.5 w-3.5" /> Acertos | CSV / PDF
                   </Link>
                 </div>
                 <div className="grid grid-cols-3 gap-2 text-center">
@@ -3351,7 +3351,7 @@ export function DeliveryRoutesModal({
               </div>
 
               <div className="rounded-xl border border-white/10 bg-white/5 p-4 space-y-2">
-                <h3 className="text-sm font-extrabold text-white">Desempenho & Frota</h3>
+                <h3 className="text-sm font-extrabold text-white">Desempenho | Frota</h3>
                 <div className="grid grid-cols-3 gap-2 text-center">
                   <div className="rounded-lg bg-[#1b1330] p-2.5">
                     <p className="text-[10px] text-slate-400">Histórico Total</p>

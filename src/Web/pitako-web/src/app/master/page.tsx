@@ -157,23 +157,23 @@ const KPI_PERIOD_OPTIONS = [
 ] as const;
 
 const ALL_MODULES = [
-  { code: "tenants", label: "Identidade & Lojas" },
-  { code: "catalog", label: "Cardápio & Produtos" },
+  { code: "tenants", label: "Identidade | Lojas" },
+  { code: "catalog", label: "Cardápio | Produtos" },
   { code: "acai", label: "Montador de Açaí" },
   { code: "weighing", label: "Balança por Quilo" },
-  { code: "inventory", label: "Estoque & Insumos" },
+  { code: "inventory", label: "Estoque | Insumos" },
   { code: "coupons", label: "Cupons de Desconto" },
-  { code: "orders", label: "Pedidos & Kanban" },
-  { code: "pdv", label: "PDV & Caixa" },
-  { code: "dining_hall", label: "Salão, Mesas, QR & Totem" },
-  { code: "delivery", label: "Delivery & Entregadores" },
+  { code: "orders", label: "Pedidos | Kanban" },
+  { code: "pdv", label: "PDV | Caixa" },
+  { code: "dining_hall", label: "Salão, Mesas, QR | Totem" },
+  { code: "delivery", label: "Delivery | Entregadores" },
   { code: "marketplaces", label: "Marketplaces (iFood, Rappi...)" },
   { code: "printing", label: "Impressoras Térmicas" },
-  { code: "whatsapp", label: "WhatsApp Bot & IA" },
+  { code: "whatsapp", label: "WhatsApp Bot | IA" },
   { code: "reports", label: "Relatórios PDF/Excel/CSV" },
-  { code: "finance", label: "Financeiro & DRE" },
-  { code: "security", label: "Usuários & Segurança" },
-  { code: "data_lifecycle", label: "Backup, Migração & LGPD" }
+  { code: "finance", label: "Financeiro | DRE" },
+  { code: "security", label: "Usuários | Segurança" },
+  { code: "data_lifecycle", label: "Backup, Migração | LGPD" }
 ];
 
 export default function MasterPanelPage() {
@@ -1238,7 +1238,7 @@ export default function MasterPanelPage() {
     }
 
     if (!effectivePlanId) {
-      notifyAction("Crie um plano ativo na aba 4. Planos & Módulos antes de cadastrar o cliente.", "error");
+      notifyAction("Crie um plano ativo na aba 4. Planos | Módulos antes de cadastrar o cliente.", "error");
       return;
     }
 
@@ -1848,7 +1848,7 @@ export default function MasterPanelPage() {
                             onClick={() => setManagingUsersStore(est)}
                             className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
                           >
-                            <span>Usuários & Permissões</span>
+                            <span>Usuários | Permissões</span>
                             <Users className="h-3.5 w-3.5" />
                           </button>
                           <button
@@ -2029,7 +2029,7 @@ export default function MasterPanelPage() {
                   IA da Loja (Gemini / ChatGPT · Bot WhatsApp)
                 </p>
                 <p className="mb-2 text-[11px] text-zinc-400">
-                  Por padrão todas as lojas usam a IA Global configurada na aba &quot;5. E-mail &amp; IA Global&quot;. Você pode opcionalmente definir uma chave exclusiva só para esta loja:
+                  Por padrão todas as lojas usam a IA Global configurada na aba &quot;5. E-mail | IA Global&quot;. Você pode opcionalmente definir uma chave exclusiva só para esta loja:
                 </p>
                 <select
                   value={storeAiMode}
@@ -2345,7 +2345,7 @@ export default function MasterPanelPage() {
                         onClick={() => void handleConfirmCustomerPaid(c)}
                         className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
                       >
-                        Confirmar Pago & Renovar
+                        Confirmar Pago | Renovar
                       </button>
                       {(c.isTrial || c.subscriptionStatus === "Suspended") && (
                         <button
@@ -2481,7 +2481,7 @@ export default function MasterPanelPage() {
           <section className="rounded-2xl border border-zinc-800 bg-zinc-900 p-5">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-lg font-extrabold text-white">Planos de Assinatura & Logística (Completos + Só Logística)</h2>
+                <h2 className="text-lg font-extrabold text-white">Planos de Assinatura | Logística (Completos + Só Logística)</h2>
                 <p className="text-xs text-zinc-400">
                   4 planos completos (Sistema + Logística) e 4 planos separados Só Logística. Todos editáveis abaixo e prontos para vincular a qualquer cliente.
                 </p>
@@ -2507,7 +2507,7 @@ export default function MasterPanelPage() {
                   priceText: "R$ 152,30",
                   unitText: "/mês*",
                   footnote: "*contratando o plano mensalizado",
-                  features: ["Faturamento pré-pago", "Monitoramento de entregador GPS", "Integrações PDV & Marketplaces", "Despacho Automático de entregas", "API de integração & Webhooks", "Relatórios & Dashboards", "Controle de taxas por distância", "Hub Logístico & Escalas/Diárias", "Mapa de Calor"]
+                  features: ["Faturamento pré-pago", "Monitoramento de entregador GPS", "Integrações PDV | Marketplaces", "Despacho Automático de entregas", "API de integração | Webhooks", "Relatórios | Dashboards", "Controle de taxas por distância", "Hub Logístico | Escalas/Diárias", "Mapa de Calor"]
                 },
                 {
                   code: "central-entregas",
@@ -2519,19 +2519,19 @@ export default function MasterPanelPage() {
                   priceText: "R$ 319,00",
                   unitText: "/mês",
                   footnote: "Até 10 estabelecimentos integrados",
-                  features: ["Faturamento pré-pago", "Multi estabelecimentos", "Monitoramento de entregador GPS", "Integrações & Cardápio Digital", "Despacho Automático inteligente", "API de integração & Webhooks", "Suporte técnico e CS dedicado", "Controle de taxas & Escalas/Diárias", "Mapa de Calor"]
+                  features: ["Faturamento pré-pago", "Multi estabelecimentos", "Monitoramento de entregador GPS", "Integrações | Cardápio Digital", "Despacho Automático inteligente", "API de integração | Webhooks", "Suporte técnico e CS dedicado", "Controle de taxas | Escalas/Diárias", "Mapa de Calor"]
                 },
                 {
                   code: "enterprise-frota",
                   soloCode: "logistica-enterprise",
                   headerBg: "bg-zinc-950 border-b border-zinc-700",
                   title: "Enterprise",
-                  subtitle: "Para empresas de motoboys & operações",
+                  subtitle: "Para empresas de motoboys | operações",
                   pricePrefix: "Taxa de setup R$ 2.497,00",
                   priceText: "R$ 0,35",
                   unitText: "/entrega*",
                   footnote: "*plano possui valor mínimo mensal",
-                  features: ["Faturamento pós-pago", "Aplicativo personalizado (white-label)", "Multi estabelecimentos ilimitados", "Monitoramento & Chat de entregadores", "Integrações + API & Webhooks", "Despacho Automático & Roteirizador", "Relatórios financeiros & Dashboards", "Controle de Escalas, Diárias e Taxas", "Contas pré-pagas para clientes"]
+                  features: ["Faturamento pós-pago", "Aplicativo personalizado (white-label)", "Multi estabelecimentos ilimitados", "Monitoramento | Chat de entregadores", "Integrações + API | Webhooks", "Despacho Automático | Roteirizador", "Relatórios financeiros | Dashboards", "Controle de Escalas, Diárias e Taxas", "Contas pré-pagas para clientes"]
                 },
                 {
                   code: "ilimitado",
@@ -2624,7 +2624,7 @@ export default function MasterPanelPage() {
 
         <div className="grid gap-8 lg:grid-cols-3">
           <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5 lg:col-span-2">
-            <h2 className="mb-4 text-lg font-semibold text-white">Planos & Módulos</h2>
+            <h2 className="mb-4 text-lg font-semibold text-white">Planos | Módulos</h2>
             <div className="space-y-3">
               {plans.map((p) => (
                 <div key={p.id} className="rounded-lg border border-zinc-800 bg-zinc-950 p-4">
@@ -2649,7 +2649,7 @@ export default function MasterPanelPage() {
 
           <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
             <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-lg font-semibold text-white">{editingPlanId ? "Editar Plano" : "Criar Plano & Módulos"}</h2>
+              <h2 className="text-lg font-semibold text-white">{editingPlanId ? "Editar Plano" : "Criar Plano | Módulos"}</h2>
               {editingPlanId && <button type="button" onClick={resetPlanForm} className="text-xs text-zinc-400 underline">Cancelar</button>}
             </div>
             <form onSubmit={handleSubmitPlan} className="space-y-3 text-sm">
@@ -2700,7 +2700,7 @@ export default function MasterPanelPage() {
       {activeTab === "emails" && (
         <div className="grid gap-8 lg:grid-cols-3">
           <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5 lg:col-span-2">
-            <h2 className="mb-4 text-lg font-semibold text-white">Caixa de Saída (Boas-vindas, Acessos & Recuperação de Senha)</h2>
+            <h2 className="mb-4 text-lg font-semibold text-white">Caixa de Saída (Boas-vindas, Acessos | Recuperação de Senha)</h2>
             <div className="space-y-3">
               {emailOutbox.length === 0 ? (
                 <p className="text-xs text-zinc-400">Nenhum e-mail registrado ainda.</p>
@@ -3082,7 +3082,7 @@ export default function MasterPanelPage() {
             </div>
 
             <div className="mt-6 border-t border-zinc-800 pt-5">
-              <h3 className="mb-1 text-sm font-bold text-white">Google Maps & Geocodificação Global (Rotas & GPS)</h3>
+              <h3 className="mb-1 text-sm font-bold text-white">Google Maps | Geocodificação Global (Rotas | GPS)</h3>
               <p className="mb-3 text-[11px] text-zinc-400">
                 Configure a chave global da API do Google Maps/Geocoding para converter endereços de entregas em coordenadas reais para todas as lojas (com fallback automático OpenStreetMap Nominatim).
                 {mapsConfigured && mapsMasked && (
@@ -3111,7 +3111,7 @@ export default function MasterPanelPage() {
                       setMapsProviderMode(res.data.providerMode || "GoogleWithOsmFallback");
                       setMapsMasked(res.data.maskedApiKey || null);
                       setMapsKeyInput("");
-                      notifyAction("Configurações globais de Mapas & Geocodificação salvas!");
+                      notifyAction("Configurações globais de Mapas | Geocodificação salvas!");
                     } else {
                       notifyAction(res.errorMessage || "Erro ao salvar configurações do Google Maps.", "error");
                     }
@@ -3292,7 +3292,7 @@ export default function MasterPanelPage() {
                     disabled={submittingForm}
                     className="rounded-lg bg-rose-600 px-3.5 py-2 font-bold text-white hover:bg-rose-700 disabled:opacity-50"
                   >
-                    Salvar &amp; Aplicar às Lojas
+                    Salvar | Aplicar às Lojas
                   </button>
                   <button
                     type="button"
@@ -3327,7 +3327,7 @@ export default function MasterPanelPage() {
                     }}
                     className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 font-bold text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-50"
                   >
-                    {testingIfood ? "Testando..." : "Testar OAuth & Ver Lojas"}
+                    {testingIfood ? "Testando..." : "Testar OAuth | Ver Lojas"}
                   </button>
                   {globalIfoodConfigured && (
                     <button

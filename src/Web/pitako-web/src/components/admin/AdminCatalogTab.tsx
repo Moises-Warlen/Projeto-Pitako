@@ -598,7 +598,7 @@ export function AdminCatalogTab({
         <div className="space-y-6 lg:col-span-2">
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <div className="mb-3 flex items-center justify-between gap-2">
-              <h3 className="text-base font-extrabold text-slate-900">Categorias & Ordem ({categories.length})</h3>
+              <h3 className="text-base font-extrabold text-slate-900">Categorias | Ordem ({categories.length})</h3>
               <button
                 type="button"
                 onClick={() => {
@@ -683,7 +683,7 @@ export function AdminCatalogTab({
           <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-base font-extrabold text-slate-900">Gestão de Produtos, Ficha Técnica & Alerta de Prejuízo ({products.length})</h3>
+                <h3 className="text-base font-extrabold text-slate-900">Gestão de Produtos, Ficha Técnica | Alerta de Prejuízo ({products.length})</h3>
                 <p className="text-[11px] text-slate-500">Fotos do computador, limites por tamanho e lucro automático por ficha técnica.</p>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -706,7 +706,7 @@ export function AdminCatalogTab({
                   onClick={() => setExportCenterOpen(true)}
                   className="inline-flex items-center gap-1 rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-extrabold text-white hover:bg-indigo-700"
                 >
-                  <FileSpreadsheet className="h-3.5 w-3.5" /> Fichas &amp; Catálogo PDF/Excel
+                  <FileSpreadsheet className="h-3.5 w-3.5" /> Fichas | Catálogo PDF/Excel
                 </button>
                 <button
                   type="button"
@@ -755,8 +755,8 @@ export function AdminCatalogTab({
                   <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-600">
                     <tr>
                       <th className="px-3 py-2.5">Ordem</th>
-                      <th className="px-3 py-2.5">Nome &amp; Categoria</th>
-                      <th className="px-3 py-2.5">Preços de Venda &amp; Custos</th>
+                      <th className="px-3 py-2.5">Nome | Categoria</th>
+                      <th className="px-3 py-2.5">Preços de Venda | Custos</th>
                       <th className="px-3 py-2.5">Destaques</th>
                       <th className="px-3 py-2.5 text-right">Ações</th>
                     </tr>
@@ -884,7 +884,7 @@ export function AdminCatalogTab({
                                   onClick={() => onOpenTechSheetPdf(buildOrResolveTechSheet(p, matchedSheet))}
                                   className="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-bold text-indigo-800"
                                 >
-                                  Receita &amp; PDF
+                                  Receita | PDF
                                 </button>
                               )}
                               <button
@@ -1020,7 +1020,7 @@ export function AdminCatalogTab({
                             onClick={() => onOpenTechSheetPdf(buildOrResolveTechSheet(p, matchedSheet))}
                             className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-800 hover:bg-indigo-100"
                           >
-                            <FileText className="h-3.5 w-3.5" /> Receita & FT PDF
+                            <FileText className="h-3.5 w-3.5" /> Receita | FT PDF
                           </button>
                         )}
                         <button
@@ -1259,7 +1259,7 @@ export function AdminCatalogTab({
                 onClick={() => void confirmDeleteWithMove()}
                 className="flex-1 rounded-xl bg-rose-600 py-2.5 font-extrabold text-white hover:bg-rose-700"
               >
-                Mover Produtos &amp; Excluir Categoria
+                Mover Produtos | Excluir Categoria
               </button>
               <button
                 type="button"

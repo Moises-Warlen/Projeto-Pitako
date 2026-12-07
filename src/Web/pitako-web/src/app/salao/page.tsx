@@ -1008,7 +1008,7 @@ export default function DiningHallPage() {
           </form>
 
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
-            <h3 className="text-sm font-extrabold text-slate-900">Cadastrar Setor & Mesa</h3>
+            <h3 className="text-sm font-extrabold text-slate-900">Cadastrar Setor | Mesa</h3>
             <form onSubmit={handleCreateSector} className="flex gap-2">
               <input value={newSectorName} onChange={(e) => setNewSectorName(e.target.value)} required placeholder="Novo setor (ex: Varanda)" className="flex-1 rounded-xl border px-3 py-1.5" />
               <button type="submit" className="rounded-xl bg-slate-800 px-3 py-1.5 font-bold text-white">+</button>

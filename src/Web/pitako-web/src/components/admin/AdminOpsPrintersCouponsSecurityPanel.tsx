@@ -212,7 +212,7 @@ export function AdminPrintersPanel({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
-                <Usb className="h-5 w-5 text-indigo-700" /> Agente Local Windows (Impressão Direta &amp; Balança)
+                <Usb className="h-5 w-5 text-indigo-700" /> Agente Local Windows (Impressão Direta | Balança)
               </h2>
               <span
                 className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
@@ -383,7 +383,7 @@ export function AdminPrintersPanel({
                 Setor
                 <select value={newSector} onChange={(e) => setNewSector(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2">
                   <option value="Kitchen">Cozinha / Produção (Kitchen)</option>
-                  <option value="Counter">Balcão & Entrega (Counter)</option>
+                  <option value="Counter">Balcão | Entrega (Counter)</option>
                   <option value="Cashier">Caixa (Cashier)</option>
                   <option value="Production">Montagem (Production)</option>
                   <option value="Bar">Bar / Bebidas (Bar)</option>
@@ -818,7 +818,7 @@ export function AdminSecurityFirewallPanel({ token }: { token: string }) {
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div>
           <h2 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
-            <ShieldAlert className="h-5 w-5 text-rose-600" /> Firewall, Auditoria & Logs de Segurança
+            <ShieldAlert className="h-5 w-5 text-rose-600" /> Firewall, Auditoria | Logs de Segurança
           </h2>
           <p className="text-xs text-slate-500">
             Monitoramento ativo de força bruta (429), acessos 401/403 não autorizados e bloqueios de linguagem imprópria da loja.
@@ -1243,7 +1243,7 @@ export function AdminOperationalSettingsPanel({
     <div className="space-y-6">
     <form onSubmit={saveAll} className="space-y-6">
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h3 className="text-sm font-extrabold text-slate-900">Configurações da Loja & Frete</h3>
+        <h3 className="text-sm font-extrabold text-slate-900">Configurações da Loja | Frete</h3>
         <div className="mt-4 grid gap-3 text-xs sm:grid-cols-3">
           <div>
             <label className="font-bold text-slate-700">Taxa de Entrega por KM (R$)</label>
@@ -1388,7 +1388,7 @@ export function AdminOperationalSettingsPanel({
       <div className="grid gap-6 md:grid-cols-2">
         <div className="rounded-2xl border border-emerald-200 bg-white p-5 shadow-sm">
           <h3 className="flex items-center gap-2 text-sm font-extrabold text-emerald-800">
-            <CreditCard className="h-4 w-4" /> Pagamento PIX & Confirmação Automática
+            <CreditCard className="h-4 w-4" /> Pagamento PIX | Confirmação Automática
           </h3>
           <div className="mt-3 space-y-3 text-xs">
             <div>

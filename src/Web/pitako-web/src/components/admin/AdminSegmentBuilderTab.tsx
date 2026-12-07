@@ -20,21 +20,21 @@ interface BuilderSpec {
 
 const BUILDER_SPECS: Record<string, BuilderSpec> = {
   pizzaria: {
-    title: "Montador de Pizza (Meia-a-Meia, Massas, Bordas & Sabores)",
+    title: "Montador de Pizza (Meia-a-Meia, Massas, Bordas | Sabores)",
     subtitle: "Exclusivo desta modalidade de Pizzaria. Gerencie tamanhos em fatias, bordas recheadas e sabores fracionados sem exibir regras de outros segmentos.",
     templateSegment: "pizzaria",
     highlights: ["Tamanhos e fatias configuráveis (Broto, Média, Grande, Família)", "Suporte a divisão 1/2 (meia-a-meia) pelo maior preço ou média", "Massas, bordas recheadas e adicionais exclusivos de pizzaria"],
     matchKeywords: ["pizza", "borda", "massa", "sabor"]
   },
   hamburgueria: {
-    title: "Montador de Hambúrguer (Pães, Carnes/Pontos, Queijos & Combos)",
+    title: "Montador de Hambúrguer (Pães, Carnes/Pontos, Queijos | Combos)",
     subtitle: "Exclusivo desta modalidade de Hamburgueria. Configure tipos de pão, ponto da carne, queijos, extras pagos e combos.",
     templateSegment: "hamburgueria",
     highlights: ["Escolha de pão artesanal e ponto da carne", "Camadas de queijo, bacon, molhos e acompanhamentos", "Combos com batata frita e bebida configuráveis"],
     matchKeywords: ["burger", "hambúrguer", "hamburguer", "pão", "carne", "combo"]
   },
   lanchonete: {
-    title: "Montador de Lanche (Pães/Bases, Recheios, Adicionais & Combos)",
+    title: "Montador de Lanche (Pães/Bases, Recheios, Adicionais | Combos)",
     subtitle: "Exclusivo desta modalidade de Lanchonete. Configure montagens rápidas de mistos, baurus, hot-dogs e combos de intervalo.",
     templateSegment: "lanchonete",
     highlights: ["Bases (pão francês, pão de forma, baguete ou brioche)", "Recheios principais, frios e saladas inclusas", "Acompanhamentos e bebidas combinadas"],
@@ -171,7 +171,7 @@ export function AdminSegmentBuilderTab({
 
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <h3 className="mb-3 text-sm font-extrabold text-slate-900">
-            Grupos & Etapas desta Modalidade ({matchingGroups.length})
+            Grupos | Etapas desta Modalidade ({matchingGroups.length})
           </h3>
           {matchingGroups.length === 0 ? (
             <p className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-center text-slate-500">

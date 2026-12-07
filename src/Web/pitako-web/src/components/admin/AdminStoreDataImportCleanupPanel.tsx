@@ -1013,7 +1013,7 @@ export function AdminStoreDataImportCleanupPanel({
       {history.length > 0 && (
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <h3 className="mb-3 flex items-center gap-2 text-sm font-extrabold text-slate-900">
-            <History className="h-4 w-4 text-slate-600" /> Histórico Recente de Importações & Limpezas ({storeTradeName})
+            <History className="h-4 w-4 text-slate-600" /> Histórico Recente de Importações | Limpezas ({storeTradeName})
           </h3>
           <div className="space-y-2 text-xs">
             {history.slice(0, 8).map((h) => (

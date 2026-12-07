@@ -304,7 +304,7 @@ export function AdminInventoryTab({
       {/* Fichas Técnicas */}
       <div className="grid gap-6 lg:grid-cols-3">
         <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2">
-          <h3 className="mb-3 text-base font-extrabold text-slate-900">Fichas Técnicas & Custos Reais ({sheets.length})</h3>
+          <h3 className="mb-3 text-base font-extrabold text-slate-900">Fichas Técnicas | Custos Reais ({sheets.length})</h3>
           {simResult && (
             <div className="mb-3 rounded-xl border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs font-bold text-blue-900">
               Simulação (25% margem líquida): Preço sugerido R$ {simResult.suggestedPrice.toFixed(2)} · Lucro estimado R$ {simResult.grossProfit.toFixed(2)}

@@ -279,7 +279,7 @@ export default function FinancePage() {
     <StoreBrandShell activeSection="/financeiro" wideLayout>
       <StorePageHeader
         icon={<Wallet className="h-6 w-6" />}
-        title="Financeiro, Fluxo de Caixa, DRE & Gateways PCI-Safe"
+        title="Financeiro, Fluxo de Caixa, DRE | Gateways PCI-Safe"
         subtitle="Conformidade PCI: somente token de gateway e 4 últimos dígitos autorizados; PAN completo é bloqueado no backend."
         rightSlot={
           authenticated ? (
@@ -411,7 +411,7 @@ export default function FinancePage() {
         <div className="mt-6 grid gap-6 lg:grid-cols-3">
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-base font-bold text-slate-900">Contas a Pagar & Receber</h2>
+              <h2 className="text-base font-bold text-slate-900">Contas a Pagar | Receber</h2>
               <div className="flex flex-wrap gap-1.5 text-xs">
                 {[
                   { key: "ALL", label: `Todos (${entries.length})` },

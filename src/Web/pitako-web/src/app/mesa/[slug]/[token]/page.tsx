@@ -206,7 +206,7 @@ export default function QrTableSelfServicePage({ params }: { params: { slug: str
                 <span className="inline-block rounded-full bg-indigo-100 px-3 py-1 text-xs font-extrabold text-indigo-800">
                   {theme.tradeName} · Mesa {summary?.tableCode || params.token} · {summary?.tab?.tabCode ? `Comanda ${summary.tab.tabCode}` : "Sem pedido aberto"}
                 </span>
-                <h1 className="mt-1.5 text-lg font-extrabold text-slate-900 sm:text-xl">Cardápio Digital &amp; Pagamento na Mesa</h1>
+                <h1 className="mt-1.5 text-lg font-extrabold text-slate-900 sm:text-xl">Cardápio Digital | Pagamento na Mesa</h1>
               </div>
             </div>
             <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
@@ -296,7 +296,7 @@ export default function QrTableSelfServicePage({ params }: { params: { slug: str
                     onClick={() => setMenuOpen(false)}
                     className="rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-2.5 text-left text-xs font-extrabold text-indigo-800 sm:col-span-2"
                   >
-                    Ir para Conta da Mesa &amp; Pagamento ↓
+                    Ir para Conta da Mesa | Pagamento ↓
                   </a>
                 </div>
               )}

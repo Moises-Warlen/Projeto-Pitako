@@ -1860,7 +1860,7 @@ export default function EntregadorDashboardPage() {
             {activeTab === "history" && (
               <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 text-xs shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h2 className="text-sm font-extrabold text-slate-900">Histórico de Corridas & Ganhos</h2>
+                  <h2 className="text-sm font-extrabold text-slate-900">Histórico de Corridas | Ganhos</h2>
                   <button
                     type="button"
                     onClick={() =>

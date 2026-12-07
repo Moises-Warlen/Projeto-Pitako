@@ -72,7 +72,7 @@ const ACAI_CAT_KIND_LABELS: Record<number, string> = {
   1: "Acompanhamentos Grátis",
   2: "Adicionais Pagos",
   3: "Frutas",
-  4: "Cremes & Coberturas",
+  4: "Cremes | Coberturas",
   5: "Complementos Secos"
 };
 
@@ -280,13 +280,13 @@ export function AdminAcaiTab({
             <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
               <FolderPlus className="h-4 w-4 text-purple-700" /> Categorias de Adicionais do Açaí ({addonCategories.length})
             </h3>
-            <p className="text-[11px] text-slate-500">Crie categorias como Frutas, Acompanhamentos Grátis, Adicionais Pagos, Cremes &amp; Chocolates.</p>
+            <p className="text-[11px] text-slate-500">Crie categorias como Frutas, Acompanhamentos Grátis, Adicionais Pagos, Cremes | Chocolates.</p>
           </div>
           <div className="flex flex-wrap gap-1.5">
             {[
               { name: "Frutas Frescas", kind: "3", isFree: true },
               { name: "Acompanhamentos Grátis", kind: "1", isFree: true },
-              { name: "Cremes & Chocolates", kind: "4", isFree: false },
+              { name: "Cremes | Chocolates", kind: "4", isFree: false },
               { name: "Adicionais Pagos", kind: "2", isFree: false }
             ].map((preset) => (
               <button
@@ -681,7 +681,7 @@ function SpecialFeaturesChecklist({
     <div className="space-y-3 rounded-2xl border border-indigo-200 bg-indigo-50/40 p-3 text-xs">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="flex items-center gap-1.5 font-extrabold text-indigo-950">
-          <Sliders className="h-3.5 w-3.5 text-indigo-600" /> Abas do Menu &amp; Controles de Pedidos ({selectedFeatures.length}/{ALL_STORE_SPECIAL_FEATURE_CODES.length})
+          <Sliders className="h-3.5 w-3.5 text-indigo-600" /> Abas do Menu | Controles de Pedidos ({selectedFeatures.length}/{ALL_STORE_SPECIAL_FEATURE_CODES.length})
         </span>
         {!disabled && (
           <div className="flex items-center gap-2">
@@ -705,7 +705,7 @@ function SpecialFeaturesChecklist({
 
       <div>
         <p className="mb-1.5 text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
-          Abas do Menu Superior &amp; Status da Loja
+          Abas do Menu Superior | Status da Loja
         </p>
         <div className="grid gap-1.5 sm:grid-cols-2">
           {STORE_SPECIAL_NAV_FEATURES.map((f) => (
@@ -732,7 +732,7 @@ function SpecialFeaturesChecklist({
 
       <div>
         <p className="mb-1.5 text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
-          Filtros, Botões &amp; Visões da Aba Pedidos
+          Filtros, Botões | Visões da Aba Pedidos
         </p>
         <div className="grid gap-1.5 sm:grid-cols-2">
           {STORE_SPECIAL_ORDERS_FEATURES.map((f) => (
@@ -1116,7 +1116,7 @@ export function AdminTeamTab({
         <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
-            <Users className="h-4 w-4" /> Equipe & Permissões da Loja ({team.length})
+            <Users className="h-4 w-4" /> Equipe | Permissões da Loja ({team.length})
           </h3>
           <span className="text-[11px] font-semibold text-slate-500">Escolha exatamente quais módulos cada usuário pode acessar</span>
         </div>

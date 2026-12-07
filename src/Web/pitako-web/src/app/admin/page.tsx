@@ -376,17 +376,17 @@ export default function AdminStorePage() {
   const allAdminTabs: Array<{ key: AdminTabKey; label: string; moduleCode: string }> = [
     { key: "catalog", label: "Cardápio", moduleCode: "catalog" },
     { key: "chat", label: "Chat de Clientes", moduleCode: "whatsapp" },
-    { key: "whatsapp", label: "Bot WhatsApp & IA", moduleCode: "whatsapp" },
-    { key: "reports", label: "Relatórios & Motoboys", moduleCode: "reports" },
-    { key: "modifiers", label: "Grupos & Adicionais", moduleCode: "catalog" },
+    { key: "whatsapp", label: "WhatsApp | IA", moduleCode: "whatsapp" },
+    { key: "reports", label: "Relatórios", moduleCode: "reports" },
+    { key: "modifiers", label: "Categoria | Adicionais", moduleCode: "catalog" },
     ...(modalityBuilderTab ? [{ ...modalityBuilderTab, moduleCode: modalityBuilderTab.key === "acai" ? "acai" : "catalog" }] : []),
     { key: "coupons", label: "Cupons", moduleCode: "coupons" },
     { key: "printers", label: "Impressoras", moduleCode: "printing" },
-    { key: "settings", label: "Configurações & PIX", moduleCode: "tenants" },
-    { key: "branding", label: "Visual & Vitrine", moduleCode: "tenants" },
-    { key: "data", label: "Importação & Limpeza", moduleCode: "data_lifecycle" },
+    { key: "settings", label: "Configurações", moduleCode: "tenants" },
+    { key: "branding", label: "Visual", moduleCode: "tenants" },
+    { key: "data", label: "Importação | Limpeza", moduleCode: "data_lifecycle" },
     { key: "security", label: "Segurança / Firewall", moduleCode: "security" },
-    { key: "team", label: "Equipe & Permissões", moduleCode: "security" }
+    { key: "team", label: "Equipe | Permissões", moduleCode: "security" }
   ];
 
   const adminTabs = userAllowedModules

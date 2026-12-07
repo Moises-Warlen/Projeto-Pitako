@@ -277,8 +277,8 @@ export function MasterSaasFinanceTab({
             </h3>
             <div className="grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-4">
               <div className="rounded-lg bg-zinc-950 p-3"><span className="text-zinc-400">Assinaturas / MRR:</span> <strong className="block font-mono text-emerald-300">R$ {overview.dre.grossSubscriptionRevenue.toFixed(2)}</strong></div>
-              <div className="rounded-lg bg-zinc-950 p-3"><span className="text-zinc-400">Impostos &amp; Gateway:</span> <strong className="block font-mono text-rose-300">R$ {(overview.dre.taxesTotal + overview.dre.gatewayFeesTotal).toFixed(2)}</strong></div>
-              <div className="rounded-lg bg-zinc-950 p-3"><span className="text-zinc-400">Cloud, Folha &amp; Marketing:</span> <strong className="block font-mono text-rose-300">R$ {(overview.dre.cloudInfraTotal + overview.dre.payrollTotal + overview.dre.marketingTotal).toFixed(2)}</strong></div>
+              <div className="rounded-lg bg-zinc-950 p-3"><span className="text-zinc-400">Impostos | Gateway:</span> <strong className="block font-mono text-rose-300">R$ {(overview.dre.taxesTotal + overview.dre.gatewayFeesTotal).toFixed(2)}</strong></div>
+              <div className="rounded-lg bg-zinc-950 p-3"><span className="text-zinc-400">Cloud, Folha | Marketing:</span> <strong className="block font-mono text-rose-300">R$ {(overview.dre.cloudInfraTotal + overview.dre.payrollTotal + overview.dre.marketingTotal).toFixed(2)}</strong></div>
               <div className="rounded-lg bg-zinc-950 p-3"><span className="text-zinc-400">Resultado Líquido:</span> <strong className="block font-mono text-white">R$ {overview.dre.netProfit.toFixed(2)}</strong></div>
             </div>
           </section>
@@ -297,7 +297,7 @@ export function MasterSaasFinanceTab({
       <div className="grid gap-6 lg:grid-cols-3">
         <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5 lg:col-span-2">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-base font-semibold text-white">Contas a Receber &amp; Pagar do SaaS</h3>
+            <h3 className="text-base font-semibold text-white">Contas a Receber | Pagar do SaaS</h3>
             <div className="flex flex-wrap gap-2">
               <div className="relative">
                 <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-zinc-500" />
@@ -789,7 +789,7 @@ export function MasterBiAndReportsTab({
                 onClick={() => setChartMode("area")}
                 className={`rounded-md px-2.5 py-1 font-semibold ${chartMode === "area" ? "bg-red-600 text-white" : "text-zinc-400 hover:text-white"}`}
               >
-                Tendência &amp; Área
+                Tendência | Área
               </button>
             </div>
           </div>
@@ -958,7 +958,7 @@ export function MasterBiAndReportsTab({
               <option value="finance_dre">DRE Executivo SaaS</option>
               <option value="cash_flow">Fluxo de Caixa SaaS</option>
               <option value="invoices">Faturas e Mensalidades</option>
-              <option value="customers_portfolio">Carteira de Clientes &amp; Planos</option>
+              <option value="customers_portfolio">Carteira de Clientes | Planos</option>
               <option value="analytics_summary">Indicadores BI (MRR / Churn)</option>
             </select>
             <div className="grid grid-cols-2 gap-2">
@@ -1189,7 +1189,7 @@ export function MasterAuditAndLgpdTab({
         <section className="rounded-xl border border-zinc-800 bg-zinc-900 p-5">
           <h3 className="mb-3 inline-flex items-center gap-2 text-base font-semibold text-white">
             <Activity className="h-4 w-4 text-emerald-400" />
-            <span>Auditoria Financeira &amp; Exportações ({financeLogs.length})</span>
+            <span>Auditoria Financeira | Exportações ({financeLogs.length})</span>
           </h3>
           <div className="max-h-80 space-y-2 overflow-y-auto text-xs">
             {financeLogs.length === 0 ? (

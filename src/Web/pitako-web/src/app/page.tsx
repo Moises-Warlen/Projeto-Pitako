@@ -29,35 +29,35 @@ const PANELS = [
   },
   {
     href: "/pdv",
-    title: "PDV, Caixa & Balança",
+    title: "PDV, Caixa | Balança",
     desc: "Abertura/fechamento de caixa, múltiplos pagamentos, leitura Toledo / contingência e cupom com CNPJ da loja.",
     badge: "Operação Loja",
     icon: Monitor
   },
   {
     href: "/pedidos",
-    title: "Central de Pedidos & Kanban",
+    title: "Central de Pedidos | Kanban",
     desc: "Recebimento em tempo real via SignalR e fluxo Recebido → Preparo → Pronto → Entrega.",
     badge: "Tempo Real",
     icon: Kanban
   },
   {
     href: "/salao",
-    title: "Salão, Mesas & Comandas",
+    title: "Salão, Mesas | Comandas",
     desc: "Setores, mesas com QR token, reservas, transferência de mesas e divisão exata em centavos.",
     badge: "Salão",
     icon: Utensils
   },
   {
     href: "/financeiro",
-    title: "Financeiro, DRE & Gateways PCI",
+    title: "Financeiro, DRE | Gateways PCI",
     desc: "Contas a pagar/receber, fluxo de caixa realizado/projetado, DRE gerencial e conciliação.",
     badge: "Financeiro",
     icon: Wallet
   },
   {
     href: "/loja/acai-demo",
-    title: "Cardápio Digital & Açaíteria",
+    title: "Cardápio Digital | Açaíteria",
     desc: "Vitrine whitelabel com cores exclusivas da loja, montador de açaí e checkout de delivery.",
     badge: "Consumidor Final",
     icon: Smartphone

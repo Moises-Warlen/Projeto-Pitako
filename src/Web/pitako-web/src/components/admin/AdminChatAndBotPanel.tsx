@@ -189,7 +189,7 @@ export interface WhatsAppDashboardDto {
 
 const SEGMENT_LABELS: Record<string, string> = {
   acaiteria: "Açaiteria",
-  adega: "Adega & Bebidas",
+  adega: "Adega | Bebidas",
   pizzaria: "Pizzaria",
   hamburgueria: "Hamburgueria",
   lanchonete: "Lanchonete",
@@ -1608,7 +1608,7 @@ export function AdminWhatsAppBotPanel({
         clearStoreKey
           ? "Chave própria removida! A loja agora usa a IA Global do Pitako."
           : isActive
-            ? "Configuração WhatsApp & IA atualizada!"
+            ? "Configuração WhatsApp | IA atualizada!"
             : "Bot WhatsApp desconectado."
       );
       await load();
@@ -1652,7 +1652,7 @@ export function AdminWhatsAppBotPanel({
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div>
           <h2 className="flex items-center gap-2 text-base font-extrabold text-slate-900">
-            <Bot className="h-5 w-5 text-emerald-600" /> Bot WhatsApp & Atendente Virtual com IA
+            <Bot className="h-5 w-5 text-emerald-600" /> Bot WhatsApp | Atendente Virtual com IA
           </h2>
           <p className="text-xs text-slate-500">
             Atendimento 24h, consulta dinâmica ao cardápio, rastreamento de pedidos e notificações automáticas de status.
@@ -1927,7 +1927,7 @@ export function AdminWhatsAppBotPanel({
             <li>• <strong>Catálogo em Tempo Real:</strong> lê categorias, produtos, variações e adicionais ao vivo.</li>
             <li>• <strong>Ortografia Inteligente:</strong> entende erros de digitação, abreviações e falta de acento naturalmente.</li>
             <li>• <strong>Moderação Neutra (Zero Debate):</strong> responde com educação e firmeza a palavrões, política, racismo ou homofobia sem discutir.</li>
-            <li>• <strong>Rastreio &amp; Vendas:</strong> acompanha pedidos pelo telefone, envia link clicável e auxilia pedidos pelo Zap.</li>
+            <li>• <strong>Rastreio | Vendas:</strong> acompanha pedidos pelo telefone, envia link clicável e auxilia pedidos pelo Zap.</li>
           </ul>
 
           <div className="mt-3">
@@ -1998,7 +1998,7 @@ export function AdminWhatsAppBotPanel({
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
           <div>
             <h3 className="flex items-center gap-2 text-sm font-extrabold text-violet-950">
-              <Brain className="h-5 w-5 text-violet-600" /> Treinar Meu Bot &amp; Base de Conhecimento ({botFaqs.length} regras)
+              <Brain className="h-5 w-5 text-violet-600" /> Treinar Meu Bot | Base de Conhecimento ({botFaqs.length} regras)
             </h3>
             <p className="text-xs text-slate-500">
               Ensine o tom de atendimento, regras da loja (frete, PIX, alergênicos) e respostas automáticas por palavra-chave usadas no Chat e WhatsApp.
@@ -2103,7 +2103,7 @@ export function AdminWhatsAppBotPanel({
                   <option value="Atendente Virtual">Atendente Virtual</option>
                   <option value="Vendedor / Consultor de Cardápio">Vendedor / Consultor</option>
                   <option value="Garçom Digital">Garçom Digital</option>
-                  <option value="Atendente Balcão & Delivery">Balcão & Delivery</option>
+                  <option value="Atendente Balcão & Delivery">Balcão | Delivery</option>
                 </select>
               </label>
               <label className="block font-bold text-slate-700">
@@ -2412,7 +2412,7 @@ export function AdminWhatsAppBotPanel({
 
         <form onSubmit={createCampaign} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <h3 className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-            <Megaphone className="h-4 w-4 text-rose-600" /> Criador de Ofertas & Reengajamento LGPD
+            <Megaphone className="h-4 w-4 text-rose-600" /> Criador de Ofertas | Reengajamento LGPD
           </h3>
           <p className="mt-1 text-xs text-slate-500">
             Dispara somente para clientes que já interagiram com a loja, com opção de descadastro automático (&quot;sair&quot;).
@@ -2468,7 +2468,7 @@ export function AdminWhatsAppBotPanel({
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-extrabold text-slate-900">
-                  📋 Ouvidoria WhatsApp & Chat: Sugestões & Reclamações ({filteredFbs.length} exibidas • {unresolvedCount} não resolvidas)
+                  📋 Ouvidoria WhatsApp | Chat: Sugestões | Reclamações ({filteredFbs.length} exibidas • {unresolvedCount} não resolvidas)
                 </h3>
                 <p className="text-[11px] text-slate-500">
                   Avise o cliente que está em análise (envia mensagem no chat), marque como resolvida ou exclua o registro.

@@ -571,7 +571,7 @@ export default function SelfServiceTotemPage() {
                     style={{ backgroundColor: "var(--store-primary)" }}
                     className="w-full rounded-2xl py-4 text-base font-extrabold text-white shadow disabled:opacity-40"
                   >
-                    {busy ? "Emitindo Senha..." : "Finalizar & Pagar / Senha"}
+                    {busy ? "Emitindo Senha..." : "Finalizar | Pagar / Senha"}
                   </button>
                 </div>
               </aside>

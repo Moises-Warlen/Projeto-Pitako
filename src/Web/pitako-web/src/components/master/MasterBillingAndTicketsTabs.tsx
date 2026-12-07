@@ -382,7 +382,7 @@ export function MasterBillingTab({
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <h2 className="inline-flex items-center gap-2 text-lg font-semibold text-white">
               <CreditCard className="h-5 w-5 text-red-400" />
-              <span>Faturas &amp; Cobranças SaaS ({totalCount})</span>
+              <span>Faturas | Cobranças SaaS ({totalCount})</span>
             </h2>
             <button
               type="button"

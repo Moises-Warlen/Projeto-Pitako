@@ -58,10 +58,10 @@ const CATEGORY_TAG_OPTIONS = [
   { value: "gratis", label: "Grátis / Acompanhamentos" },
   { value: "frutas", label: "Frutas Frescas" },
   { value: "pagos", label: "Adicionais Pagos" },
-  { value: "cremes", label: "Cremes & Chocolates" },
-  { value: "caldas", label: "Caldas & Coberturas" },
+  { value: "cremes", label: "Cremes | Chocolates" },
+  { value: "caldas", label: "Caldas | Coberturas" },
   { value: "complementos", label: "Complementos Secos" },
-  { value: "confeitos", label: "Confeitos & Bombons" },
+  { value: "confeitos", label: "Confeitos | Bombons" },
   { value: "fitness", label: "Linha Fitness" },
   { value: "outros", label: "Outros" }
 ];

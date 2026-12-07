@@ -6,12 +6,12 @@ export interface ModulePermissionOption {
 
 export const SAAS_PERMISSION_MODULES: ModulePermissionOption[] = [
   { code: "master_panel", label: "Visão Geral SaaS", description: "Indicadores executivos e gestão geral do Painel Master" },
-  { code: "tenants", label: "Lojas & Modalidades", description: "Criar, editar e configurar lojas e segmentos" },
-  { code: "finance", label: "Clientes, Planos & Cobrança", description: "Clientes, assinaturas, faturas, inadimplência e planos" },
-  { code: "whatsapp", label: "E-mail SMTP & IA Global", description: "Caixa de saída, servidor SMTP e chave global de IA" },
-  { code: "security", label: "Usuários & Permissões", description: "Gerenciar equipe SaaS e logins/permissões das lojas" },
+  { code: "tenants", label: "Lojas | Modalidades", description: "Criar, editar e configurar lojas e segmentos" },
+  { code: "finance", label: "Clientes, Planos | Cobrança", description: "Clientes, assinaturas, faturas, inadimplência e planos" },
+  { code: "whatsapp", label: "E-mail SMTP | IA Global", description: "Caixa de saída, servidor SMTP e chave global de IA" },
+  { code: "security", label: "Usuários | Permissões", description: "Gerenciar equipe SaaS e logins/permissões das lojas" },
   { code: "reports", label: "Relatórios Globais", description: "Consultas e exportações administrativas SaaS" },
-  { code: "data_lifecycle", label: "Auditoria & Dados", description: "Logs de auditoria, backups e ciclo de vida" }
+  { code: "data_lifecycle", label: "Auditoria | Dados", description: "Logs de auditoria, backups e ciclo de vida" }
 ];
 
 export const SAAS_ROLES: Array<{ code: number; key: string; label: string; defaultModules: string[] }> = [
@@ -23,23 +23,23 @@ export const SAAS_ROLES: Array<{ code: number; key: string; label: string; defau
 ];
 
 export const STORE_PERMISSION_MODULES: ModulePermissionOption[] = [
-  { code: "orders", label: "Pedidos & Kanban", description: "Receber, preparar e concluir pedidos em tempo real" },
-  { code: "catalog", label: "Cardápio & Produtos", description: "Produtos, categorias, preços e fichas técnicas" },
+  { code: "orders", label: "Pedidos | Kanban", description: "Receber, preparar e concluir pedidos em tempo real" },
+  { code: "catalog", label: "Cardápio | Produtos", description: "Produtos, categorias, preços e fichas técnicas" },
   { code: "acai", label: "Montadores (Açaí/Pizza/Burger)", description: "Personalização de tamanhos, itens grátis e adicionais" },
-  { code: "pdv", label: "PDV & Caixa", description: "Abertura/fechamento de caixa e venda no balcão" },
-  { code: "dining_hall", label: "Salão, Mesas QR & Totem", description: "Mapa de mesas, atendimento QR e autoatendimento" },
-  { code: "delivery", label: "Delivery & Motoboys", description: "Frete, despacho automático e mapa de entregadores" },
+  { code: "pdv", label: "PDV | Caixa", description: "Abertura/fechamento de caixa e venda no balcão" },
+  { code: "dining_hall", label: "Salão, Mesas QR | Totem", description: "Mapa de mesas, atendimento QR e autoatendimento" },
+  { code: "delivery", label: "Delivery | Motoboys", description: "Frete, despacho automático e mapa de entregadores" },
   { code: "weighing", label: "Balança por Quilo", description: "Pesagem por quilo e leitura de balança" },
-  { code: "inventory", label: "Estoque & Insumos", description: "Controle de insumos, perdas e fichas de custo" },
-  { code: "coupons", label: "Cupons & Promoções", description: "Criação de cupons e combos promocionais" },
-  { code: "whatsapp", label: "WhatsApp Bot & Chat IA", description: "Atendimento de clientes e funcionário IA" },
+  { code: "inventory", label: "Estoque | Insumos", description: "Controle de insumos, perdas e fichas de custo" },
+  { code: "coupons", label: "Cupons | Promoções", description: "Criação de cupons e combos promocionais" },
+  { code: "whatsapp", label: "WhatsApp Bot | Chat IA", description: "Atendimento de clientes e funcionário IA" },
   { code: "marketplaces", label: "Marketplaces (iFood/MenuDino)", description: "Integrações com plataformas externas e webhook" },
   { code: "printing", label: "Impressoras Térmicas", description: "Impressão de comandas 58mm/80mm" },
   { code: "reports", label: "Relatórios (PDF/Excel/CSV)", description: "Vendas, acertos de motoboy e exportações" },
-  { code: "finance", label: "Financeiro & DRE", description: "Fluxo de caixa, contas e conciliação" },
-  { code: "tenants", label: "Visual, Horários & PIX", description: "Marca da loja, banners, horários e dados fiscais" },
-  { code: "security", label: "Equipe, Usuários & Segurança", description: "Criar logins, editar permissões e ver firewall" },
-  { code: "data_lifecycle", label: "Importação, Limpeza & LGPD", description: "Kit inicial da planilha e limpeza segura" }
+  { code: "finance", label: "Financeiro | DRE", description: "Fluxo de caixa, contas e conciliação" },
+  { code: "tenants", label: "Visual, Horários | PIX", description: "Marca da loja, banners, horários e dados fiscais" },
+  { code: "security", label: "Equipe, Usuários | Segurança", description: "Criar logins, editar permissões e ver firewall" },
+  { code: "data_lifecycle", label: "Importação, Limpeza | LGPD", description: "Kit inicial da planilha e limpeza segura" }
 ];
 
 export const STORE_ROLES: Array<{ code: number; key: string; label: string; defaultModules: string[] }> = [
@@ -52,7 +52,7 @@ export const STORE_ROLES: Array<{ code: number; key: string; label: string; defa
   },
   { code: 3, key: "Cashier", label: "Caixa (PDV)", defaultModules: ["pdv", "orders", "catalog", "acai", "coupons", "weighing", "printing"] },
   { code: 4, key: "Attendant", label: "Atendente", defaultModules: ["orders", "catalog", "acai", "coupons", "whatsapp", "printing"] },
-  { code: 5, key: "Waiter", label: "Garçom (Salão & Mesas)", defaultModules: ["dining_hall", "orders", "catalog", "acai"] },
+  { code: 5, key: "Waiter", label: "Garçom (Salão | Mesas)", defaultModules: ["dining_hall", "orders", "catalog", "acai"] },
   { code: 6, key: "Kitchen", label: "Cozinha (KDS)", defaultModules: ["orders", "printing"] },
   { code: 7, key: "Courier", label: "Entregador / Motoboy", defaultModules: ["delivery", "orders"] },
   { code: 8, key: "Stockist", label: "Estoquista", defaultModules: ["inventory", "catalog", "acai"] },
@@ -95,7 +95,7 @@ export const STORE_SPECIAL_NAV_FEATURES: StoreFeaturePermissionDefinition[] = [
   { code: "nav:pdv", label: "Frente de Caixa", description: "Aba de vendas no balcão (PDV) e histórico", category: "nav" },
   { code: "nav:pedidos", label: "Pedidos", description: "Aba Gestor de Pedidos / Kanban", category: "nav" },
   { code: "nav:salao", label: "Salão", description: "Aba Salão, mesas, comandas e chamados", category: "nav" },
-  { code: "nav:integracoes", label: "Integrações", description: "Aba Integrações & Marketplaces (iFood, 99Food etc.)", category: "nav" },
+  { code: "nav:integracoes", label: "Integrações", description: "Aba Integrações | Marketplaces (iFood, 99Food etc.)", category: "nav" },
   { code: "nav:financeiro", label: "Financeiro", description: "Aba Financeiro, DRE e repasses", category: "nav" },
   { code: "nav:painel_senhas_tv", label: "Painel de Senhas TV", description: "Acesso ao modo TV / Painel de Senhas para chamada", category: "nav" },
   { code: "header:store_status", label: "Status da Loja", description: "Alternar Aberta, Pausada ou Fechada no topo", category: "nav" }

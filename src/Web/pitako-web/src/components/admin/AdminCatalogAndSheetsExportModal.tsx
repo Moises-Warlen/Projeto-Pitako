@@ -399,7 +399,7 @@ export function AdminCatalogAndSheetsExportModal({
 
       const comboBlocks =
         targetCombos.length > 0
-          ? `<div class="cat-banner">Combos &amp; Promoções (${targetCombos.length})</div>` +
+          ? `<div class="cat-banner">Combos | Promoções (${targetCombos.length})</div>` +
             targetCombos
               .map((c, idx) => {
                 const info = computeComboSummary(c);
@@ -513,7 +513,7 @@ export function AdminCatalogAndSheetsExportModal({
           return `<tr style="background:#fffbeb;">
             <td align="center" valign="middle">${imgHtml}</td>
             <td><strong>COMBO: ${escHtml(c.name)}</strong></td>
-            <td>Combos &amp; Promoções</td>
+            <td>Combos | Promoções</td>
             <td>${escHtml(c.description || "")}</td>
             <td>Soma avulso: ${fmtMoney(info.originalSum)} (-${info.discountPct}%)</td>
             <td>${fmtMoney(c.comboPrice)}</td>
@@ -579,7 +579,7 @@ export function AdminCatalogAndSheetsExportModal({
     ${resolvedLogo ? `<img src="${escHtml(resolvedLogo)}" class="logo" />` : ""}
     <div>
       <div style="font-size:20px;font-weight:bold;">${escHtml(storeTradeName)} · Catálogo Completo</div>
-      <div style="font-size:12px;opacity:0.95;">${escHtml(slogan || "Cardápio Digital & Delivery Oficial")}</div>
+      <div style="font-size:12px;opacity:0.95;">${escHtml(slogan || "Cardápio Digital | Delivery Oficial")}</div>
       <div style="font-size:10px;opacity:0.85;margin-top:3px;">
         ${formattedCnpj ? `CNPJ ${escHtml(formattedCnpj)} • ` : ""}
         ${storeAddress ? `${escHtml(storeAddress)} • ` : ""}
@@ -675,7 +675,7 @@ export function AdminCatalogAndSheetsExportModal({
           <div className="flex items-center gap-2">
             <FileSpreadsheet className="h-5 w-5 text-emerald-600" />
             <div>
-              <h2 className="text-base font-extrabold text-slate-900">Exportar Fichas Técnicas &amp; Catálogo Completo</h2>
+              <h2 className="text-base font-extrabold text-slate-900">Exportar Fichas Técnicas | Catálogo Completo</h2>
               <p className="text-xs text-slate-500">
                 {storeTradeName} • {products.length} produtos, {techSheets.length} fichas e {combos.length} combos com fotos
               </p>
@@ -839,7 +839,7 @@ export function AdminCatalogAndSheetsExportModal({
             <div className="space-y-4">
               <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 text-slate-800 space-y-2">
                 <p className="flex items-center gap-1.5 text-sm font-extrabold text-amber-950">
-                  <Sparkles className="h-4 w-4 text-amber-600" /> Catálogo Profissional Completo em PDF (com Fotos &amp; QR Code)
+                  <Sparkles className="h-4 w-4 text-amber-600" /> Catálogo Profissional Completo em PDF (com Fotos | QR Code)
                 </p>
                 <p>
                   Gera um catálogo completo pronto para imprimir ou enviar para clientes no WhatsApp: capa com logo da loja, endereço, WhatsApp, <strong>QR Code direto para /loja/{slug}</strong>, todas as categorias na ordem da vitrine, fotos dos produtos, tamanhos/variações, opcionais e seção de Combos Especiais.
@@ -861,7 +861,7 @@ export function AdminCatalogAndSheetsExportModal({
                   onClick={() => void handleExportExcelWithPhotos()}
                   className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-3 text-xs font-extrabold text-white shadow-sm hover:bg-emerald-700 disabled:opacity-50"
                 >
-                  <FileSpreadsheet className="h-4 w-4" /> Exportar Catálogo &amp; Custos para Excel (.xls)
+                  <FileSpreadsheet className="h-4 w-4" /> Exportar Catálogo | Custos para Excel (.xls)
                 </button>
               </div>
             </div>

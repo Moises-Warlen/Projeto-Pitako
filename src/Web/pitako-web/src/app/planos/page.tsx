@@ -40,7 +40,7 @@ const PITAKO_SHOWCASE_MODULES = [
   },
   {
     icon: CreditCard,
-    title: "Pagamentos Online & Parcelamento 12x",
+    title: "Pagamentos Online | Parcelamento 12x",
     badge: "PIX + Cartão",
     desc: "Receba via PIX QR Code instantâneo, Cartão de Crédito Online em até 12x, Cartão de Débito Online, Maquininha ou Dinheiro com troco."
   },
@@ -58,49 +58,49 @@ const PITAKO_SHOWCASE_MODULES = [
   },
   {
     icon: Truck,
-    title: "Delivery, App Motoboy GPS & Hub Logístico",
+    title: "Delivery, App Motoboy GPS | Hub Logístico",
     badge: "Logística Completa",
     desc: "Despacho inteligente para entregadores, rastreamento em tempo real no mapa, link de acompanhamento pro cliente e acerto financeiro automático."
   },
   {
     icon: Tablet,
-    title: "Totem Touch & Mesas via QR Code",
+    title: "Totem Touch | Mesas via QR Code",
     badge: "Autoatendimento",
     desc: "Totem full-screen com senha no painel e pagamento integrado, além de cardápio na mesa com QR Code e chamada de garçom ou conta."
   },
   {
     icon: Monitor,
-    title: "PDV, Caixa & Balança por Quilo",
+    title: "PDV, Caixa | Balança por Quilo",
     badge: "Balcão Ágil",
     desc: "Abertura e fechamento cego de caixa, sangria/suprimento, leitura de balança Toledo com tara e impressão térmica 58mm/80mm."
   },
   {
     icon: Kanban,
-    title: "Central de Pedidos & Cozinha em Tempo Real",
+    title: "Central de Pedidos | Cozinha em Tempo Real",
     badge: "SignalR Ao Vivo",
     desc: "Kanban em tempo real (Recebido → Preparo → Pronto → Em Rota → Entregue) com alertas sonoros e integração MenuDino, iFood, 99Food e Webhook próprio."
   },
   {
     icon: FileSpreadsheet,
-    title: "Estoque, Perdas & Relatórios PDF/Excel",
-    badge: "Custos & Margem",
+    title: "Estoque, Perdas | Relatórios PDF/Excel",
+    badge: "Custos | Margem",
     desc: "Baixa automática de insumos por ficha técnica ou tamanho, registro de perdas e relatórios executivos prontos em PDF, Excel e CSV."
   },
   {
     icon: Wallet,
-    title: "Financeiro Completo & DRE Gerencial",
+    title: "Financeiro Completo | DRE Gerencial",
     badge: "Fluxo de Caixa",
     desc: "Contas a pagar e receber, conciliação de taxas e gateways, fluxo de caixa diário e DRE automática da operação."
   },
   {
     icon: Users,
-    title: "Multi-Usuários & Permissões Granulares",
+    title: "Multi-Usuários | Permissões Granulares",
     badge: "SaaS + Lojas",
     desc: "Crie logins Admin ou operacionais escolhendo exatamente quais módulos cada usuário pode acessar, com recuperação de senha por e-mail."
   },
   {
     icon: ShieldCheck,
-    title: "Segurança Multi-Tenant & LGPD",
+    title: "Segurança Multi-Tenant | LGPD",
     badge: "PostgreSQL RLS",
     desc: "Isolamento rigoroso por loja, proteção contra força bruta, trilha de auditoria e backup/migração sem perda de dados."
   }
@@ -143,7 +143,7 @@ const SHOWCASE_PLANS = [
       "Monitoramento de entregador + App Motoboy",
       "Despacho Automático + Controle de Taxas por distância",
       "PDV, Balança por Quilo, Impressão 58/80mm e DRE",
-      "Relatórios & Dashboards + Escalas e Diárias",
+      "Relatórios | Dashboards + Escalas e Diárias",
       "Usuários ilimitados com permissões granulares"
     ]
   },
@@ -159,10 +159,10 @@ const SHOWCASE_PLANS = [
     ctaLabel: "Contratar Central",
     highlights: [
       "Tudo do plano Profissional liberado",
-      "Multi estabelecimentos & Painel Unificado",
+      "Multi estabelecimentos | Painel Unificado",
       "Bot WhatsApp QR Code + Funcionário IA (Cardápio)",
       "Totem Autoatendimento Touch + Mesas QR Code",
-      "Integrações MenuDino, iFood, 99Food & Webhook Próprio",
+      "Integrações MenuDino, iFood, 99Food | Webhook Próprio",
       "Hub Logístico + Mapa de Calor + Roteirizador",
       "API de integração, Webhooks e Suporte Prioritário",
       "Importação completa por planilha Excel (12 segmentos)"
@@ -226,7 +226,7 @@ export default function PlanosShowcasePage() {
           </Link>
 
           <nav className="flex flex-wrap items-center gap-4 text-xs font-bold sm:text-sm">
-            <a href="#modulos" className="hover:underline">Funcionalidades & Módulos</a>
+            <a href="#modulos" className="hover:underline">Funcionalidades | Módulos</a>
             <a href="#planos" className="hover:underline">Planos</a>
             <Link href="/loja/acai-demo" className="hover:underline">Ver Demonstração</Link>
             <Link href="/login" className="rounded-full bg-white px-4 py-1.5 text-xs font-extrabold text-[#ed0015] shadow-sm hover:bg-[#fff0f2]">
@@ -240,7 +240,7 @@ export default function PlanosShowcasePage() {
       <section className="bg-gradient-to-b from-[#fff0f2] via-white to-white px-4 py-12 sm:py-16">
         <div className="mx-auto max-w-6xl text-center">
           <span className="inline-block rounded-full bg-[#ffe0e3] px-4 py-1 text-xs font-extrabold uppercase tracking-wider text-[#ed0015]">
-            Plataforma Completa para Delivery & Food Service
+            Plataforma Completa para Delivery | Food Service
           </span>
           <h1 className="mx-auto mt-4 max-w-4xl text-3xl font-black tracking-tight text-[#11121d] sm:text-5xl">
             Tudo que seu negócio precisa em uma{" "}

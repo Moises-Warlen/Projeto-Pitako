@@ -141,7 +141,7 @@ export function AdminBrandingAndStoreTab({
 
         {/* Cores, Logo, Banner e Anúncio */}
         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-3 text-xs">
-          <h3 className="text-base font-extrabold text-slate-900">Identidade Visual & Banners Whitelabel</h3>
+          <h3 className="text-base font-extrabold text-slate-900">Identidade Visual | Banners Whitelabel</h3>
           <input value={slogan} onChange={(e) => setSlogan(e.target.value)} placeholder="Slogan da loja" className="w-full rounded-xl border px-3 py-2 text-sm" />
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
             <div className="flex flex-wrap items-center gap-3">
@@ -250,7 +250,7 @@ export function AdminBrandingAndStoreTab({
             <Eye className="h-4 w-4" /> {previewOpen ? "Ocultar Prévia" : "Pré-visualizar Cardápio"}
           </button>
           <button type="button" onClick={() => saveDraftAndPublish(true)} style={{ backgroundColor: "var(--store-primary)" }} className="rounded-xl px-5 py-2.5 text-xs font-bold text-white shadow">
-            Publicar Visual & Horários
+            Publicar Visual | Horários
           </button>
         </div>
 

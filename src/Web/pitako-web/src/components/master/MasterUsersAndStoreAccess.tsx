@@ -516,7 +516,7 @@ export function MasterStoreUsersModal({
         <div className="mb-4 flex items-center justify-between border-b border-zinc-800 pb-3">
           <div>
             <h2 className="text-lg font-bold text-white">
-              Usuários & Permissões · {store.tradeName}
+              Usuários | Permissões · {store.tradeName}
             </h2>
             <p className="text-xs text-zinc-400">
               Crie usuários Administradores ou operacionais escolhendo as permissões exatas · Portal: <code>/portal/{store.slug}</code>

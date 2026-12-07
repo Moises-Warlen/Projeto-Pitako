@@ -699,7 +699,7 @@ export default function StoreMarketplacesPage() {
     <StoreBrandShell activeSection="/integracoes" wideLayout>
       <StorePageHeader
         icon={<PlugZap className="h-6 w-6" />}
-        title="Integrações & Marketplaces da Loja"
+        title="Integrações | Marketplaces da Loja"
         subtitle="Credenciais cifradas (AES-GCM), vinculações iFood, 99Food, Rappi, Aiqfome, Delivery Much, Keeta, Food To Save, MenuDino e Delivery Próprio com entrada direta no Kanban."
         badge={
           overview?.storeTradeName ? (
@@ -758,7 +758,7 @@ export default function StoreMarketplacesPage() {
           <div className="mb-6 space-y-3 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-4 text-xs text-indigo-950">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <div className="font-bold">Endpoints Webhook desta Loja ({overview?.storeSlug}) &amp; iFood Oficial</div>
+                <div className="font-bold">Endpoints Webhook desta Loja ({overview?.storeSlug}) | iFood Oficial</div>
                 <p className="mt-0.5 text-indigo-800">
                   Suporta <strong>iFood (Aplicativo Centralizado / Loja de Teste / Produção com KEEPALIVE + Polling)</strong>, 99Food, Rappi, MenuDino e site próprio.
                 </p>
@@ -820,7 +820,7 @@ export default function StoreMarketplacesPage() {
                 disabled={ifoodBusy}
                 className="rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white hover:bg-slate-800 disabled:opacity-60"
               >
-                {ifoodBusy ? "Validando..." : "Validar & Vincular"}
+                {ifoodBusy ? "Validando..." : "Validar | Vincular"}
               </button>
             </form>
 
@@ -1380,7 +1380,7 @@ export default function StoreMarketplacesPage() {
 
             {/* Step 2: Store Bindings + Test Order Ingestion */}
             <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-7">
-              <h2 className="mb-3 text-base font-extrabold text-slate-900">2. Lojas Vinculadas & Entrada ao Vivo no Kanban</h2>
+              <h2 className="mb-3 text-base font-extrabold text-slate-900">2. Lojas Vinculadas | Entrada ao Vivo no Kanban</h2>
               <form onSubmit={handleBindStore} className="grid gap-2.5 rounded-xl bg-slate-50 p-3.5 text-xs sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block font-semibold text-slate-700">Conta Parceira</label>
@@ -1596,7 +1596,7 @@ export default function StoreMarketplacesPage() {
 
             <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
               <h2 className="mb-3 text-base font-extrabold text-slate-900">
-                4. Eventos Recebidos & Webhooks ({overview?.inboundEvents.length ?? 0})
+                4. Eventos Recebidos | Webhooks ({overview?.inboundEvents.length ?? 0})
               </h2>
               {(overview?.inboundEvents ?? []).length === 0 ? (
                 <p className="text-xs text-slate-500">

@@ -876,7 +876,7 @@ export default function PublicStorefrontPage() {
             <div className="flex flex-col justify-between gap-6 md:flex-row md:items-center">
               <div className="max-w-2xl space-y-3">
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-white/95">
-                  <Sparkles className="h-3.5 w-3.5" /> {isAcaiStore ? "Cardápio Digital & Delivery" : "Peça Online Direto com a Loja"}
+                  <Sparkles className="h-3.5 w-3.5" /> {isAcaiStore ? "Cardápio Digital | Delivery" : "Peça Online Direto com a Loja"}
                 </span>
                 <h2 className="text-2xl font-black leading-tight sm:text-3xl">
                   {isAcaiStore

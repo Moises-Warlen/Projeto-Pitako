@@ -160,8 +160,8 @@ function getSegmentLabels(segmentCode?: string): SegmentLabels {
   const seg = (segmentCode || "acaiteria").toLowerCase();
   if (seg === "pizzaria") {
     return {
-      freeTitle: "Sabores & Massas Disponíveis para esta Pizza:",
-      extrasTitle: "Habilitar Bordas Recheadas & Adicionais neste Produto",
+      freeTitle: "Sabores | Massas Disponíveis para esta Pizza:",
+      extrasTitle: "Habilitar Bordas Recheadas | Adicionais neste Produto",
       sizesTitle: "Tamanhos, Fatias, Sabores Inclusos e Custos de Insumo",
       sizesHint: "Defina tamanhos (ex: Broto 4 fatias, Grande 8 fatias). Controle preço, custo estimado, limite de sabores e adicionais por tamanho.",
       allowanceLabel: "Sabores Inclusos",
@@ -172,8 +172,8 @@ function getSegmentLabels(segmentCode?: string): SegmentLabels {
   }
   if (seg === "hamburgueria") {
     return {
-      freeTitle: "Pães, Pontos, Molhos & Saladas Disponíveis:",
-      extrasTitle: "Habilitar Carnes Extras, Queijos & Adicionais Pagos",
+      freeTitle: "Pães, Pontos, Molhos | Saladas Disponíveis:",
+      extrasTitle: "Habilitar Carnes Extras, Queijos | Adicionais Pagos",
       sizesTitle: "Versões, Combos, Inclusos e Custos de Insumo",
       sizesHint: "Defina versões/tamanhos (ex: Tradicional, Duplo, Combo c/ Fritas + Refri), itens inclusos, preço de venda e custo CMV.",
       allowanceLabel: "Itens Inclusos",
@@ -184,7 +184,7 @@ function getSegmentLabels(segmentCode?: string): SegmentLabels {
   }
   if (seg === "restaurante" || seg === "lanchonete" || seg === "pastelaria" || seg === "padaria" || seg === "doceria" || seg === "adega") {
     return {
-      freeTitle: "Acompanhamentos, Sabores & Opções Inclusas:",
+      freeTitle: "Acompanhamentos, Sabores | Opções Inclusas:",
       extrasTitle: "Habilitar Adicionais Extras Pagos neste Produto",
       sizesTitle: "Tamanhos, Porções, Inclusos e Custos de Insumo",
       sizesHint: "Configure porções/tamanhos (ex: P, M, G, Individual, Família), quantidade inclusa grátis, preço e custo real de preparo.",
@@ -721,9 +721,9 @@ export function AdminProductFullModal({
 
   const tabs: Array<{ id: ProductTabId; label: string; icon: React.ReactNode }> = [
     { id: "basic", label: "1. Dados Básicos", icon: <Layers className="h-3.5 w-3.5" /> },
-    { id: "pricing", label: "2. Preço & Estoque", icon: <PackageCheck className="h-3.5 w-3.5" /> },
+    { id: "pricing", label: "2. Preço | Estoque", icon: <PackageCheck className="h-3.5 w-3.5" /> },
     { id: "variations", label: `3. Tamanhos (${sizes.length})`, icon: <Sliders className="h-3.5 w-3.5" /> },
-    { id: "modifiers", label: "4. Complementos & Selos", icon: <Tag className="h-3.5 w-3.5" /> },
+    { id: "modifiers", label: "4. Complementos | Selos", icon: <Tag className="h-3.5 w-3.5" /> },
     { id: "schedule", label: "5. Disponibilidade", icon: <CalendarClock className="h-3.5 w-3.5" /> }
   ];
 
@@ -901,7 +901,7 @@ export function AdminProductFullModal({
           {activeTab === "pricing" && (
             <div className="space-y-4">
               <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
-                <p className="font-extrabold text-slate-900">Precificação & Promoção Direta (&quot;De / Por&quot;)</p>
+                <p className="font-extrabold text-slate-900">Precificação | Promoção Direta (&quot;De / Por&quot;)</p>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div>
                     <label className="font-bold text-slate-700">
@@ -1255,7 +1255,7 @@ export function AdminProductFullModal({
             <div className="space-y-4">
               {/* Classificação Serve X Pessoas + Selos Dietéticos */}
               <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-3">
-                <p className="font-extrabold text-slate-900">Classificação & Selos Informativos (iFood)</p>
+                <p className="font-extrabold text-slate-900">Classificação | Selos Informativos (iFood)</p>
                 <div>
                   <label className="font-bold text-slate-700">Serve quantas pessoas?</label>
                   <div className="mt-1.5 flex flex-wrap gap-1.5">

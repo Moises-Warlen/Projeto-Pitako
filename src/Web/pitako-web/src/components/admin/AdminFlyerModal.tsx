@@ -150,7 +150,7 @@ export function AdminFlyerModal({
 
       ctx.fillStyle = accentColorHex || "#F59E0B";
       ctx.font = "bold 22px system-ui, -apple-system, sans-serif";
-      ctx.fillText((slogan || "Cardápio Digital & Delivery Próprio").slice(0, 56), titleX, 148);
+      ctx.fillText((slogan || "Cardápio Digital | Delivery Próprio").slice(0, 56), titleX, 148);
 
       ctx.fillStyle = "rgba(255,255,255,0.88)";
       ctx.font = "18px system-ui, -apple-system, sans-serif";
@@ -352,7 +352,7 @@ export function AdminFlyerModal({
             ${safeLogo ? `<img src="${esc(safeLogo)}" class="logo" alt="${esc(storeTradeName)}" />` : ""}
             <div>
               <h1 class="title">${esc(storeTradeName)}</h1>
-              <div class="slogan">${esc(slogan || "Cardápio Digital & Delivery Próprio")}</div>
+              <div class="slogan">${esc(slogan || "Cardápio Digital | Delivery Próprio")}</div>
               <div class="contact">${esc([storeAddress, whatsAppNumber ? `WhatsApp: ${whatsAppNumber}` : "", instagramHandle].filter(Boolean).join(" · "))}</div>
             </div>
           </div>
@@ -438,7 +438,7 @@ export function AdminFlyerModal({
                 <div>
                   <h1 className="text-2xl font-black tracking-tight">{storeTradeName}</h1>
                   <p style={{ color: accentColorHex }} className="text-xs font-extrabold uppercase tracking-wider">
-                    {slogan || "Cardápio Digital & Delivery Próprio"}
+                    {slogan || "Cardápio Digital | Delivery Próprio"}
                   </p>
                   {(storeAddress || whatsAppNumber || instagramHandle) && (
                     <p className="mt-1 text-[11px] text-white/85">

@@ -287,7 +287,7 @@ export function AdminReportsAndSettlementPanel({
     if (subTab === "sales") {
       bodyHtml = `
         ${reportHeaderHtml}
-        <h1>Relatório Gerencial de Faturamento & Vendas</h1>
+        <h1>Relatório Gerencial de Faturamento | Vendas</h1>
         <p class="sub">Estabelecimento: <strong>${esc(storeTradeName)}</strong> · Período analisado: <strong>${esc(periodLabel)}</strong></p>
         <div class="kpis">
           <div class="kpi"><span>Faturamento Líquido</span><strong>${esc(fmtBrl(k?.netRevenue ?? 0))}</strong><small>${k?.validOrderCount ?? 0} pedidos</small></div>
@@ -326,7 +326,7 @@ export function AdminReportsAndSettlementPanel({
 
       bodyHtml = `
         ${reportHeaderHtml}
-        <h1>Relatório de Entregas & Acerto de Motoboys</h1>
+        <h1>Relatório de Entregas | Acerto de Motoboys</h1>
         <p class="sub">Estabelecimento: <strong>${esc(storeTradeName)}</strong> · Período: <strong>${esc(periodLabel)}</strong> · Entregador: <strong>${esc(selectedCourier ? selectedCourier.fullName : "Todos os Motoqueiros")}</strong> · Status: <strong>${esc(runStatus || "Todos")}</strong></p>
         <div class="kpis">
           <div class="kpi"><span>Total de Entregas</span><strong>${s?.totalDeliveries ?? 0}</strong></div>
@@ -392,7 +392,7 @@ export function AdminReportsAndSettlementPanel({
                 subTab === "sales" ? "" : "border border-slate-200 text-slate-700 hover:bg-slate-50"
               }`}
             >
-              <BarChart3 className="h-4 w-4" /> Faturamento & Vendas Gerais
+              <BarChart3 className="h-4 w-4" /> Faturamento | Vendas Gerais
             </button>
             <button
               type="button"
@@ -402,7 +402,7 @@ export function AdminReportsAndSettlementPanel({
                 subTab === "settlement" ? "" : "border border-slate-200 text-slate-700 hover:bg-slate-50"
               }`}
             >
-              <Bike className="h-4 w-4" /> Relatório de Entregas & Motoboys
+              <Bike className="h-4 w-4" /> Relatório de Entregas | Motoboys
             </button>
           </div>
 
@@ -572,7 +572,7 @@ export function AdminReportsAndSettlementPanel({
           )}
           <div>
             <h1 className="text-lg font-extrabold text-slate-900">
-              {subTab === "sales" ? "Relatório Gerencial de Vendas" : "Acerto de Entregas & Motoboys"}
+              {subTab === "sales" ? "Relatório Gerencial de Vendas" : "Acerto de Entregas | Motoboys"}
             </h1>
             <p className="text-xs text-slate-600">
               {storeTradeName} {formattedCnpj ? `· CNPJ ${formattedCnpj} ` : ""}· Período: {periodLabel}
@@ -733,7 +733,7 @@ export function AdminReportsAndSettlementPanel({
                 />
               )}
               <div>
-                <h3 className="text-base font-extrabold text-slate-900">Relatório de Entregas & Acerto de Motoboys</h3>
+                <h3 className="text-base font-extrabold text-slate-900">Relatório de Entregas | Acerto de Motoboys</h3>
                 <p className="text-xs text-slate-500">{storeTradeName} · Acompanhe total de corridas, KM percorrido, dinheiro recebido e folha de assinatura.</p>
               </div>
             </div>

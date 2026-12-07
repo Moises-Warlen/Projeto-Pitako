@@ -2583,7 +2583,7 @@ export default function PdvPage() {
               <CreditCard className="h-4 w-4" />
               {finalizingSale
                 ? "Finalizando venda..."
-                : "Finalizar Venda & Emitir Cupom Não Fiscal (F12)"}
+                : "Finalizar Venda | Emitir Cupom Não Fiscal (F12)"}
             </button>
             {paymentSummary.blockReason && (
               <p
@@ -3582,7 +3582,7 @@ export default function PdvPage() {
                   { id: "supply", label: "Suprimento" },
                   { id: "change", label: "Fundo de Troco" },
                   { id: "withdrawal", label: "Sangria" },
-                  { id: "close", label: "Fechar Caixa & Conferir" },
+                  { id: "close", label: "Fechar Caixa | Conferir" },
                 ] as const
               ).map((t) => (
                 <button
@@ -3852,7 +3852,7 @@ export default function PdvPage() {
                       onClick={() => void handleCloseSession()}
                       className="rounded-xl bg-[#2E1065] px-5 py-2.5 font-extrabold text-white shadow-sm hover:bg-violet-900"
                     >
-                      Fechar Caixa & Conferir
+                      Fechar Caixa | Conferir
                     </button>
                   </div>
                 </div>
