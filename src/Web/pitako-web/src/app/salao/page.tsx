@@ -592,7 +592,7 @@ export default function DiningHallPage() {
     <StoreBrandShell activeSection="/salao" wideLayout hideTopHeader={isDetached}>
       <StorePageHeader
         icon={<UtensilsCrossed className="h-6 w-6" />}
-        title="Salão, Mesas, Comandas."
+        title="Mesas | Comandas"
         subtitle="Reservas sem conflito, transferência de mesas, divisão exata em centavos e autoatendimento por QR Code."
         rightSlot={
           <div className="flex flex-wrap items-center gap-2">
@@ -618,7 +618,7 @@ export default function DiningHallPage() {
               style={{ backgroundColor: "var(--store-primary)" }}
               className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-white shadow-sm"
             >
-              <RefreshCw className="h-3.5 w-3.5" /> Atualizar Salão
+              <RefreshCw className="h-3.5 w-3.5" /> Atualizar Mesas
             </button>
           </div>
         }

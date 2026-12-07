@@ -94,7 +94,7 @@ export const STORE_SPECIAL_NAV_FEATURES: StoreFeaturePermissionDefinition[] = [
   { code: "nav:admin", label: "Painel Loja", description: "Aba principal de gestão, cardápio e configurações", category: "nav" },
   { code: "nav:pdv", label: "Frente de Caixa", description: "Aba de vendas no balcão (PDV) e histórico", category: "nav" },
   { code: "nav:pedidos", label: "Pedidos", description: "Aba Gestor de Pedidos / Kanban", category: "nav" },
-  { code: "nav:salao", label: "Salão", description: "Aba Salão, mesas, comandas e chamados", category: "nav" },
+  { code: "nav:salao", label: "Mesas | Comandas", description: "Aba Mesas | Comandas e chamados", category: "nav" },
   { code: "nav:integracoes", label: "Integrações", description: "Aba Integrações | Marketplaces (iFood, 99Food etc.)", category: "nav" },
   { code: "nav:financeiro", label: "Financeiro", description: "Aba Financeiro, DRE e repasses", category: "nav" },
   { code: "nav:painel_senhas_tv", label: "Painel de Senhas TV", description: "Acesso ao modo TV / Painel de Senhas para chamada", category: "nav" },

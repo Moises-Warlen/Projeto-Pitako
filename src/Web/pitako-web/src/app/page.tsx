@@ -43,9 +43,9 @@ const PANELS = [
   },
   {
     href: "/salao",
-    title: "Salão, Mesas | Comandas",
+    title: "Mesas | Comandas",
     desc: "Setores, mesas com QR token, reservas, transferência de mesas e divisão exata em centavos.",
-    badge: "Salão",
+    badge: "Mesas | Comandas",
     icon: Utensils
   },
   {

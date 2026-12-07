@@ -385,7 +385,7 @@ export default function AdminStorePage() {
     { key: "settings", label: "Configurações", moduleCode: "tenants" },
     { key: "branding", label: "Visual", moduleCode: "tenants" },
     { key: "data", label: "Importação | Limpeza", moduleCode: "data_lifecycle" },
-    { key: "security", label: "Segurança / Firewall", moduleCode: "security" },
+    { key: "security", label: "Logs", moduleCode: "security" },
     { key: "team", label: "Equipe | Permissões", moduleCode: "security" }
   ];
 

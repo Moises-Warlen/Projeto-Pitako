@@ -811,7 +811,7 @@ export function StoreBrandShell({
     },
     {
       href: "/salao",
-      label: "Salão",
+      label: "Mesas | Comandas",
       featureCode: "nav:salao",
       requiredAny: ["dining_hall"],
       detachHref: "/salao?detached=1"
