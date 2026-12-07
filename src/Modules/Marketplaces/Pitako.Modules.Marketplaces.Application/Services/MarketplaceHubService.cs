@@ -180,6 +180,26 @@ public sealed class MarketplaceHubService
         return Result.Success();
     }
 
+    public async Task<Result<MarketplaceStoreBinding>> UpdateStoreBindingAutoAcceptAsync(
+        User actor,
+        Guid storeBindingId,
+        bool autoAcceptOrders,
+        CancellationToken cancellationToken = default)
+    {
+        var guard = ValidateActor(actor, PermissionAction.Edit);
+        if (guard.IsFailure)
+            return Result.Failure<MarketplaceStoreBinding>(guard.Error);
+
+        var binding = await _bindingRepo.FindByIdAsync(storeBindingId, cancellationToken);
+        if (binding is null)
+            return Result.Failure<MarketplaceStoreBinding>(Error.NotFound("Marketplace.StoreBindingNotFound", "Vínculo de loja externa não encontrado."));
+
+        TenantGuard.EnsureOwnership(_tenantContext, binding);
+        binding.SetAutoAccept(autoAcceptOrders);
+        await _bindingRepo.SaveChangesAsync(cancellationToken);
+        return Result.Success(binding);
+    }
+
     public async Task<Result> RemovePartnerAccountAsync(
         User actor,
         Guid partnerAccountId,

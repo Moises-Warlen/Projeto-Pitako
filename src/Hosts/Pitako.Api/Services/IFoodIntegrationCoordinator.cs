@@ -655,7 +655,10 @@ public sealed class IFoodIntegrationCoordinator(
 
             await TryEnqueueAutoPrintForLocalAgentAsync(binding.TenantId, order, ct);
 
-            if (binding.AutoAcceptOrders && Guid.TryParse(clientId, out _) && !string.IsNullOrWhiteSpace(clientSecret) && !string.IsNullOrWhiteSpace(canonicalPayload.ExternalOrderId))
+            if ((order.Status is OrderStatus.Accepted or OrderStatus.InPreparation || binding.AutoAcceptOrders) &&
+                Guid.TryParse(clientId, out _) &&
+                !string.IsNullOrWhiteSpace(clientSecret) &&
+                !string.IsNullOrWhiteSpace(canonicalPayload.ExternalOrderId))
             {
                 var confirmRes = await ifoodClient.ExecuteOrderStatusTransitionAsync(
                     clientId, clientSecret, canonicalPayload.ExternalOrderId, "confirm", null, ct);

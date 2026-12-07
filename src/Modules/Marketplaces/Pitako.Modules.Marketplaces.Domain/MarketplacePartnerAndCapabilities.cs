@@ -290,6 +290,11 @@ public sealed class MarketplaceStoreBinding : TenantScopedAggregateRoot
         LastError = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
     }
 
+    public void SetAutoAccept(bool enabled)
+    {
+        AutoAcceptOrders = enabled;
+    }
+
     public void Reconnect(DateTimeOffset utcNow)
     {
         Status = MarketplaceBindingStatus.Connected;

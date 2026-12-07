@@ -301,7 +301,89 @@ public sealed class IFoodGlobalInheritanceAndWebhookTests : IAsyncLifetime
         using var rebindReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/marketplaces/ifood/bind-by-merchant-id");
         rebindReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", store1Token);
         rebindReq.Content = JsonContent.Create(new { merchantId = merchantUuid, externalStoreName = "Loja Preexistente iFood", autoAcceptOrders = false });
-        Assert.Equal(HttpStatusCode.Created, (await client.SendAsync(rebindReq)).StatusCode);
+        var rebindRes = await client.SendAsync(rebindReq);
+        Assert.Equal(HttpStatusCode.Created, rebindRes.StatusCode);
+        var reboundId = (await rebindRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        // 7. Alternar Aceite Automático no vínculo (PATCH) e na chave geral do Kanban (/pedidos)
+        using var patchAaReq = new HttpRequestMessage(HttpMethod.Patch, $"/api/v1/marketplaces/bindings/{reboundId}/auto-accept");
+        patchAaReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", store1Token);
+        patchAaReq.Content = JsonContent.Create(new { autoAcceptOrders = true });
+        var patchAaRes = await client.SendAsync(patchAaReq);
+        Assert.Equal(HttpStatusCode.OK, patchAaRes.StatusCode);
+        Assert.True((await patchAaRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("autoAcceptOrders").GetBoolean());
+
+        // Chave Kanban da Explosão Açaí começa OFF (Received), vira ON -> InPreparation
+        using var getAaReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/orders/auto-accept-setting");
+        getAaReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", store2Token);
+        var getAaJson = await (await client.SendAsync(getAaReq)).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.False(getAaJson.GetProperty("autoAcceptKanbanOrders").GetBoolean());
+
+        var pubMenuJson = await (await client.GetAsync("/api/v1/public/store/explosao-acai/menu")).Content.ReadFromJsonAsync<JsonElement>();
+        var prodList = pubMenuJson.GetProperty("products").EnumerateArray().ToList();
+        var targetProd = prodList.FirstOrDefault(p => !p.TryGetProperty("modifierGroupIds", out var mg) || mg.GetArrayLength() == 0);
+        if (targetProd.ValueKind != JsonValueKind.Object)
+            targetProd = prodList[0];
+        var prodId = targetProd.GetProperty("id").GetGuid();
+        Guid? variationId = targetProd.TryGetProperty("variations", out var vars) && vars.ValueKind == JsonValueKind.Array && vars.GetArrayLength() > 0
+            ? vars[0].GetProperty("id").GetGuid()
+            : null;
+
+        var addOffRes = await client.PostAsJsonAsync("/api/v1/public/store/explosao-acai/cart/aa-off/items", new
+        {
+            kind = "catalog",
+            productId = prodId,
+            variationId,
+            quantity = 1
+        });
+        Assert.Equal(HttpStatusCode.OK, addOffRes.StatusCode);
+        var ordManualRes = await client.PostAsJsonAsync("/api/v1/public/store/explosao-acai/checkout", new
+        {
+            customerName = "Cliente Manual",
+            customerPhone = "16991112233",
+            fulfillmentMode = 2,
+            cartSessionKey = "aa-off",
+            paymentMethod = "PIX",
+            lgpdConsentAccepted = true
+        });
+        Assert.True(ordManualRes.StatusCode == HttpStatusCode.Created, $"Expected 201 Created, got {ordManualRes.StatusCode}: {await ordManualRes.Content.ReadAsStringAsync()}");
+        var ordManualId = (await ordManualRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        using var putAaReq = new HttpRequestMessage(HttpMethod.Put, "/api/v1/orders/auto-accept-setting");
+        putAaReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", store2Token);
+        putAaReq.Content = JsonContent.Create(new
+        {
+            autoAcceptKanbanOrders = true,
+            autoAcceptIncludeMarketplaces = true,
+            autoAcceptTargetStatus = "InPreparation"
+        });
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(putAaReq)).StatusCode);
+
+        var addOnRes = await client.PostAsJsonAsync("/api/v1/public/store/explosao-acai/cart/aa-on/items", new
+        {
+            kind = "catalog",
+            productId = prodId,
+            variationId,
+            quantity = 1
+        });
+        Assert.Equal(HttpStatusCode.OK, addOnRes.StatusCode);
+        var ordAutoRes = await client.PostAsJsonAsync("/api/v1/public/store/explosao-acai/checkout", new
+        {
+            customerName = "Cliente AutoAceite",
+            customerPhone = "16994445566",
+            fulfillmentMode = 2,
+            cartSessionKey = "aa-on",
+            paymentMethod = "PIX",
+            lgpdConsentAccepted = true
+        });
+        Assert.True(ordAutoRes.StatusCode == HttpStatusCode.Created, $"Expected 201 Created, got {ordAutoRes.StatusCode}: {await ordAutoRes.Content.ReadAsStringAsync()}");
+        var ordAutoId = (await ordAutoRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        using var kbVerifyReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/orders/kanban");
+        kbVerifyReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", store2Token);
+        var kbJson = await (await client.SendAsync(kbVerifyReq)).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Contains(kbJson.GetProperty("received").EnumerateArray(), o => o.GetProperty("id").GetGuid() == ordManualId);
+        Assert.Contains(kbJson.GetProperty("inPreparation").EnumerateArray(), o => o.GetProperty("id").GetGuid() == ordAutoId);
     }
 
     private static string SignHmac(string secret, string rawBody) =>

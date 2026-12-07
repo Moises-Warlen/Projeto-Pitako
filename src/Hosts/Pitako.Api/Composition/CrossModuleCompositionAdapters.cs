@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.AspNetCore.SignalR;
 using Pitako.Api.Endpoints;
 using Pitako.Api.Realtime;
+using Pitako.Api.Services;
 using Pitako.Modules.Catalog.Application.Abstractions;
 using Pitako.Modules.Catalog.Application.Services;
 using Pitako.Modules.Catalog.Domain;
@@ -218,6 +219,14 @@ public sealed class SelfServiceOrderDispatcherAdapter(
         {
             order.ConfirmPayment(Guid.Empty, $"Pagamento confirmado no {request.ChannelCode} ({request.PaymentMethodLabel ?? "Online"})", clock.UtcNow);
         }
+        var autoAcceptCfg = await KanbanAutoAcceptHelper.LoadConfigAsync(settingRepo, request.TenantId, cancellationToken);
+        KanbanAutoAcceptHelper.ApplyIfEnabled(
+            order,
+            autoAcceptCfg,
+            forceAcceptFromBinding: false,
+            actorUserId: Guid.Empty,
+            sourceLabel: request.ChannelCode,
+            utcNow: clock.UtcNow);
         await orderRepo.AddAsync(order, cancellationToken);
         await orderRepo.SaveChangesAsync(cancellationToken);
 

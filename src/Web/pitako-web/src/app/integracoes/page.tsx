@@ -495,6 +495,27 @@ export default function StoreMarketplacesPage() {
     }
   }
 
+  async function handleToggleBindingAutoAccept(binding: StoreBindingDto) {
+    const nextVal = !binding.autoAcceptOrders;
+    const res = await apiFetch<{ autoAcceptOrders: boolean }>(
+      `/api/v1/marketplaces/bindings/${binding.id}/auto-accept`,
+      {
+        method: "PATCH",
+        body: JSON.stringify({ autoAcceptOrders: nextVal }),
+      },
+      token
+    );
+    if (res.ok && res.data) {
+      setMsg({
+        type: "ok",
+        text: `${binding.externalStoreName}: Aceite Automático ${res.data.autoAcceptOrders ? "ATIVADO" : "DESATIVADO"}.`,
+      });
+      await loadData();
+    } else {
+      setMsg({ type: "err", text: res.errorMessage || "Erro ao alterar Aceite Automático do vínculo." });
+    }
+  }
+
   async function handleQuickBindIFoodMerchant(merchant: IFoodMerchantOptionDto) {
     const accId =
       ifoodDiscoveredAccountId ||
@@ -1481,6 +1502,18 @@ export default function StoreMarketplacesPage() {
                             className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
                           >
                             {b.status === "Paused" ? "Reabrir Loja" : "Pausar Loja"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleToggleBindingAutoAccept(b)}
+                            className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold ${
+                              b.autoAcceptOrders
+                                ? "border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100"
+                                : "border-slate-300 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                            }`}
+                            title="Alternar aceite automático para esta loja vinculada"
+                          >
+                            Aceite Auto: {b.autoAcceptOrders ? "ON" : "OFF"}
                           </button>
                           <button
                             type="button"

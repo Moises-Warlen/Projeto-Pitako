@@ -3581,6 +3581,26 @@ public static class PitakoOperationsEndpoints
             return ToHttp(await hubSvc.RemovePartnerAccountAsync(user!, id, ct));
         });
 
+        mp.MapPatch("/bindings/{id:guid}/auto-accept", async (
+            Guid id,
+            ToggleMarketplaceAutoAcceptReq req,
+            ApiSecurityGuard guard,
+            MarketplaceHubService hubSvc,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Marketplaces, ct);
+            if (err is not null) return err;
+            var res = await hubSvc.UpdateStoreBindingAutoAcceptAsync(user!, id, req.AutoAcceptOrders, ct);
+            if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
+            return Results.Ok(new
+            {
+                res.Value.Id,
+                res.Value.AutoAcceptOrders,
+                res.Value.ExternalStoreName
+            });
+        });
+
         mp.MapPost("/bindings/{id:guid}/simulate-order", async (
             Guid id,
             SimulateMarketplaceOrderReq? req,
@@ -3929,10 +3949,14 @@ public static class PitakoOperationsEndpoints
             !string.IsNullOrWhiteSpace(paymentMethodLabel) ? paymentMethodLabel.Trim() : $"{inbound.Provider} (Online)").Value;
 
         order.ConfirmPayment(Guid.Empty, $"Pago online via {inbound.Provider}", utcNow);
-        if (binding?.AutoAcceptOrders == true)
-        {
-            order.TransitionTo(OrderStatus.Accepted, Guid.Empty, $"Aceite automático {inbound.Provider}", utcNow);
-        }
+        var autoAcceptCfg = await Services.KanbanAutoAcceptHelper.LoadConfigAsync(settingRepo, tenantId, ct);
+        Services.KanbanAutoAcceptHelper.ApplyIfEnabled(
+            order,
+            autoAcceptCfg,
+            forceAcceptFromBinding: binding?.AutoAcceptOrders == true,
+            actorUserId: Guid.Empty,
+            sourceLabel: inbound.Provider.ToString(),
+            utcNow: utcNow);
 
         await orderRepo.AddAsync(order, ct);
         await orderRepo.SaveChangesAsync(ct);
@@ -4332,6 +4356,7 @@ public sealed record ConnectMarketplaceAccountReq(MarketplaceProvider Provider, 
 public sealed record BindMarketplaceStoreReq(Guid PartnerAccountId, string ExternalMerchantId, string ExternalStoreName, bool AutoAcceptOrders = false);
 public sealed record MapMarketplaceCatalogReq(Guid StoreBindingId, Guid InternalProductId, string InternalItemTitle, string ExternalSkuCode, decimal CurrentPrice);
 public sealed record ToggleMarketplaceStoreReq(bool PauseStore, string? Reason = null);
+public sealed record ToggleMarketplaceAutoAcceptReq(bool AutoAcceptOrders);
 public sealed record BulkToggleMarketplaceStoresReq(IReadOnlyList<Guid>? BindingIds, bool PauseStore, string? Reason = null);
 public sealed record SimulateMarketplaceOrderReq(string? ExternalOrderCode = null, string? CustomerName = null, string? ItemTitle = null, decimal UnitPrice = 26.90m, decimal DeliveryFee = 5.00m);
 

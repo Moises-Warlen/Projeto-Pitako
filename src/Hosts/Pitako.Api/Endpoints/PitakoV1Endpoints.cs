@@ -2885,6 +2885,7 @@ public static class PitakoV1Endpoints
             ICouponRepository couponRepo,
             IOrderRepository orderRepo,
             OrderManagementService orderSvc,
+            IOrderRealtimeNotifier realtimeNotifier,
             IGlobalSettingRepository settingRepo,
             IWhatsAppSecretProtector protector,
             IConfiguration configuration,
@@ -3065,6 +3066,25 @@ public static class PitakoV1Endpoints
                     order.Id,
                     $"Pagamento online aprovado ({effectivePaymentMethod})",
                     ct);
+            }
+
+            var autoAcceptCfg = await Services.KanbanAutoAcceptHelper.LoadConfigAsync(settingRepo, tenant.Id, ct);
+            if (Services.KanbanAutoAcceptHelper.ApplyIfEnabled(
+                order,
+                autoAcceptCfg,
+                forceAcceptFromBinding: false,
+                actorUserId: operatorUser?.Id ?? Guid.Empty,
+                sourceLabel: effectiveChannel.ToString(),
+                utcNow: clock.UtcNow))
+            {
+                await orderRepo.SaveChangesAsync(ct);
+                await realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(
+                    order.TenantId,
+                    order.Id,
+                    order.OrderNumber,
+                    "OrderStatusChanged",
+                    order.Status,
+                    clock.UtcNow), ct);
             }
 
             return Results.Created($"/api/v1/orders/{order.Id}", new
@@ -3511,6 +3531,52 @@ public static class PitakoV1Endpoints
                 return err;
 
             return ToHttp(await svc.GetKanbanBoardAsync(user!, ct));
+        });
+
+        v1.MapGet("/orders/auto-accept-setting", async (
+            ApiSecurityGuard guard,
+            IGlobalSettingRepository settingRepo,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Orders, PermissionAction.View, ct);
+            if (err is not null) return err;
+
+            var cfg = await Services.KanbanAutoAcceptHelper.LoadConfigAsync(settingRepo, user!.TenantId!.Value, ct);
+            return Results.Ok(new
+            {
+                autoAcceptKanbanOrders = cfg.AutoAcceptKanbanOrders,
+                autoAcceptIncludeMarketplaces = cfg.AutoAcceptIncludeMarketplaces,
+                autoAcceptTargetStatus = cfg.AutoAcceptTargetStatus
+            });
+        });
+
+        v1.MapPut("/orders/auto-accept-setting", async (
+            UpdateKanbanAutoAcceptReq req,
+            ApiSecurityGuard guard,
+            IGlobalSettingRepository settingRepo,
+            IClock clock,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Orders, ct);
+            if (err is not null) return err;
+
+            var saved = await Services.KanbanAutoAcceptHelper.SavePartialAsync(
+                settingRepo,
+                user!.TenantId!.Value,
+                req.AutoAcceptKanbanOrders,
+                req.AutoAcceptIncludeMarketplaces,
+                req.AutoAcceptTargetStatus,
+                clock.UtcNow,
+                ct);
+
+            return Results.Ok(new
+            {
+                autoAcceptKanbanOrders = saved.AutoAcceptKanbanOrders,
+                autoAcceptIncludeMarketplaces = saved.AutoAcceptIncludeMarketplaces,
+                autoAcceptTargetStatus = saved.AutoAcceptTargetStatus
+            });
         });
 
         v1.MapPost("/orders/{id:guid}/status", async (
@@ -4937,6 +5003,10 @@ public sealed record RegisterScaleReq(
 public sealed record CreateTarePresetReq(string Name, decimal TareWeightGrams);
 public sealed record ManualWeighingReq(string ProductName, decimal PricePerKg, decimal GrossGrams, string Reason, Guid? ScaleDeviceId = null, Guid? ProductId = null, Guid? TarePresetId = null, decimal? ManualTareGrams = null);
 public sealed record TransitionOrderReq(OrderStatus NextStatus, string? Reason = null);
+public sealed record UpdateKanbanAutoAcceptReq(
+    bool AutoAcceptKanbanOrders,
+    bool? AutoAcceptIncludeMarketplaces = null,
+    string? AutoAcceptTargetStatus = null);
 public sealed record OpenPdvReq(string TerminalCode, decimal OpeningBalance, Guid? StoreUnitId = null);
 public sealed record PdvCouponBasketItemReq(Guid? ProductId, Guid? CategoryId, decimal LineSubtotal);
 public sealed record ValidatePdvCouponReq(

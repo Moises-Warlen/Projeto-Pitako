@@ -938,6 +938,9 @@ export function AdminOperationalSettingsPanel({
   const [storeAddress, setStoreAddress] = useState("");
   const [topBannerText, setTopBannerText] = useState("");
   const [autoOpenClose, setAutoOpenClose] = useState(true);
+  const [autoAcceptKanbanOrders, setAutoAcceptKanbanOrders] = useState(false);
+  const [autoAcceptIncludeMarketplaces, setAutoAcceptIncludeMarketplaces] = useState(true);
+  const [autoAcceptTargetStatus, setAutoAcceptTargetStatus] = useState<"Accepted" | "InPreparation">("Accepted");
   const [schedule, setSchedule] = useState<StoreOperatingHoursEntry[]>([]);
   const [autoReplyClosed, setAutoReplyClosed] = useState(true);
   const [closedMsg, setClosedMsg] = useState("");
@@ -1040,6 +1043,9 @@ export function AdminOperationalSettingsPanel({
       mercadoPagoAccessTokenMasked?: string | null;
       whatsappGatewayUrl?: string | null;
       whatsappGatewayTokenMasked?: string | null;
+      autoAcceptKanbanOrders?: boolean;
+      autoAcceptIncludeMarketplaces?: boolean;
+      autoAcceptTargetStatus?: string;
     }>("/api/v1/store/operational-settings", {}, token).then((res) => {
       if (!res.ok || !res.data) return;
       const d = res.data;
@@ -1051,6 +1057,9 @@ export function AdminOperationalSettingsPanel({
       setStoreAddress(d.storeAddress || "");
       setTopBannerText(d.topBannerText || "");
       setAutoOpenClose(Boolean(d.autoOpenCloseBySchedule));
+      setAutoAcceptKanbanOrders(Boolean(d.autoAcceptKanbanOrders));
+      setAutoAcceptIncludeMarketplaces(d.autoAcceptIncludeMarketplaces !== false);
+      setAutoAcceptTargetStatus(d.autoAcceptTargetStatus === "InPreparation" ? "InPreparation" : "Accepted");
       setSchedule(d.schedule || []);
       setAutoReplyClosed(Boolean(d.autoReplyWhenClosedEnabled));
       setClosedMsg(d.autoReplyWhenClosedMessage || "");
@@ -1082,7 +1091,10 @@ export function AdminOperationalSettingsPanel({
           pixKey,
           mercadoPagoAccessToken: mpToken || null,
           whatsappGatewayUrl: waGatewayUrl || null,
-          whatsappGatewayToken: waGatewayToken || null
+          whatsappGatewayToken: waGatewayToken || null,
+          autoAcceptKanbanOrders,
+          autoAcceptIncludeMarketplaces,
+          autoAcceptTargetStatus
         })
       },
       token
@@ -1259,6 +1271,48 @@ export function AdminOperationalSettingsPanel({
             <input value={topBannerText} onChange={(e) => setTopBannerText(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2" />
           </div>
         </div>
+      </div>
+
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-extrabold text-slate-900">Aceite Automático de Pedidos no Kanban (/pedidos)</h3>
+            <p className="text-[11px] text-slate-500">
+              Escolha se novos pedidos (Cardápio Digital, WhatsApp, Totem e Marketplaces) entram em &quot;Novos Pedidos&quot; ou são aceitos automaticamente. Você também pode alternar direto no topo de /pedidos.
+            </p>
+          </div>
+          <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-extrabold text-slate-800">
+            <input
+              type="checkbox"
+              checked={autoAcceptKanbanOrders}
+              onChange={(e) => setAutoAcceptKanbanOrders(e.target.checked)}
+            />
+            {autoAcceptKanbanOrders ? "Aceite Automático ATIVADO" : "Aceite Manual (Novos Pedidos)"}
+          </label>
+        </div>
+        {autoAcceptKanbanOrders && (
+          <div className="mt-3 grid gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block font-bold text-slate-700">Mover novos pedidos automaticamente para:</label>
+              <select
+                value={autoAcceptTargetStatus}
+                onChange={(e) => setAutoAcceptTargetStatus(e.target.value === "InPreparation" ? "InPreparation" : "Accepted")}
+                className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-2 font-semibold text-slate-800"
+              >
+                <option value="Accepted">Coluna Aceitos</option>
+                <option value="InPreparation">Direto para Em Preparo (Cozinha)</option>
+              </select>
+            </div>
+            <label className="flex cursor-pointer items-center gap-2 self-end rounded-lg border border-emerald-200 bg-white px-3 py-2 font-bold text-slate-800">
+              <input
+                type="checkbox"
+                checked={autoAcceptIncludeMarketplaces}
+                onChange={(e) => setAutoAcceptIncludeMarketplaces(e.target.checked)}
+              />
+              Aplicar também para iFood / Marketplaces
+            </label>
+          </div>
+        )}
       </div>
 
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">

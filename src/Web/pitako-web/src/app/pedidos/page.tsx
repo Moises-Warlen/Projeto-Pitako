@@ -278,6 +278,9 @@ export default function OrdersKanbanPage() {
   const [printers, setPrinters] = useState<Array<{ id: string; displayName: string; sector: string; paperWidthMm: number }>>([]);
   const [colPrinterMap, setColPrinterMap] = useState<Record<string, string>>({});
   const [alarmMuted, setAlarmMuted] = useState(false);
+  const [autoAcceptKanban, setAutoAcceptKanban] = useState(false);
+  const [autoAcceptTarget, setAutoAcceptTarget] = useState<"Accepted" | "InPreparation">("Accepted");
+  const [autoAcceptSaving, setAutoAcceptSaving] = useState(false);
   const [msg, setMsg] = useState<{ type: "ok" | "err" | "info"; text: string } | null>(null);
   const [loading, setLoading] = useState(true);
   const [colPageMap, setColPageMap] = useState<Record<number, number>>({});
@@ -450,6 +453,15 @@ export default function OrdersKanbanPage() {
         setAllowedFeatures(ALL_STORE_SPECIAL_FEATURE_CODES);
       }
     });
+    void apiFetch<{
+      autoAcceptKanbanOrders: boolean;
+      autoAcceptIncludeMarketplaces: boolean;
+      autoAcceptTargetStatus: string;
+    }>("/api/v1/orders/auto-accept-setting", {}, token).then((aaRes) => {
+      if (!active || !aaRes.ok || !aaRes.data) return;
+      setAutoAcceptKanban(Boolean(aaRes.data.autoAcceptKanbanOrders));
+      setAutoAcceptTarget(aaRes.data.autoAcceptTargetStatus === "InPreparation" ? "InPreparation" : "Accepted");
+    });
     return () => {
       active = false;
     };
@@ -504,6 +516,40 @@ export default function OrdersKanbanPage() {
       } else if (next === "OFF" && document.fullscreenElement) {
         document.exitFullscreen?.().catch(() => {});
       }
+    }
+  }
+
+  async function handleToggleKanbanAutoAccept(nextEnabled?: boolean, nextTarget?: "Accepted" | "InPreparation") {
+    if (!token || autoAcceptSaving) return;
+    const enabledVal = nextEnabled ?? !autoAcceptKanban;
+    const targetVal = nextTarget ?? autoAcceptTarget;
+    setAutoAcceptSaving(true);
+    const res = await apiFetch<{
+      autoAcceptKanbanOrders: boolean;
+      autoAcceptTargetStatus: string;
+    }>(
+      "/api/v1/orders/auto-accept-setting",
+      {
+        method: "PUT",
+        body: JSON.stringify({
+          autoAcceptKanbanOrders: enabledVal,
+          autoAcceptTargetStatus: targetVal,
+        }),
+      },
+      token
+    );
+    setAutoAcceptSaving(false);
+    if (res.ok && res.data) {
+      setAutoAcceptKanban(Boolean(res.data.autoAcceptKanbanOrders));
+      setAutoAcceptTarget(res.data.autoAcceptTargetStatus === "InPreparation" ? "InPreparation" : "Accepted");
+      setMsg({
+        type: "ok",
+        text: res.data.autoAcceptKanbanOrders
+          ? `Aceite Automático ATIVADO (novos pedidos irão direto para "${res.data.autoAcceptTargetStatus === "InPreparation" ? "Em Preparo" : "Aceitos"}").`
+          : "Aceite Automático DESATIVADO (novos pedidos entrarão em Novos Pedidos).",
+      });
+    } else {
+      setMsg({ type: "err", text: res.errorMessage || "Sem permissão ou erro ao alterar Aceite Automático." });
     }
   }
 
@@ -1010,6 +1056,42 @@ export default function OrdersKanbanPage() {
                   <Tv className="h-3.5 w-3.5" /> Painel Senhas TV
                 </button>
               </DetachableDragTrigger>
+            )}
+
+            {token && (
+              <div
+                data-testid="orders-auto-accept-toggle"
+                className={`inline-flex items-center overflow-hidden rounded-full border shadow-sm ${
+                  autoAcceptKanban
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-900"
+                    : "border-slate-200 bg-white text-slate-700"
+                }`}
+              >
+                <button
+                  type="button"
+                  disabled={autoAcceptSaving}
+                  onClick={() => void handleToggleKanbanAutoAccept()}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-extrabold transition hover:opacity-85 disabled:opacity-60"
+                  title="Ligar ou desligar o aceite automático de novos pedidos nesta loja"
+                >
+                  <CheckCheck className={`h-3.5 w-3.5 ${autoAcceptKanban ? "text-emerald-600" : "text-slate-400"}`} />
+                  Aceite Auto: {autoAcceptKanban ? "ON" : "OFF"}
+                </button>
+                {autoAcceptKanban && (
+                  <select
+                    aria-label="Coluna destino do aceite automático"
+                    value={autoAcceptTarget}
+                    disabled={autoAcceptSaving}
+                    onChange={(e) =>
+                      void handleToggleKanbanAutoAccept(true, e.target.value === "InPreparation" ? "InPreparation" : "Accepted")
+                    }
+                    className="border-l border-emerald-200 bg-emerald-100/70 py-2 pl-2 pr-2.5 text-[11px] font-bold text-emerald-900 focus:outline-none"
+                  >
+                    <option value="Accepted">→ Aceitos</option>
+                    <option value="InPreparation">→ Em Preparo</option>
+                  </select>
+                )}
+              </div>
             )}
 
             {token && canFeature("orders:btn_refresh") && (

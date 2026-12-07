@@ -453,7 +453,8 @@ public static class PitakoServiceCollectionExtensions
         services.AddScoped<SaasBillingLifecycleCoordinator>();
         services.AddHostedService<SaasBillingBackgroundService>();
         services.AddHostedService<WhatsAppInactivityWorkerService>();
-        services.AddHostedService<IFoodPollingBackgroundService>();
+        if (sharedSqliteConnection is null || configuration.GetValue<bool>("IFood:EnableBackgroundPolling"))
+            services.AddHostedService<IFoodPollingBackgroundService>();
 
         return services;
     }

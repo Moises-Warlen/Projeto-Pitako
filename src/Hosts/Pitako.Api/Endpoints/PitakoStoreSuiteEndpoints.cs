@@ -2728,7 +2728,10 @@ public static partial class PitakoStoreSuiteEndpoints
                 mercadoPagoAccessTokenMasked = ops.MercadoPagoTokenMasked,
                 hasMercadoPagoToken = !string.IsNullOrWhiteSpace(ops.MercadoPagoTokenMasked),
                 whatsappGatewayUrl = ops.WhatsappGatewayUrl,
-                whatsappGatewayTokenMasked = ops.WhatsappGatewayTokenMasked
+                whatsappGatewayTokenMasked = ops.WhatsappGatewayTokenMasked,
+                autoAcceptKanbanOrders = ops.AutoAcceptKanbanOrders,
+                autoAcceptIncludeMarketplaces = ops.AutoAcceptIncludeMarketplaces,
+                autoAcceptTargetStatus = ops.AutoAcceptTargetStatus
             });
         });
 
@@ -2820,6 +2823,14 @@ public static partial class PitakoStoreSuiteEndpoints
             ops.WhatsappGatewayUrl = req.WhatsappGatewayUrl?.Trim();
             if (!string.IsNullOrWhiteSpace(req.WhatsappGatewayToken) && !req.WhatsappGatewayToken.Contains('*', StringComparison.Ordinal))
                 ops.WhatsappGatewayTokenMasked = MaskSecret(req.WhatsappGatewayToken.Trim());
+            if (req.AutoAcceptKanbanOrders.HasValue)
+                ops.AutoAcceptKanbanOrders = req.AutoAcceptKanbanOrders.Value;
+            if (req.AutoAcceptIncludeMarketplaces.HasValue)
+                ops.AutoAcceptIncludeMarketplaces = req.AutoAcceptIncludeMarketplaces.Value;
+            if (!string.IsNullOrWhiteSpace(req.AutoAcceptTargetStatus))
+                ops.AutoAcceptTargetStatus = string.Equals(req.AutoAcceptTargetStatus.Trim(), "InPreparation", StringComparison.OrdinalIgnoreCase)
+                    ? "InPreparation"
+                    : "Accepted";
 
             await SaveStoreOpsStateAsync(settingRepo, tenantId, ops, clock.UtcNow, ct);
             return Results.Ok(new { saved = true });
@@ -3078,6 +3089,9 @@ public static partial class PitakoStoreSuiteEndpoints
         public string? MercadoPagoTokenMasked { get; set; }
         public string? WhatsappGatewayUrl { get; set; }
         public string? WhatsappGatewayTokenMasked { get; set; }
+        public bool AutoAcceptKanbanOrders { get; set; }
+        public bool AutoAcceptIncludeMarketplaces { get; set; } = true;
+        public string AutoAcceptTargetStatus { get; set; } = "Accepted";
     }
 
     private sealed class BotOpsState
@@ -3126,5 +3140,8 @@ public static partial class PitakoStoreSuiteEndpoints
         string? PixKey,
         string? MercadoPagoAccessToken,
         string? WhatsappGatewayUrl,
-        string? WhatsappGatewayToken);
+        string? WhatsappGatewayToken,
+        bool? AutoAcceptKanbanOrders = null,
+        bool? AutoAcceptIncludeMarketplaces = null,
+        string? AutoAcceptTargetStatus = null);
 }
