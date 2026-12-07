@@ -55,30 +55,58 @@ public static class PitakoApiHostBuilder
         builder.Services.AddRateLimiter(options =>
         {
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-            options.AddFixedWindowLimiter("auth-login", opt =>
+
+            static string ResolvePartitionKey(HttpContext ctx, string policy)
             {
-                opt.PermitLimit = 30;
-                opt.Window = TimeSpan.FromMinutes(1);
-                opt.QueueLimit = 0;
-            });
-            options.AddFixedWindowLimiter("public-order-tracking", opt =>
-            {
-                opt.PermitLimit = 45;
-                opt.Window = TimeSpan.FromMinutes(1);
-                opt.QueueLimit = 0;
-            });
-            options.AddFixedWindowLimiter("delivery-pin-verify", opt =>
-            {
-                opt.PermitLimit = 12;
-                opt.Window = TimeSpan.FromMinutes(1);
-                opt.QueueLimit = 0;
-            });
-            options.AddFixedWindowLimiter("auth-password-recovery", opt =>
-            {
-                opt.PermitLimit = 10;
-                opt.Window = TimeSpan.FromMinutes(1);
-                opt.QueueLimit = 0;
-            });
+                var ip = ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+                return $"{policy}:{ip}";
+            }
+
+            options.AddPolicy("auth-login", httpContext =>
+                RateLimitPartition.GetFixedWindowLimiter(
+                    ResolvePartitionKey(httpContext, "auth-login"),
+                    _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = 30,
+                        Window = TimeSpan.FromMinutes(1),
+                        QueueLimit = 0
+                    }));
+            options.AddPolicy("public-order-tracking", httpContext =>
+                RateLimitPartition.GetFixedWindowLimiter(
+                    ResolvePartitionKey(httpContext, "public-order-tracking"),
+                    _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = 45,
+                        Window = TimeSpan.FromMinutes(1),
+                        QueueLimit = 0
+                    }));
+            options.AddPolicy("delivery-pin-verify", httpContext =>
+                RateLimitPartition.GetFixedWindowLimiter(
+                    ResolvePartitionKey(httpContext, "delivery-pin-verify"),
+                    _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = 12,
+                        Window = TimeSpan.FromMinutes(1),
+                        QueueLimit = 0
+                    }));
+            options.AddPolicy("auth-password-recovery", httpContext =>
+                RateLimitPartition.GetFixedWindowLimiter(
+                    ResolvePartitionKey(httpContext, "auth-password-recovery"),
+                    _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = 10,
+                        Window = TimeSpan.FromMinutes(1),
+                        QueueLimit = 0
+                    }));
+            options.AddPolicy("agent-poll", httpContext =>
+                RateLimitPartition.GetFixedWindowLimiter(
+                    ResolvePartitionKey(httpContext, "agent-poll"),
+                    _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = 120,
+                        Window = TimeSpan.FromMinutes(1),
+                        QueueLimit = 0
+                    }));
         });
 
         builder.Services.AddPitakoModularMonolith(builder.Configuration, builder.Environment, sharedSqliteConnection);
@@ -90,10 +118,16 @@ public static class PitakoApiHostBuilder
 
         var forwardedOpts = new ForwardedHeadersOptions
         {
-            ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto
+            ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto,
+            ForwardLimit = 1
         };
-        forwardedOpts.KnownNetworks.Clear();
-        forwardedOpts.KnownProxies.Clear();
+        // Aceita cabeçalhos encaminhados apenas de proxies reversos privados/locais (Caddy, Docker, Render, localhost).
+        forwardedOpts.KnownNetworks.Add(new Microsoft.AspNetCore.HttpOverrides.IPNetwork(System.Net.IPAddress.Parse("10.0.0.0"), 8));
+        forwardedOpts.KnownNetworks.Add(new Microsoft.AspNetCore.HttpOverrides.IPNetwork(System.Net.IPAddress.Parse("172.16.0.0"), 12));
+        forwardedOpts.KnownNetworks.Add(new Microsoft.AspNetCore.HttpOverrides.IPNetwork(System.Net.IPAddress.Parse("192.168.0.0"), 16));
+        forwardedOpts.KnownNetworks.Add(new Microsoft.AspNetCore.HttpOverrides.IPNetwork(System.Net.IPAddress.Parse("127.0.0.0"), 8));
+        forwardedOpts.KnownNetworks.Add(new Microsoft.AspNetCore.HttpOverrides.IPNetwork(System.Net.IPAddress.Parse("fc00::"), 7));
+        forwardedOpts.KnownProxies.Add(System.Net.IPAddress.IPv6Loopback);
         app.UseForwardedHeaders(forwardedOpts);
 
         app.UseMiddleware<PitakoSecurityHeadersMiddleware>();

@@ -10,18 +10,56 @@ public sealed class AgentRuntimeState
     public DateTimeOffset? LastCloudSyncUtc { get; private set; }
     public string? LastCloudError { get; private set; }
     public CloudScaleDto? CloudDefaultScale { get; private set; }
+    public HashSet<string> AllowedHardwareEndpoints { get; } = new(StringComparer.OrdinalIgnoreCase);
     public int JobsPrintedTotal { get; private set; }
     public int JobsFailedTotal { get; private set; }
 
-    public void UpdateFromPoll(string? tradeName, CloudScaleDto? scale, DateTimeOffset utcNow)
+    public void UpdateFromPoll(string? tradeName, CloudScaleDto? scale, IEnumerable<string>? hardwareEndpoints, DateTimeOffset utcNow)
     {
         lock (_gate)
         {
             if (!string.IsNullOrWhiteSpace(tradeName))
                 StoreTradeName = tradeName;
             CloudDefaultScale = scale;
+            if (scale is not null && !string.IsNullOrWhiteSpace(scale.EndpointOrPort))
+                AllowedHardwareEndpoints.Add(scale.EndpointOrPort.Trim());
+            if (hardwareEndpoints is not null)
+            {
+                foreach (var ep in hardwareEndpoints)
+                {
+                    if (!string.IsNullOrWhiteSpace(ep))
+                        AllowedHardwareEndpoints.Add(ep.Trim());
+                }
+            }
             LastCloudSyncUtc = utcNow;
             LastCloudError = null;
+        }
+    }
+
+    public bool IsHardwareEndpointAllowed(string? candidate, LocalAgentConfig cfg, IEnumerable<string> localPrinters, IEnumerable<string> localSerialPorts)
+    {
+        if (string.IsNullOrWhiteSpace(candidate))
+            return true;
+
+        var trimmed = candidate.Trim();
+        if (trimmed.Equals("USB001", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (!string.IsNullOrWhiteSpace(cfg.DefaultPrinterEndpointOrPort) &&
+            trimmed.Equals(cfg.DefaultPrinterEndpointOrPort.Trim(), StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (!string.IsNullOrWhiteSpace(cfg.DefaultScaleEndpointOrPort) &&
+            trimmed.Equals(cfg.DefaultScaleEndpointOrPort.Trim(), StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (localPrinters.Any(p => p.Equals(trimmed, StringComparison.OrdinalIgnoreCase)) ||
+            localSerialPorts.Any(s => s.Equals(trimmed, StringComparison.OrdinalIgnoreCase)))
+            return true;
+
+        lock (_gate)
+        {
+            return AllowedHardwareEndpoints.Contains(trimmed);
         }
     }
 
@@ -98,7 +136,8 @@ public sealed record PendingAgentPrintJobDto(
 public sealed record CloudPollResponse(
     string StoreTradeName,
     List<PendingAgentPrintJobDto> PendingJobs,
-    CloudScaleDto? DefaultScale);
+    CloudScaleDto? DefaultScale,
+    List<string>? AllowedHardwareEndpoints = null);
 
 public sealed class CloudSyncWorker(
     LocalAgentConfig config,
@@ -162,7 +201,9 @@ public sealed class CloudSyncWorker(
         var poll = await resp.Content.ReadFromJsonAsync<CloudPollResponse>(JsonOpts, ct);
         if (poll is null) return;
 
-        runtimeState.UpdateFromPoll(poll.StoreTradeName, poll.DefaultScale, DateTimeOffset.UtcNow);
+        var endpoints = (poll.AllowedHardwareEndpoints ?? [])
+            .Concat((poll.PendingJobs ?? []).Select(j => j.EndpointOrPort));
+        runtimeState.UpdateFromPoll(poll.StoreTradeName, poll.DefaultScale, endpoints, DateTimeOffset.UtcNow);
 
         foreach (var job in poll.PendingJobs ?? [])
         {

@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -8,6 +9,8 @@ public sealed class LocalAgentConfig
     public string ApiUrl { get; set; } = "https://projeto-pitako-api.onrender.com";
     public string StoreSlug { get; set; } = "";
     public string AgentToken { get; set; } = "";
+    public string LocalBridgeSecret { get; set; } = "";
+    public List<string> AllowedCorsOrigins { get; set; } = [];
     public int LocalBridgePort { get; set; } = 18450;
     public int PollIntervalMs { get; set; } = 2000;
     public string? DefaultPrinterConnectionKind { get; set; }
@@ -50,7 +53,11 @@ public static class LocalAgentConfigStore
                 var cfg = JsonSerializer.Deserialize<LocalAgentConfig>(raw, JsonOpts);
                 if (cfg is not null)
                 {
-                    NormalizeConfig(cfg);
+                    var changed = NormalizeConfig(cfg);
+                    if (changed)
+                    {
+                        try { Save(cfg, path); } catch { }
+                    }
                     return cfg;
                 }
             }
@@ -94,15 +101,24 @@ public static class LocalAgentConfigStore
         File.WriteAllText(path, JsonSerializer.Serialize(cfg, JsonOpts));
     }
 
-    private static void NormalizeConfig(LocalAgentConfig cfg)
+    private static bool NormalizeConfig(LocalAgentConfig cfg)
     {
+        var updated = false;
         cfg.ApiUrl = (cfg.ApiUrl ?? string.Empty).Trim().TrimEnd('/');
         cfg.AgentToken = (cfg.AgentToken ?? string.Empty).Trim();
+        cfg.LocalBridgeSecret = (cfg.LocalBridgeSecret ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(cfg.LocalBridgeSecret))
+        {
+            cfg.LocalBridgeSecret = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
+            updated = true;
+        }
+        cfg.AllowedCorsOrigins ??= [];
         if (cfg.LocalBridgePort is < 1024 or > 65535)
             cfg.LocalBridgePort = 18450;
         if (cfg.PollIntervalMs is < 800 or > 30000)
             cfg.PollIntervalMs = 2000;
         if (cfg.DefaultScaleBaudRate <= 0)
             cfg.DefaultScaleBaudRate = 9600;
+        return updated;
     }
 }

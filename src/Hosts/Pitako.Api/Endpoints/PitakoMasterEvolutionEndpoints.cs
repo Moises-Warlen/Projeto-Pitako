@@ -763,7 +763,7 @@ internal static class PitakoMasterEvolutionEndpoints
             var headers = http.Request.Headers.ToDictionary(h => h.Key, h => h.Value.ToString(), StringComparer.OrdinalIgnoreCase);
 
             var settings = await gatewaySvc.GetSettingsAsync(ct);
-            var verified = gatewaySvc.VerifyAndParseWebhook(provider, rawBody ?? string.Empty, headers, settings);
+            var verified = await gatewaySvc.VerifyAndParseWebhookAsync(provider, rawBody ?? string.Empty, headers, settings, ct);
 
             if (!verified.SignatureValid)
             {

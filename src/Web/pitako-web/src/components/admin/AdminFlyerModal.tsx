@@ -314,21 +314,26 @@ export function AdminFlyerModal({
       )
     ).join("");
 
+    const safeHex = (val: string | null | undefined, fallback: string) =>
+      val && /^#[0-9a-fA-F]{3,8}$/.test(val.trim()) ? val.trim() : fallback;
+    const safePrimaryHex = safeHex(primaryColorHex, "#4C1D95");
+    const safeAccentHex = safeHex(accentColorHex, "#F59E0B");
+
     popup.document.write(`<!DOCTYPE html><html lang="pt-BR"><head><meta charset="utf-8"><title>${esc(
       storeTradeName
     )} | Panfleto Oficial</title><style>
       @page { size: A4; margin: 10mm; }
       body { font-family: Arial, sans-serif; margin: 0; color: #0f172a; background: #fff; }
-      .sheet { background: ${esc(primaryColorHex || "#4C1D95")}; border-radius: 18px; padding: 18px; color: #fff; position: relative; }
+      .sheet { background: ${safePrimaryHex}; border-radius: 18px; padding: 18px; color: #fff; position: relative; }
       .hdr { display: flex; justify-content: space-between; align-items: center; gap: 16px; border-bottom: 1px solid rgba(255,255,255,0.22); padding-bottom: 14px; margin-bottom: 16px; }
       .hdr-left { display: flex; align-items: center; gap: 14px; }
       .logo { width: 68px; height: 68px; object-fit: contain; background: #fff; border-radius: 14px; padding: 4px; }
       .title { font-size: 22px; font-weight: 900; margin: 0; }
-      .slogan { font-size: 12px; font-weight: 700; color: ${esc(accentColorHex || "#F59E0B")}; margin-top: 2px; text-transform: uppercase; }
+      .slogan { font-size: 12px; font-weight: 700; color: ${safeAccentHex}; margin-top: 2px; text-transform: uppercase; }
       .contact { font-size: 10px; opacity: 0.9; margin-top: 4px; }
       .qr { background: #fff; padding: 6px; border-radius: 10px; text-align: center; color: #0f172a; font-size: 9px; font-weight: bold; }
       .cat-box { background: #fff; color: #0f172a; border-radius: 14px; padding: 14px; margin-bottom: 14px; break-inside: avoid; }
-      .cat-pill { display: inline-block; background: ${esc(primaryColorHex || "#4C1D95")}; color: #fff; padding: 4px 14px; border-radius: 999px; font-size: 11px; font-weight: 800; text-transform: uppercase; }
+      .cat-pill { display: inline-block; background: ${safePrimaryHex}; color: #fff; padding: 4px 14px; border-radius: 999px; font-size: 11px; font-weight: 800; text-transform: uppercase; }
       .cat-desc { font-size: 10px; color: #64748b; margin: 4px 0 8px; }
       .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 10px; }
       .card { border: 1px solid #e2e8f0; border-radius: 12px; padding: 8px; display: flex; flex-direction: column; justify-content: space-between; background: #f8fafc; break-inside: avoid; }

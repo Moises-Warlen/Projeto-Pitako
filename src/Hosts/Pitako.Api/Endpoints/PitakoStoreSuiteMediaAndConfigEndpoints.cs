@@ -19,6 +19,7 @@ using Pitako.Modules.PdvCashier.Application.Services;
 using Pitako.Modules.Security.Domain;
 using Pitako.Modules.Tenants.Application.Abstractions;
 using Pitako.Modules.Tenants.Application.Services;
+using Pitako.Modules.Tenants.Domain;
 using Pitako.Modules.WhatsAppSupport.Application.Abstractions;
 using Pitako.Modules.WhatsAppSupport.Domain;
 using Pitako.MultiTenancy;
@@ -146,6 +147,8 @@ public static partial class PitakoStoreSuiteEndpoints
         {
             var svg = BuildSegmentVectorArtwork(segment, key);
             http.Response.Headers.CacheControl = "public, max-age=86400";
+            http.Response.Headers["X-Content-Type-Options"] = "nosniff";
+            http.Response.Headers["Content-Security-Policy"] = "default-src 'none'; sandbox";
             return Results.Content(svg, "image/svg+xml", Encoding.UTF8);
         });
     }
@@ -536,6 +539,8 @@ public static partial class PitakoStoreSuiteEndpoints
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
             if (tenant is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+            if (tenant.Status is TenantStatus.Suspended or TenantStatus.Cancelled)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Store.Inactive", "Estabelecimento suspenso ou inativo no momento."));
 
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
             var serviceChargeCfg = await PitakoOperationsEndpoints.DiningServiceChargeConfigHelper.LoadAsync(settingRepo, tenant.Id, ct);
@@ -641,7 +646,7 @@ public static partial class PitakoStoreSuiteEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Security, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Security, PermissionAction.Administer, ct);
             if (err is not null) return err;
 
             var tenantId = user!.TenantId!.Value;

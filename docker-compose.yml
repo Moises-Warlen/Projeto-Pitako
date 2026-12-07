@@ -42,6 +42,8 @@ services:
       dockerfile: Dockerfile
     container_name: pitako_api
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       postgres:
         condition: service_healthy

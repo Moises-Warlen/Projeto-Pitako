@@ -6,7 +6,10 @@ export function resolveMediaUrl(url?: string | null): string | null {
   const trimmed = url.trim();
   if (!trimmed) return null;
   if (trimmed.startsWith("/api/")) return `${API_BASE_URL}${trimmed}`;
-  return trimmed;
+  if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return trimmed;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=\s]+$/i.test(trimmed)) return trimmed;
+  return null;
 }
 
 export async function compressImageFileToDataUrl(file: File, maxDim = 480, quality = 0.72): Promise<string> {
@@ -52,6 +55,7 @@ export interface AuthSession {
 
 const SESSION_KEY = "pitako_auth_session";
 let inflightRefreshPromise: Promise<AuthSession | null> | null = null;
+let inMemoryRefreshToken: string | null = null;
 
 export function loadSession(): AuthSession | null {
   if (typeof window === "undefined") return null;
@@ -65,10 +69,21 @@ export function loadSession(): AuthSession | null {
 
 export function saveSession(session: AuthSession): void {
   if (typeof window === "undefined") return;
-  window.localStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  if (session.refreshToken) {
+    inMemoryRefreshToken = session.refreshToken;
+  }
+  const safeStored: AuthSession = {
+    accessToken: session.accessToken,
+    scope: session.scope,
+    tenantId: session.tenantId,
+    storeSlug: session.storeSlug,
+    email: session.email
+  };
+  window.localStorage.setItem(SESSION_KEY, JSON.stringify(safeStored));
 }
 
 export function clearSession(): void {
+  inMemoryRefreshToken = null;
   if (typeof window === "undefined") return;
   window.localStorage.removeItem(SESSION_KEY);
 }
@@ -85,7 +100,7 @@ export async function refreshAuthSession(): Promise<AuthSession | null> {
         credentials: "include",
         cache: "no-store",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ refreshToken: current?.refreshToken || null })
+        body: JSON.stringify({ refreshToken: inMemoryRefreshToken })
       });
 
       if (!res.ok) {
@@ -104,9 +119,12 @@ export async function refreshAuthSession(): Promise<AuthSession | null> {
 
       if (!data?.accessToken) return null;
 
+      if (data.refreshToken) {
+        inMemoryRefreshToken = data.refreshToken;
+      }
+
       const updated: AuthSession = {
         accessToken: data.accessToken,
-        refreshToken: data.refreshToken || current?.refreshToken,
         scope:
           current?.scope ||
           (data.scope === 1 || String(data.scope).toLowerCase() === "saas" ? "Saas" : "Establishment"),
@@ -138,7 +156,7 @@ export async function logoutSession(): Promise<void> {
       credentials: "include",
       cache: "no-store",
       headers,
-      body: JSON.stringify({ refreshToken: current?.refreshToken || null })
+      body: JSON.stringify({ refreshToken: inMemoryRefreshToken })
     });
   } catch {
     // Mesmo sem rede, limpa credenciais locais do navegador.

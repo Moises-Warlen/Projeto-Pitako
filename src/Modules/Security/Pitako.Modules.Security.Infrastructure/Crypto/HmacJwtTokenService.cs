@@ -91,6 +91,12 @@ public sealed class HmacJwtTokenService : IAccessTokenService
 
         try
         {
+            var headerBytes = CryptoTokenGenerator.Base64UrlDecode(parts[0]);
+            using var headerDoc = JsonDocument.Parse(headerBytes);
+            var alg = headerDoc.RootElement.TryGetProperty("alg", out var algProp) ? algProp.GetString() : null;
+            if (!string.Equals(alg, "HS256", StringComparison.Ordinal))
+                return null;
+
             var payloadBytes = CryptoTokenGenerator.Base64UrlDecode(parts[1]);
             using var doc = JsonDocument.Parse(payloadBytes);
             var root = doc.RootElement;

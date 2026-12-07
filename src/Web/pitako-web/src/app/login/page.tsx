@@ -288,14 +288,15 @@ export default function MasterLoginPage() {
                 {forgotResult && (
                   <div className="rounded-lg border border-emerald-500/40 bg-emerald-950/50 p-2.5 text-[11px] text-emerald-200">
                     <p>{forgotResult.text}</p>
-                    {forgotResult.link && (
-                      <Link
-                        href={forgotResult.link.replace(/^https?:\/\/[^/]+/, "")}
-                        className="mt-1.5 inline-block font-bold text-amber-300 underline"
-                      >
-                        Abrir tela de nova senha
-                      </Link>
-                    )}
+                    {forgotResult.link && (() => {
+                      const pathOnly = forgotResult.link.replace(/^https?:\/\/[^/]+/, "");
+                      const safeHref = pathOnly.startsWith("/reset-password") ? pathOnly : "/login";
+                      return (
+                        <Link href={safeHref} className="mt-1.5 inline-block font-bold text-amber-300 underline">
+                          Abrir tela de nova senha
+                        </Link>
+                      );
+                    })()}
                   </div>
                 )}
                 <button

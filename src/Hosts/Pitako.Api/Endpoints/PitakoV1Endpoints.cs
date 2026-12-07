@@ -378,7 +378,8 @@ public static class PitakoV1Endpoints
             var safeRequestedBase = PitakoUriSafetyValidator.ValidateAllowedWebOriginOrNull(
                 req.WebBaseUrl,
                 configuration,
-                smtpCfg.PublicWebBaseUrl);
+                smtpCfg.PublicWebBaseUrl,
+                exposeOutboxInResponse);
             var webBase = !string.IsNullOrWhiteSpace(safeRequestedBase)
                 ? safeRequestedBase
                 : emailSvc.ResolveWebBaseUrl(smtpCfg, http.Request);
@@ -473,7 +474,7 @@ public static class PitakoV1Endpoints
                 http.Connection.RemoteIpAddress?.ToString(),
                 ct);
             return ToHttp(res);
-        });
+        }).RequireRateLimiting("auth-password-recovery");
     }
 
     private static void MapMasterEndpoints(RouteGroupBuilder v1)
@@ -1456,7 +1457,7 @@ public static class PitakoV1Endpoints
 
             var masked = raw.Length <= 8 ? "****" : $"{raw[..4]}****{raw[^4..]}";
             var encrypted = protector.Protect(raw);
-            await MasterAiSettingHelper.UpsertGlobalAsync(settingRepo, PitakoBotTrainingHelper.GlobalAiSecretSettingKey, encrypted, "Chave Global IA PITAKO", now, ct);
+            await MasterAiSettingHelper.UpsertGlobalAsync(settingRepo, PitakoBotTrainingHelper.GlobalAiSecretSettingKey, encrypted, "Chave Global IA PITAKO", now, ct, isSensitive: true);
             await MasterAiSettingHelper.UpsertGlobalAsync(settingRepo, PitakoBotTrainingHelper.GlobalAiMaskedSettingKey, masked, "Chave Global IA Mascarada", now, ct);
             await settingRepo.SaveChangesAsync(ct);
             return Results.Ok(new { saved = true, hasGlobalAiKey = true, maskedKey = masked });
@@ -1493,6 +1494,7 @@ public static class PitakoV1Endpoints
             ApiSecurityGuard guard,
             IGlobalSettingRepository settingRepo,
             IWhatsAppSecretProtector protector,
+            IHostEnvironment env,
             IClock clock,
             HttpContext http,
             CancellationToken ct) =>
@@ -1511,18 +1513,22 @@ public static class PitakoV1Endpoints
             if (string.IsNullOrWhiteSpace(cleanUrl))
             {
                 await MasterAiSettingHelper.UpsertGlobalAsync(settingRepo, PitakoBotTrainingHelper.GlobalWaBridgeUrlKey, string.Empty, "URL Global Bridge WhatsApp", now, ct);
-                await MasterAiSettingHelper.UpsertGlobalAsync(settingRepo, PitakoBotTrainingHelper.GlobalWaBridgeSecretKey, string.Empty, "API Key Global Bridge WhatsApp", now, ct);
+                await MasterAiSettingHelper.UpsertGlobalAsync(settingRepo, PitakoBotTrainingHelper.GlobalWaBridgeSecretKey, string.Empty, "API Key Global Bridge WhatsApp", now, ct, isSensitive: true);
                 await MasterAiSettingHelper.UpsertGlobalAsync(settingRepo, PitakoBotTrainingHelper.GlobalWaBridgeMaskedKey, string.Empty, "API Key Mascarada Bridge WhatsApp", now, ct);
                 await settingRepo.SaveChangesAsync(ct);
                 return Results.Ok(new { saved = true, isConfigured = false, bridgeUrl = string.Empty, maskedApiKey = (string?)null });
             }
+
+            var allowLocal = env.IsDevelopment() || env.IsEnvironment("Testing");
+            if (!PitakoUriSafetyValidator.TryValidateExternalHttpUri(cleanUrl, allowLocal, out _, out var ssrfErr))
+                return ApiSecurityGuard.ProblemFromError(Error.Validation("WaBridge.InvalidBridgeUrl", ssrfErr ?? "URL da Bridge WhatsApp inválida ou bloqueada por política anti-SSRF."));
 
             string? masked = (await settingRepo.FindByKeyAsync(PitakoBotTrainingHelper.GlobalWaBridgeMaskedKey, ct))?.Value;
             if (!string.IsNullOrWhiteSpace(cleanKey) && !cleanKey.Contains('*', StringComparison.Ordinal))
             {
                 masked = cleanKey.Length <= 8 ? "****" : $"{cleanKey[..4]}****{cleanKey[^4..]}";
                 var encrypted = protector.Protect(cleanKey);
-                await MasterAiSettingHelper.UpsertGlobalAsync(settingRepo, PitakoBotTrainingHelper.GlobalWaBridgeSecretKey, encrypted, "API Key Global Bridge WhatsApp", now, ct);
+                await MasterAiSettingHelper.UpsertGlobalAsync(settingRepo, PitakoBotTrainingHelper.GlobalWaBridgeSecretKey, encrypted, "API Key Global Bridge WhatsApp", now, ct, isSensitive: true);
                 await MasterAiSettingHelper.UpsertGlobalAsync(settingRepo, PitakoBotTrainingHelper.GlobalWaBridgeMaskedKey, masked, "API Key Mascarada Bridge WhatsApp", now, ct);
             }
 
@@ -1875,7 +1881,7 @@ public static class PitakoV1Endpoints
                 return err;
 
             var customGrants = req.AllowedModules is not null
-                ? BuildSaasPermissionGrants(req.AllowedModules, req.Role == SaasRole.MasterAdministrator)
+                ? BuildSaasPermissionGrants(req.AllowedModules, req.Role == SaasRole.MasterAdministrator, user)
                 : null;
 
             var res = await userAuth.CreateSaasUserAsync(
@@ -1911,7 +1917,7 @@ public static class PitakoV1Endpoints
             if (target is null || target.Scope != UserScope.Saas)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("User.NotFound", "Usuário SaaS não encontrado."));
 
-            var grants = BuildSaasPermissionGrants(req.AllowedModules, target.SaasRole == SaasRole.MasterAdministrator);
+            var grants = BuildSaasPermissionGrants(req.AllowedModules, target.SaasRole == SaasRole.MasterAdministrator, user);
             var res = await userAuth.UpdateSaasUserPermissionsAsync(
                 user!,
                 userId,
@@ -2139,8 +2145,8 @@ public static class PitakoV1Endpoints
                     $"Dados para entrar:\n" +
                     $"- Slug da Loja: {slug}\n" +
                     $"- E-mail: {req.Email}\n" +
-                    $"- Senha inicial: {req.Password}\n\n" +
-                    $"Caso esqueça sua senha, clique em \"Esqueci minha senha\" no Portal da Loja ({portalUrl}) informando o e-mail {req.Email}.";
+                    $"- Para sua segurança, a senha inicial foi entregue diretamente pelo administrador.\n\n" +
+                    $"Caso precise definir ou redefinir sua senha, clique em \"Esqueci minha senha\" no Portal da Loja ({portalUrl}) informando o e-mail {req.Email}.";
 
                 await emailSvc.SendAsync(
                     req.Email,
@@ -2323,7 +2329,7 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Security, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Security, PermissionAction.Create, ct);
             if (err is not null)
                 return err;
 
@@ -2341,7 +2347,7 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Security, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Security, PermissionAction.Delete, ct);
             if (err is not null)
                 return err;
 
@@ -2374,7 +2380,7 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Security, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Security, PermissionAction.Create, ct);
             if (err is not null)
                 return err;
 
@@ -2383,7 +2389,7 @@ public static class PitakoV1Endpoints
                 : null;
 
             var customGrants = mergedModules is not null
-                ? BuildEstablishmentPermissionGrants(mergedModules)
+                ? BuildEstablishmentPermissionGrants(mergedModules, user!)
                 : null;
 
             var res = await userAuth.CreateEstablishmentUserAsync(
@@ -2426,12 +2432,12 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Security, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Security, PermissionAction.Edit, ct);
             if (err is not null)
                 return err;
 
             var mergedModules = StoreSpecialPermissionsHelper.MergeImpliedModules(req.AllowedModules, req.AllowedFeatures);
-            var grants = BuildEstablishmentPermissionGrants(mergedModules);
+            var grants = BuildEstablishmentPermissionGrants(mergedModules, user!);
             var permRes = await userAuth.UpdateEstablishmentUserPermissionsAsync(
                 user!,
                 userId,
@@ -2481,7 +2487,7 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Security, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Security, PermissionAction.Edit, ct);
             if (err is not null)
                 return err;
 
@@ -2501,7 +2507,7 @@ public static class PitakoV1Endpoints
                 await emailSvc.SendAsync(
                     target.Email,
                     $"Sua senha foi redefinida — {tenant?.TradeName ?? "Portal da Loja"}",
-                    $"Olá {target.FullName}!\n\nO administrador da loja {tenant?.TradeName ?? ""} redefiniu sua senha de acesso.\nNova senha definida: {req.NewPassword}\n\nAcesse o portal da loja ({tenant?.Slug}) e, se desejar, utilize 'Esqueci minha senha' a qualquer momento.",
+                    $"Olá {target.FullName}!\n\nO administrador da loja {tenant?.TradeName ?? ""} redefiniu sua senha de acesso (por segurança, a nova senha é informada apenas pelo administrador).\n\nAcesse o portal da loja ({tenant?.Slug}) e, se desejar, utilize 'Esqueci minha senha' a qualquer momento.",
                     kind: "AdminEmployeePasswordReset",
                     ct: ct);
             }
@@ -4424,41 +4430,66 @@ public static class PitakoV1Endpoints
         };
     }
 
-    private static List<ModulePermissionGrant> BuildSaasPermissionGrants(IReadOnlyList<string>? allowedModules, bool includeMasterAdmin = false)
+    private static List<ModulePermissionGrant> BuildSaasPermissionGrants(IReadOnlyList<string>? allowedModules, bool includeMasterAdmin = false, User? actor = null)
     {
         var selected = (allowedModules ?? [])
             .Select(SystemModules.Normalize)
             .Where(m => !string.IsNullOrWhiteSpace(m))
             .ToHashSet(StringComparer.Ordinal);
+        var actorIsMasterAdmin = actor is null || actor.SaasRole == SaasRole.MasterAdministrator;
 
         return SystemModules.SaasSelectableModules
             .Select(mod =>
             {
                 if (selected.Contains(mod))
                 {
-                    var actions = mod == SystemModules.MasterPanel && !includeMasterAdmin
+                    var actions = mod == SystemModules.MasterPanel && (!includeMasterAdmin || !actorIsMasterAdmin)
                         ? (PermissionAction.View | PermissionAction.Create | PermissionAction.Edit | PermissionAction.Approve | PermissionAction.Export)
                         : PermissionAction.All;
+                    if (!actorIsMasterAdmin && actor is not null)
+                    {
+                        actions &= actor.GetEffectivePermission(mod);
+                        if (mod is SystemModules.Security or SystemModules.MasterPanel)
+                            actions &= ~(PermissionAction.Administer | PermissionAction.Delete);
+                    }
                     return new ModulePermissionGrant(mod, actions);
                 }
 
                 if (mod == SystemModules.MasterPanel && selected.Count > 0)
-                    return new ModulePermissionGrant(mod, PermissionAction.View | PermissionAction.Create | PermissionAction.Edit | PermissionAction.Approve);
+                {
+                    var masterFallback = PermissionAction.View | PermissionAction.Create | PermissionAction.Edit | PermissionAction.Approve;
+                    if (!actorIsMasterAdmin && actor is not null)
+                        masterFallback &= actor.GetEffectivePermission(mod);
+                    return new ModulePermissionGrant(mod, masterFallback);
+                }
 
                 return new ModulePermissionGrant(mod, PermissionAction.None);
             })
             .ToList();
     }
 
-    private static List<ModulePermissionGrant> BuildEstablishmentPermissionGrants(IReadOnlyList<string>? allowedModules)
+    private static List<ModulePermissionGrant> BuildEstablishmentPermissionGrants(IReadOnlyList<string>? allowedModules, User? actor = null)
     {
         var selected = (allowedModules ?? [])
             .Select(SystemModules.Normalize)
             .Where(m => !string.IsNullOrWhiteSpace(m) && !SystemModules.IsSaasOnlyModule(m))
             .ToHashSet(StringComparer.Ordinal);
+        var canGrantAdmin = actor is null || actor.Scope == UserScope.Saas || actor.HasPermission(SystemModules.Security, PermissionAction.Administer);
 
         return SystemModules.EstablishmentModules
-            .Select(mod => new ModulePermissionGrant(mod, selected.Contains(mod) ? PermissionAction.All : PermissionAction.None))
+            .Select(mod =>
+            {
+                if (!selected.Contains(mod))
+                    return new ModulePermissionGrant(mod, PermissionAction.None);
+
+                if (canGrantAdmin)
+                    return new ModulePermissionGrant(mod, PermissionAction.All);
+
+                var actorHeld = actor!.GetEffectivePermission(mod);
+                if (mod == SystemModules.Security)
+                    actorHeld &= ~(PermissionAction.Administer | PermissionAction.Delete);
+                return new ModulePermissionGrant(mod, actorHeld);
+            })
             .ToList();
     }
 
@@ -4467,11 +4498,13 @@ public static class PitakoV1Endpoints
         if (string.IsNullOrWhiteSpace(refreshToken))
             return;
 
+        var env = http.RequestServices.GetService<IHostEnvironment>();
+        var isProd = env is not null && !env.IsDevelopment() && !env.IsEnvironment("Testing");
         http.Response.Cookies.Append("pitako_refresh_token", refreshToken, new CookieOptions
         {
             HttpOnly = true,
-            Secure = http.Request.IsHttps,
-            SameSite = SameSiteMode.Lax,
+            Secure = isProd || http.Request.IsHttps,
+            SameSite = isProd ? SameSiteMode.None : SameSiteMode.Lax,
             Expires = expiresAtUtc,
             Path = "/api/v1/auth",
             IsEssential = true
@@ -4480,11 +4513,13 @@ public static class PitakoV1Endpoints
 
     private static void ClearRefreshTokenCookie(HttpContext http)
     {
+        var env = http.RequestServices.GetService<IHostEnvironment>();
+        var isProd = env is not null && !env.IsDevelopment() && !env.IsEnvironment("Testing");
         http.Response.Cookies.Delete("pitako_refresh_token", new CookieOptions
         {
             HttpOnly = true,
-            Secure = http.Request.IsHttps,
-            SameSite = SameSiteMode.Lax,
+            Secure = isProd || http.Request.IsHttps,
+            SameSite = isProd ? SameSiteMode.None : SameSiteMode.Lax,
             Path = "/api/v1/auth"
         });
     }
@@ -4518,12 +4553,13 @@ internal static class MasterAiSettingHelper
         string value,
         string description,
         DateTimeOffset now,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool isSensitive = false)
     {
         var rec = await repo.FindByKeyAsync(key, ct);
         if (rec is null)
         {
-            var c = new Pitako.Modules.MasterPanel.Domain.GlobalPlatformSetting(Guid.NewGuid(), key, value, description, false);
+            var c = new Pitako.Modules.MasterPanel.Domain.GlobalPlatformSetting(Guid.NewGuid(), key, value, description, isSensitive);
             c.SetCreatedAudit(now);
             await repo.AddAsync(c, ct);
         }

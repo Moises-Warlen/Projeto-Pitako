@@ -1090,6 +1090,7 @@ public static class PitakoServiceCollectionExtensions
             sslMode = "Prefer";
         }
 
-        return $"Host={uri.Host};Port={port};Database={database};Username={username};Password={password};SSL Mode={sslMode};Trust Server Certificate=true;";
+        var trustFlag = sslMode is "VerifyCA" or "VerifyFull" ? string.Empty : "Trust Server Certificate=true;";
+        return $"Host={uri.Host};Port={port};Database={database};Username={username};Password={password};SSL Mode={sslMode};{trustFlag}";
     }
 }

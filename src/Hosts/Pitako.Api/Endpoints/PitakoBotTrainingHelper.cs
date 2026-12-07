@@ -825,7 +825,8 @@ internal static class PitakoBotTrainingHelper
         string apiKey,
         string instanceName,
         string? webhookUrl,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? webhookSecret = null)
     {
         if (string.IsNullOrWhiteSpace(bridgeUrl) || string.IsNullOrWhiteSpace(apiKey) || string.IsNullOrWhiteSpace(instanceName) || string.IsNullOrWhiteSpace(webhookUrl))
             return;
@@ -836,12 +837,16 @@ internal static class PitakoBotTrainingHelper
             var encodedInst = Uri.EscapeDataString(instanceName.Trim());
             using var req = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/webhook/set/{encodedInst}");
             req.Headers.TryAddWithoutValidation("apikey", apiKey.Trim());
+            var headersObj = string.IsNullOrWhiteSpace(webhookSecret)
+                ? null
+                : new Dictionary<string, string> { ["X-Webhook-Secret"] = webhookSecret.Trim() };
             var body = new
             {
                 webhook = new
                 {
                     enabled = true,
                     url = webhookUrl.Trim(),
+                    headers = headersObj,
                     webhookByEvents = false,
                     webhookBase64 = false,
                     events = new[] { "MESSAGES_UPSERT", "CONNECTION_UPDATE" }
@@ -869,7 +874,8 @@ internal static class PitakoBotTrainingHelper
         string apiKey,
         string instanceName,
         string? webhookUrl,
-        CancellationToken ct)
+        CancellationToken ct,
+        string? webhookSecret = null)
     {
         try
         {
@@ -887,7 +893,7 @@ internal static class PitakoBotTrainingHelper
                     var parsed = ParseEvolutionQrPayload(initialBody);
                     if (parsed.Connected || !string.IsNullOrWhiteSpace(parsed.QrCode) || !string.IsNullOrWhiteSpace(parsed.Base64))
                     {
-                        await EnsureEvolutionWebhookAsync(baseUrl, apiKey, instanceName, webhookUrl, ct);
+                        await EnsureEvolutionWebhookAsync(baseUrl, apiKey, instanceName, webhookUrl, ct, webhookSecret);
                         return new EvolutionConnectOutcome(true, parsed.QrCode, parsed.Base64, parsed.PairingCode, parsed.Connected, null);
                     }
                 }
@@ -901,12 +907,17 @@ internal static class PitakoBotTrainingHelper
             using (var createReq = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/instance/create"))
             {
                 createReq.Headers.TryAddWithoutValidation("apikey", apiKey);
+                var createWhHeaders = string.IsNullOrWhiteSpace(webhookSecret)
+                    ? null
+                    : new Dictionary<string, string> { ["X-Webhook-Secret"] = webhookSecret.Trim() };
                 var payload = new
                 {
                     instanceName,
                     qrcode = true,
                     integration = "WHATSAPP-BAILEYS",
-                    webhook = string.IsNullOrWhiteSpace(webhookUrl) ? null : new { url = webhookUrl, byEvents = false, base64 = false, events = new[] { "MESSAGES_UPSERT", "CONNECTION_UPDATE" } }
+                    webhook = string.IsNullOrWhiteSpace(webhookUrl)
+                        ? null
+                        : new { url = webhookUrl, headers = createWhHeaders, byEvents = false, base64 = false, events = new[] { "MESSAGES_UPSERT", "CONNECTION_UPDATE" } }
                 };
                 createReq.Content = new StringContent(JsonSerializer.Serialize(payload, JsonOpts), Encoding.UTF8, "application/json");
                 using var createResp = await BridgeHttp.SendAsync(createReq, ct);

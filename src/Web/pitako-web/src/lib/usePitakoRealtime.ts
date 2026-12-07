@@ -2,7 +2,7 @@
 
 import * as signalR from "@microsoft/signalr";
 import { useEffect, useRef, useState } from "react";
-import { API_BASE_URL } from "./api";
+import { API_BASE_URL, loadSession } from "./api";
 
 export type RealtimeConnState = "disconnected" | "connecting" | "connected" | "reconnecting";
 
@@ -36,7 +36,7 @@ export function usePitakoRealtime(
 
     const connection = new signalR.HubConnectionBuilder()
       .withUrl(`${API_BASE_URL}/hubs/realtime`, {
-        accessTokenFactory: () => token
+        accessTokenFactory: () => loadSession()?.accessToken?.trim() || token
       })
       .withAutomaticReconnect([0, 1500, 3000, 6000, 10000])
       .configureLogging(signalR.LogLevel.Error)

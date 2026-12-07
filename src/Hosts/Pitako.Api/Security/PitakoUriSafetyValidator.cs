@@ -29,16 +29,19 @@ public static class PitakoUriSafetyValidator
             return false;
         }
 
-        if (!uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
-            !(allowLocalAddresses && uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)))
+        if (allowLocalAddresses)
         {
-            if (!uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))
+            if (!uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
+                !uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))
             {
                 errorMessage = "Apenas URLs HTTP/HTTPS são permitidas.";
                 return false;
             }
-            // Em produção, aceita http apenas para hosts não-loopback quando explicitamente necessário?
-            // Bloqueia sempre IPs privados/loopback/link-local abaixo independentemente do esquema.
+        }
+        else if (!uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            errorMessage = "Em produção apenas URLs HTTPS são permitidas.";
+            return false;
         }
 
         if (!string.IsNullOrEmpty(uri.UserInfo))
@@ -78,7 +81,7 @@ public static class PitakoUriSafetyValidator
                 try
                 {
                     var addresses = Dns.GetHostAddresses(host);
-                    if (addresses.Any(IsBlockedIpAddress))
+                    if (addresses.Length == 0 || addresses.Any(IsBlockedIpAddress))
                     {
                         errorMessage = "Host resolve para faixa de IP privada/interna bloqueada (anti-SSRF).";
                         return false;
@@ -86,8 +89,8 @@ public static class PitakoUriSafetyValidator
                 }
                 catch
                 {
-                    // Se o DNS falhar transitoriamente ou offline, o HttpClient também falhará ao conectar,
-                    // mas não deixamos passar IPs literais bloqueados acima.
+                    errorMessage = "Não foi possível resolver o DNS do host informado com segurança (anti-SSRF).";
+                    return false;
                 }
             }
         }
@@ -96,10 +99,70 @@ public static class PitakoUriSafetyValidator
         return true;
     }
 
+    /// <summary>
+    /// Cria um HttpClient endurecido contra SSRF por redirect HTTP ou DNS rebinding.
+    /// Mesmo quando endereços locais/docker são permitidos, bloqueia sempre faixas link-local/metadata (169.254.0.0/16).
+    /// </summary>
+    public static HttpClient CreateSsrfSafeHttpClient(
+        TimeSpan timeout,
+        bool allowLocalAddresses = false,
+        bool allowPrivateDockerNetworks = false)
+    {
+        var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            ConnectTimeout = TimeSpan.FromSeconds(10),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            ConnectCallback = async (context, cancellationToken) =>
+            {
+                var host = context.DnsEndPoint.Host.Trim().TrimEnd('.');
+                IPAddress[] resolved;
+                if (IPAddress.TryParse(host, out var literalIp))
+                {
+                    resolved = [literalIp];
+                }
+                else
+                {
+                    resolved = await Dns.GetHostAddressesAsync(host, cancellationToken);
+                }
+
+                foreach (var ip in resolved)
+                {
+                    if (IsMetadataLinkLocalIp(ip))
+                        throw new HttpRequestException($"Conexão bloqueada por anti-SSRF (metadata/link-local): {host}");
+
+                    if (!allowLocalAddresses && !allowPrivateDockerNetworks && IsBlockedIpAddress(ip))
+                        throw new HttpRequestException($"Conexão bloqueada por anti-SSRF (IP privado/interno): {host}");
+                }
+
+                var targetIp = resolved.FirstOrDefault()
+                    ?? throw new HttpRequestException($"DNS sem endereços válidos para {host}.");
+
+                var socket = new Socket(targetIp.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
+                {
+                    NoDelay = true
+                };
+                try
+                {
+                    await socket.ConnectAsync(new IPEndPoint(targetIp, context.DnsEndPoint.Port), cancellationToken);
+                    return new NetworkStream(socket, ownsSocket: true);
+                }
+                catch
+                {
+                    socket.Dispose();
+                    throw;
+                }
+            }
+        };
+
+        return new HttpClient(handler, disposeHandler: true) { Timeout = timeout };
+    }
+
     public static string? ValidateAllowedWebOriginOrNull(
         string? candidateUrl,
         IConfiguration configuration,
-        string? fallbackConfiguredBaseUrl)
+        string? fallbackConfiguredBaseUrl,
+        bool allowLocalhostFallback = false)
     {
         if (string.IsNullOrWhiteSpace(candidateUrl))
             return null;
@@ -112,11 +175,14 @@ public static class PitakoUriSafetyValidator
             return null;
 
         var candidateOrigin = $"{candidate.Scheme}://{candidate.Authority}".ToLowerInvariant();
-        var allowed = GetAllowedWebOrigins(configuration, fallbackConfiguredBaseUrl);
+        var allowed = GetAllowedWebOrigins(configuration, fallbackConfiguredBaseUrl, allowLocalhostFallback);
         return allowed.Contains(candidateOrigin) ? candidateOrigin : null;
     }
 
-    private static HashSet<string> GetAllowedWebOrigins(IConfiguration configuration, string? fallbackConfiguredBaseUrl)
+    private static HashSet<string> GetAllowedWebOrigins(
+        IConfiguration configuration,
+        string? fallbackConfiguredBaseUrl,
+        bool allowLocalhostFallback)
     {
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -136,9 +202,25 @@ public static class PitakoUriSafetyValidator
 
         AddOrigin(fallbackConfiguredBaseUrl);
         AddOrigin(configuration["Smtp:PublicWebBaseUrl"]);
-        AddOrigin("http://localhost:3000");
+        if (allowLocalhostFallback)
+            AddOrigin("http://localhost:3000");
 
         return set;
+    }
+
+    private static bool IsMetadataLinkLocalIp(IPAddress ip)
+    {
+        if (ip.IsIPv4MappedToIPv6)
+            ip = ip.MapToIPv4();
+
+        var bytes = ip.GetAddressBytes();
+        if (ip.AddressFamily == AddressFamily.InterNetwork && bytes.Length == 4)
+            return bytes[0] == 169 && bytes[1] == 254;
+
+        if (ip.AddressFamily == AddressFamily.InterNetworkV6)
+            return ip.IsIPv6LinkLocal;
+
+        return false;
     }
 
     private static bool IsBlockedIpAddress(IPAddress ip)

@@ -8,7 +8,9 @@ using Pitako.Modules.Printing.Application.Abstractions;
 using Pitako.Modules.Printing.Domain;
 using Pitako.Modules.Security.Domain;
 using Pitako.Modules.Tenants.Application.Abstractions;
+using Pitako.Modules.Tenants.Domain;
 using Pitako.Modules.Weighing.Application.Abstractions;
+using Pitako.Modules.WhatsAppSupport.Application.Abstractions;
 using Pitako.MultiTenancy;
 using Pitako.SharedKernel.Results;
 using Pitako.SharedKernel.Time;
@@ -24,6 +26,7 @@ internal static class PitakoLocalAgentEndpoints
         public bool HasToken { get; set; }
         public string? TokenHash { get; set; }
         public string? TokenMasked { get; set; }
+        public string? EncryptedBridgeSecret { get; set; }
         public DateTimeOffset? LastSeenUtc { get; set; }
         public string? MachineName { get; set; }
         public string? AgentVersion { get; set; }
@@ -41,6 +44,7 @@ internal static class PitakoLocalAgentEndpoints
             IGlobalSettingRepository settingRepo,
             IPrintJobRepository jobRepo,
             ITenantRepository tenantRepo,
+            IWhatsAppSecretProtector protector,
             IConfiguration configuration,
             IClock clock,
             HttpContext http,
@@ -59,10 +63,18 @@ internal static class PitakoLocalAgentEndpoints
                 meta.LastSeenUtc.HasValue &&
                 (clock.UtcNow - meta.LastSeenUtc.Value).TotalSeconds <= 20;
 
+            string? localBridgeSecret = null;
+            if (!string.IsNullOrWhiteSpace(meta.EncryptedBridgeSecret))
+            {
+                try { localBridgeSecret = protector.Unprotect(meta.EncryptedBridgeSecret); }
+                catch { localBridgeSecret = null; }
+            }
+
             return Results.Ok(new
             {
                 hasToken = meta.HasToken,
                 tokenMasked = meta.TokenMasked,
+                localBridgeSecret,
                 isOnline,
                 lastSeenUtc = meta.LastSeenUtc,
                 machineName = meta.MachineName,
@@ -81,6 +93,7 @@ internal static class PitakoLocalAgentEndpoints
             ApiSecurityGuard guard,
             IGlobalSettingRepository settingRepo,
             ITenantRepository tenantRepo,
+            IWhatsAppSecretProtector protector,
             IConfiguration configuration,
             IClock clock,
             HttpContext http,
@@ -99,12 +112,14 @@ internal static class PitakoLocalAgentEndpoints
             var rawToken = $"pitako_ag_{Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant()}";
             var tokenHash = ComputeSha256Hex(rawToken);
             var masked = $"{rawToken[..14]}****{rawToken[^4..]}";
+            var localBridgeSecret = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();
 
             var nextMeta = new LocalAgentMetadataState
             {
                 HasToken = true,
                 TokenHash = tokenHash,
                 TokenMasked = masked,
+                EncryptedBridgeSecret = protector.Protect(localBridgeSecret),
                 LastSeenUtc = prevMeta.LastSeenUtc,
                 MachineName = prevMeta.MachineName,
                 AgentVersion = prevMeta.AgentVersion,
@@ -124,6 +139,7 @@ internal static class PitakoLocalAgentEndpoints
                 apiUrl,
                 storeSlug = tenant?.Slug ?? string.Empty,
                 agentToken = rawToken,
+                localBridgeSecret,
                 localBridgePort = 18450,
                 pollIntervalMs = 2000
             }, new JsonSerializerOptions { WriteIndented = true });
@@ -132,6 +148,7 @@ internal static class PitakoLocalAgentEndpoints
             {
                 agentToken = rawToken,
                 tokenMasked = masked,
+                localBridgeSecret,
                 configJson,
                 apiUrl,
                 storeSlug = tenant?.Slug ?? string.Empty
@@ -176,6 +193,10 @@ internal static class PitakoLocalAgentEndpoints
             if (!tenantId.HasValue)
                 return Results.Unauthorized();
 
+            var tenant = await tenantRepo.FindByIdAsync(tenantId.Value, ct);
+            if (tenant is null || tenant.Status is TenantStatus.Suspended or TenantStatus.Cancelled)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Store.Inactive", "Estabelecimento suspenso ou cancelado."));
+
             tenantSetter.SetTenant(tenantId.Value, TenantResolutionSource.PublicStoreSlug);
 
             var meta = await LoadMetaAsync(settingRepo, tenantId.Value, ct);
@@ -194,7 +215,6 @@ internal static class PitakoLocalAgentEndpoints
             await SaveMetaAsync(settingRepo, tenantId.Value, meta, clock.UtcNow, ct);
             await settingRepo.SaveChangesAsync(ct);
 
-            var tenant = await tenantRepo.FindByIdAsync(tenantId.Value, ct);
             var printers = (await printerRepo.ListAllAsync(ct)).ToDictionary(p => p.Id);
             var pendingJobs = await jobRepo.ListPendingAsync(20, ct);
             var scales = await scaleRepo.ListActiveAsync(ct);
@@ -202,7 +222,7 @@ internal static class PitakoLocalAgentEndpoints
 
             return Results.Ok(new
             {
-                storeTradeName = tenant?.TradeName ?? "PITAKO",
+                storeTradeName = tenant.TradeName ?? "PITAKO",
                 pendingJobs = pendingJobs.Select(j =>
                 {
                     printers.TryGetValue(j.TargetPrinterId, out var target);
@@ -226,14 +246,20 @@ internal static class PitakoLocalAgentEndpoints
                         connectionType = defaultScale.ConnectionType.ToString(),
                         endpointOrPort = defaultScale.EndpointOrPort,
                         baudRate = defaultScale.BaudRate
-                    }
+                    },
+                allowedHardwareEndpoints = printers.Values.Select(p => p.EndpointOrPort)
+                    .Concat(scales.Select(s => s.EndpointOrPort))
+                    .Where(x => !string.IsNullOrWhiteSpace(x))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList()
             });
-        });
+        }).RequireRateLimiting("agent-poll");
 
         agent.MapPost("/jobs/{jobId:guid}/ack", async (
             Guid jobId,
             AgentJobAckReq req,
             IGlobalSettingRepository settingRepo,
+            ITenantRepository tenantRepo,
             IPrintJobRepository jobRepo,
             ITenantContextSetter tenantSetter,
             IClock clock,
@@ -243,6 +269,10 @@ internal static class PitakoLocalAgentEndpoints
             var tenantId = await ResolveAgentTenantAsync(http, settingRepo, ct);
             if (!tenantId.HasValue)
                 return Results.Unauthorized();
+
+            var tenant = await tenantRepo.FindByIdAsync(tenantId.Value, ct);
+            if (tenant is null || tenant.Status is TenantStatus.Suspended or TenantStatus.Cancelled)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Store.Inactive", "Estabelecimento suspenso ou cancelado."));
 
             tenantSetter.SetTenant(tenantId.Value, TenantResolutionSource.PublicStoreSlug);
 
@@ -261,7 +291,7 @@ internal static class PitakoLocalAgentEndpoints
 
             await jobRepo.SaveChangesAsync(ct);
             return Results.Ok(new { updated = true, status = job.Status.ToString() });
-        });
+        }).RequireRateLimiting("agent-poll");
     }
 
     public static async Task<bool> HasActiveAgentTokenAsync(

@@ -21,6 +21,7 @@ export function CustomerChatDrawer({
   const [open, setOpen] = useState(false);
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
+  const [chatToken, setChatToken] = useState("");
   const [messageInput, setMessageInput] = useState("");
   const [agentName, setAgentName] = useState(storeTradeName);
   const [messages, setMessages] = useState<ChatMsgDto[]>([]);
@@ -30,28 +31,28 @@ export function CustomerChatDrawer({
   useEffect(() => {
     if (typeof window === "undefined") return;
     const savedName = window.localStorage.getItem(`pitako_chat_name_${slug}`) || "";
-    let savedPhone = window.localStorage.getItem(`pitako_chat_phone_${slug}`) || "";
-    if (!savedPhone) {
-      savedPhone = `169${String(Math.floor(10000000 + Math.random() * 89999999))}`;
-      window.localStorage.setItem(`pitako_chat_phone_${slug}`, savedPhone);
-    }
+    const savedPhone = window.localStorage.getItem(`pitako_chat_phone_${slug}`) || "";
+    const savedToken = window.localStorage.getItem(`pitako_chat_token_${slug}`) || "";
     if (savedName) setCustomerName(savedName);
-    setCustomerPhone(savedPhone);
+    if (savedPhone) setCustomerPhone(savedPhone);
+    if (savedToken) setChatToken(savedToken);
   }, [slug]);
 
   const loadMessages = useCallback(async () => {
-    const cleanPhone = customerPhone.replace(/\D/g, "");
-    const qs = cleanPhone ? `?phone=${encodeURIComponent(cleanPhone)}` : "";
+    const headers: Record<string, string> = {};
+    if (chatToken) {
+      headers["X-Pitako-Chat-Token"] = chatToken;
+    }
     const res = await apiFetch<{
       agentName?: string;
       messages?: ChatMsgDto[];
-    }>(`/api/v1/public/store/${slug}/chat${qs}`);
+    }>(`/api/v1/public/store/${slug}/chat`, { headers });
 
     if (res.ok && res.data) {
       if (res.data.agentName) setAgentName(res.data.agentName);
       setMessages(res.data.messages || []);
     }
-  }, [customerPhone, slug]);
+  }, [chatToken, slug]);
 
   useEffect(() => {
     if (!open) return;
@@ -66,25 +67,28 @@ export function CustomerChatDrawer({
     e.preventDefault();
     if (!messageInput.trim()) return;
     setErrorMsg(null);
-    const phoneDigits = customerPhone.replace(/\D/g, "") || "16999990001";
+    const phoneDigits = customerPhone.replace(/\D/g, "");
     const nameFinal = customerName.trim() || "Cliente";
 
     if (typeof window !== "undefined") {
       window.localStorage.setItem(`pitako_chat_name_${slug}`, nameFinal);
-      window.localStorage.setItem(`pitako_chat_phone_${slug}`, phoneDigits);
-      if (!customerPhone.trim()) setCustomerPhone(phoneDigits);
+      if (phoneDigits) {
+        window.localStorage.setItem(`pitako_chat_phone_${slug}`, phoneDigits);
+      }
       if (!customerName.trim()) setCustomerName(nameFinal);
     }
 
     setSending(true);
     const res = await apiFetch<{
       agentName?: string;
+      sessionToken?: string;
       messages?: ChatMsgDto[];
     }>(`/api/v1/public/store/${slug}/chat`, {
       method: "POST",
       body: JSON.stringify({
         customerName: nameFinal,
-        customerPhone: phoneDigits,
+        customerPhone: phoneDigits || null,
+        sessionToken: chatToken || null,
         message: messageInput.trim()
       })
     });
@@ -96,6 +100,12 @@ export function CustomerChatDrawer({
     }
 
     setMessageInput("");
+    if (res.data?.sessionToken) {
+      setChatToken(res.data.sessionToken);
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem(`pitako_chat_token_${slug}`, res.data.sessionToken);
+      }
+    }
     if (res.data?.agentName) setAgentName(res.data.agentName);
     if (res.data?.messages) setMessages(res.data.messages);
   }

@@ -1,7 +1,23 @@
+using System.Security.Cryptography;
+using System.Text;
 using Pitako.LocalAgent;
 
 var cfg = LocalAgentConfigStore.LoadOrPromptInteractive();
 var runtimeState = new AgentRuntimeState();
+
+var allowedOrigins = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+{
+    "https://projeto-pitako.vercel.app",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000"
+};
+foreach (var rawOrigin in cfg.AllowedCorsOrigins ?? [])
+{
+    if (Uri.TryCreate(rawOrigin?.Trim(), UriKind.Absolute, out var u))
+        allowedOrigins.Add($"{u.Scheme}://{u.Authority}".TrimEnd('/'));
+}
+if (Uri.TryCreate(cfg.ApiUrl, UriKind.Absolute, out var apiUri))
+    allowedOrigins.Add($"{apiUri.Scheme}://{apiUri.Authority}".TrimEnd('/'));
 
 var builder = WebApplication.CreateBuilder(args);
 builder.WebHost.UseUrls($"http://127.0.0.1:{cfg.LocalBridgePort}");
@@ -13,10 +29,12 @@ builder.Services.AddCors(opts =>
 {
     opts.AddDefaultPolicy(p => p
         .SetIsOriginAllowed(origin =>
-            origin.StartsWith("http://localhost", StringComparison.OrdinalIgnoreCase) ||
-            origin.StartsWith("http://127.0.0.1", StringComparison.OrdinalIgnoreCase) ||
-            origin.EndsWith(".vercel.app", StringComparison.OrdinalIgnoreCase) ||
-            origin.Contains("pitako", StringComparison.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrWhiteSpace(origin) || !Uri.TryCreate(origin.Trim(), UriKind.Absolute, out var uri))
+                return false;
+            var norm = $"{uri.Scheme}://{uri.Authority}".TrimEnd('/');
+            return allowedOrigins.Contains(norm);
+        })
         .AllowAnyHeader()
         .AllowAnyMethod());
 });
@@ -24,20 +42,51 @@ builder.Services.AddCors(opts =>
 var app = builder.Build();
 app.UseCors();
 
-app.MapGet("/health", () => Results.Ok(runtimeState.Snapshot(cfg)));
-
-app.MapGet("/printers", () => Results.Ok(new
+static bool HasValidLocalSecret(HttpContext http, string expectedSecret)
 {
-    installedPrinters = EscPosPrinterDispatcher.ListInstalledPrinters(),
-    serialPorts = LocalScaleReader.ListSerialPorts()
-}));
+    if (string.IsNullOrWhiteSpace(expectedSecret))
+        return false;
+    var provided = http.Request.Headers["X-Pitako-Local-Secret"].FirstOrDefault()?.Trim() ?? string.Empty;
+    var a = Encoding.UTF8.GetBytes(provided);
+    var b = Encoding.UTF8.GetBytes(expectedSecret.Trim());
+    return a.Length == b.Length && CryptographicOperations.FixedTimeEquals(a, b);
+}
 
-app.MapPost("/print", async (LocalDirectPrintReq req, CancellationToken ct) =>
+app.MapGet("/health", (HttpContext http) =>
+    HasValidLocalSecret(http, cfg.LocalBridgeSecret)
+        ? Results.Ok(runtimeState.Snapshot(cfg))
+        : Results.Unauthorized());
+
+app.MapGet("/printers", (HttpContext http) =>
 {
+    if (!HasValidLocalSecret(http, cfg.LocalBridgeSecret))
+        return Results.Unauthorized();
+
+    return Results.Ok(new
+    {
+        installedPrinters = EscPosPrinterDispatcher.ListInstalledPrinters(),
+        serialPorts = LocalScaleReader.ListSerialPorts()
+    });
+});
+
+app.MapPost("/print", async (LocalDirectPrintReq req, HttpContext http, CancellationToken ct) =>
+{
+    if (!HasValidLocalSecret(http, cfg.LocalBridgeSecret))
+        return Results.Unauthorized();
+
+    var localPrinters = EscPosPrinterDispatcher.ListInstalledPrinters();
+    var localSerial = LocalScaleReader.ListSerialPorts();
     var connKind = req.ConnectionKind ?? cfg.DefaultPrinterConnectionKind ?? "UsbSpooler";
     var endpoint = req.EndpointOrPort ?? cfg.DefaultPrinterEndpointOrPort
-        ?? EscPosPrinterDispatcher.ListInstalledPrinters().FirstOrDefault()
+        ?? localPrinters.FirstOrDefault()
         ?? "USB001";
+
+    if (!runtimeState.IsHardwareEndpointAllowed(endpoint, cfg, localPrinters, localSerial))
+    {
+        return Results.Json(
+            new { printed = false, message = "Destino de impressão não autorizado pela configuração local do agente." },
+            statusCode: StatusCodes.Status403Forbidden);
+    }
 
     byte[]? raw = null;
     if (!string.IsNullOrWhiteSpace(req.EscPosBase64))
@@ -60,19 +109,32 @@ app.MapPost("/print", async (LocalDirectPrintReq req, CancellationToken ct) =>
         : Results.UnprocessableEntity(new { printed = false, message = res.Message });
 });
 
-app.MapGet("/scale/weight", async (string? connectionType, string? endpointOrPort, int? baudRate, CancellationToken ct) =>
+app.MapGet("/scale/weight", async (string? connectionType, string? endpointOrPort, int? baudRate, HttpContext http, CancellationToken ct) =>
 {
+    if (!HasValidLocalSecret(http, cfg.LocalBridgeSecret))
+        return Results.Unauthorized();
+
+    var localPrinters = EscPosPrinterDispatcher.ListInstalledPrinters();
+    var localSerial = LocalScaleReader.ListSerialPorts();
     var snap = runtimeState.CloudDefaultScale;
     var conn = connectionType ?? snap?.ConnectionType ?? cfg.DefaultScaleConnectionType ?? "SerialPort";
     var target = endpointOrPort ?? snap?.EndpointOrPort ?? cfg.DefaultScaleEndpointOrPort ?? "";
     var baud = baudRate ?? snap?.BaudRate ?? cfg.DefaultScaleBaudRate;
+
+    if (!runtimeState.IsHardwareEndpointAllowed(target, cfg, localPrinters, localSerial))
+    {
+        return Results.Json(
+            new { connected = false, message = "Porta/endpoint de balança não autorizado pela configuração local." },
+            statusCode: StatusCodes.Status403Forbidden);
+    }
 
     var reading = await LocalScaleReader.ReadWeightAsync(conn, target, baud, ct);
     return Results.Ok(reading);
 });
 
 Console.WriteLine("============================================================");
-Console.WriteLine($"  PITAKO LOCAL AGENT ativo em http://127.0.0.1:{cfg.LocalBridgePort}");
+Console.WriteLine($"  PITAKO LOCAL AGENT (Protegido) em http://127.0.0.1:{cfg.LocalBridgePort}");
+Console.WriteLine($"  Chave LocalBridgeSecret: {cfg.LocalBridgeSecret[..6]}****{cfg.LocalBridgeSecret[^4..]}");
 Console.WriteLine("  Impressoras Windows detectadas: " +
     (EscPosPrinterDispatcher.ListInstalledPrinters().Count > 0
         ? string.Join(", ", EscPosPrinterDispatcher.ListInstalledPrinters())

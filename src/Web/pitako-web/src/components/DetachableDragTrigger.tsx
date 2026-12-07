@@ -68,7 +68,7 @@ export function DetachableDragTrigger({
 
     let opened = window.open(targetUrl, safeName, features);
     if (!opened) {
-      opened = window.open(targetUrl, "_blank");
+      opened = window.open(targetUrl, "_blank", "noopener,noreferrer");
     }
 
     if (opened) {

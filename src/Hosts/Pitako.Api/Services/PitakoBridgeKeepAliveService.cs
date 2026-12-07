@@ -1,4 +1,5 @@
 using Pitako.Api.Endpoints;
+using Pitako.Api.Security;
 using Pitako.Modules.MasterPanel.Application.Abstractions;
 
 namespace Pitako.Api.Services;
@@ -10,9 +11,13 @@ namespace Pitako.Api.Services;
 public sealed class PitakoBridgeKeepAliveService(
     IServiceScopeFactory scopeFactory,
     IConfiguration configuration,
+    IHostEnvironment hostEnvironment,
     ILogger<PitakoBridgeKeepAliveService> logger) : BackgroundService
 {
-    private static readonly HttpClient KeepAliveHttp = new() { Timeout = TimeSpan.FromSeconds(20) };
+    private static readonly HttpClient KeepAliveHttp = PitakoUriSafetyValidator.CreateSsrfSafeHttpClient(
+        TimeSpan.FromSeconds(20),
+        allowLocalAddresses: true,
+        allowPrivateDockerNetworks: true);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -63,13 +68,17 @@ public sealed class PitakoBridgeKeepAliveService(
             ? (configuration["PITAKO_WA_BRIDGE_URL"] ?? Environment.GetEnvironmentVariable("PITAKO_WA_BRIDGE_URL"))
             : url;
 
-        if (string.IsNullOrWhiteSpace(url) ||
-            (!url.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
+        if (string.IsNullOrWhiteSpace(url))
+            return;
+
+        var allowLocal = hostEnvironment.IsDevelopment() || hostEnvironment.IsEnvironment("Testing");
+        if (!PitakoUriSafetyValidator.TryValidateExternalHttpUri(url, allowLocal, out var safeUri, out var ssrfErr) || safeUri is null)
         {
+            logger.LogWarning("Bridge keep-alive ignorou URL insegura: {Error}", ssrfErr);
             return;
         }
 
-        var target = url.Trim().TrimEnd('/') + "/";
+        var target = safeUri.GetLeftPart(UriPartial.Authority).TrimEnd('/') + "/";
         using var req = new HttpRequestMessage(HttpMethod.Get, target);
         using var resp = await KeepAliveHttp.SendAsync(req, ct);
         logger.LogInformation("Bridge keep-alive ping {Target} -> {StatusCode}", target, (int)resp.StatusCode);

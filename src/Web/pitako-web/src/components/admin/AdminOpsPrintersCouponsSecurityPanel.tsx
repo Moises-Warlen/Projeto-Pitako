@@ -3,7 +3,7 @@
 import { CheckCircle2, Copy, CreditCard, Download, KeyRound, MapPin, MessageCircle, Pause, Play, Plus, Printer, RefreshCw, Save, ShieldAlert, Tag, Ticket, Trash2, Truck, Usb } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
-import { LocalAgentHealth, downloadTextFile, probeLocalAgent } from "@/lib/localAgentBridge";
+import { LocalAgentHealth, downloadTextFile, probeLocalAgent, setLocalAgentBridgeSecret } from "@/lib/localAgentBridge";
 import { StoreOperatingHoursEntry } from "@/types/menu";
 import { AdminCouponDto } from "./AdminCommercialAndStoreTab";
 
@@ -85,13 +85,16 @@ export function AdminPrintersPanel({
 
   async function handleGenerateAgentConfig() {
     setAgentBusy(true);
-    const res = await apiFetch<{ agentToken: string; tokenMasked: string; configJson: string }>(
+    const res = await apiFetch<{ agentToken: string; tokenMasked: string; localBridgeSecret?: string; configJson: string }>(
       "/api/v1/printing/agent/token",
       { method: "POST" },
       token
     );
     setAgentBusy(false);
     if (res.ok && res.data) {
+      if (res.data.localBridgeSecret) {
+        setLocalAgentBridgeSecret(res.data.localBridgeSecret);
+      }
       setFreshAgentConfig({ token: res.data.agentToken, configJson: res.data.configJson });
       downloadTextFile("pitako-agent.json", res.data.configJson, "application/json;charset=utf-8");
       onNotify("Token do Agente Local gerado e pitako-agent.json baixado! Coloque junto ao Pitako.LocalAgent.exe.");

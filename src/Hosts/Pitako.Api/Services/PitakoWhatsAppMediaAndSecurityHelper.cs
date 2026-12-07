@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
+using Pitako.Api.Security;
 using Pitako.Modules.Catalog.Domain;
 using Pitako.Modules.MasterPanel.Application.Abstractions;
 using Pitako.Modules.MasterPanel.Domain;
@@ -39,8 +40,9 @@ internal sealed class TenantAiMonthlyUsageState
 public static class PitakoWhatsAppMediaAndSecurityHelper
 {
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
-    private static readonly HttpClient DefaultSharedHttp = new() { Timeout = TimeSpan.FromSeconds(30) };
-    private static readonly HttpClient DefaultBridgeHttp = new() { Timeout = TimeSpan.FromSeconds(75) };
+    private static readonly string EphemeralProcessWebhookKey = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+    private static readonly HttpClient DefaultSharedHttp = PitakoUriSafetyValidator.CreateSsrfSafeHttpClient(TimeSpan.FromSeconds(30), allowLocalAddresses: false);
+    private static readonly HttpClient DefaultBridgeHttp = PitakoUriSafetyValidator.CreateSsrfSafeHttpClient(TimeSpan.FromSeconds(75), allowLocalAddresses: true, allowPrivateDockerNetworks: true);
 
     private static HttpClient? _overrideSharedHttp;
     private static HttpClient? _overrideBridgeHttp;
@@ -66,7 +68,7 @@ public static class PitakoWhatsAppMediaAndSecurityHelper
             configuration?["Security:DataEncryptionPassphrase"],
             configuration?["DATA_ENCRYPTION_PASSPHRASE"],
             Environment.GetEnvironmentVariable("DATA_ENCRYPTION_PASSPHRASE"),
-            "pitako-dev-only-aes-gcm-passphrase"
+            EphemeralProcessWebhookKey
         };
         var passphrase = candidates.First(c => !string.IsNullOrWhiteSpace(c))!.Trim();
 
@@ -82,24 +84,25 @@ public static class PitakoWhatsAppMediaAndSecurityHelper
         IConfiguration? configuration,
         Guid tenantId,
         string? slug,
-        string? configuredBridgeApiKey)
+        string? configuredBridgeApiKey,
+        bool isSharedGlobalBridge = false)
     {
         var expectedSecret = ComputeEvolutionWebhookSecret(configuration, tenantId, slug);
-
-        var querySecret = http.Request.Query["secret"].FirstOrDefault()?.Trim();
-        if (!string.IsNullOrEmpty(querySecret) && FixedTimeEqualsAscii(querySecret, expectedSecret))
-            return true;
 
         var headerSecret = http.Request.Headers["X-Webhook-Secret"].FirstOrDefault()?.Trim();
         if (!string.IsNullOrEmpty(headerSecret) && FixedTimeEqualsAscii(headerSecret, expectedSecret))
             return true;
 
-        var apiKeyHeader = http.Request.Headers["apikey"].FirstOrDefault()?.Trim();
-        if (!string.IsNullOrWhiteSpace(configuredBridgeApiKey) &&
-            !string.IsNullOrEmpty(apiKeyHeader) &&
-            FixedTimeEqualsAscii(apiKeyHeader, configuredBridgeApiKey.Trim()))
+        // Nunca aceita a apikey compartilhada da bridge global como autenticação de um tenant específico.
+        if (!isSharedGlobalBridge)
         {
-            return true;
+            var apiKeyHeader = http.Request.Headers["apikey"].FirstOrDefault()?.Trim();
+            if (!string.IsNullOrWhiteSpace(configuredBridgeApiKey) &&
+                !string.IsNullOrEmpty(apiKeyHeader) &&
+                FixedTimeEqualsAscii(apiKeyHeader, configuredBridgeApiKey.Trim()))
+            {
+                return true;
+            }
         }
 
         return false;
@@ -318,6 +321,13 @@ public static class PitakoWhatsAppMediaAndSecurityHelper
     {
         try
         {
+            if (mediaBase64OrUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                mediaBase64OrUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!PitakoUriSafetyValidator.TryValidateExternalHttpUri(mediaBase64OrUrl, allowLocalAddresses: false, out _, out var ssrfErr))
+                    return (false, ssrfErr ?? "URL de mídia externa bloqueada por política anti-SSRF.");
+            }
+
             var targetNumber = NormalizeEvolutionTarget(phoneOrJid);
             using var req = new HttpRequestMessage(
                 HttpMethod.Post,
@@ -792,22 +802,33 @@ public static class PitakoWhatsAppMediaAndSecurityHelper
     private static string? TryLocateStaticAssetPath(string urlPath)
     {
         var relative = urlPath.TrimStart('/').Replace('/', Path.DirectorySeparatorChar);
-        if (relative.Contains("..", StringComparison.Ordinal))
+        if (relative.Contains("..", StringComparison.Ordinal) || Path.IsPathRooted(relative))
             return null;
+
+        static string? SafeCombine(string rootDir, string rel)
+        {
+            var fullRoot = Path.GetFullPath(rootDir);
+            if (!fullRoot.EndsWith(Path.DirectorySeparatorChar))
+                fullRoot += Path.DirectorySeparatorChar;
+            var candidate = Path.GetFullPath(Path.Combine(fullRoot, rel));
+            return candidate.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase) && File.Exists(candidate)
+                ? candidate
+                : null;
+        }
 
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         for (var i = 0; i < 8 && dir is not null; i++, dir = dir.Parent)
         {
-            var webPublic = Path.Combine(dir.FullName, "src", "Web", "pitako-web", "public", relative);
-            if (File.Exists(webPublic))
+            var webPublic = SafeCombine(Path.Combine(dir.FullName, "src", "Web", "pitako-web", "public"), relative);
+            if (webPublic is not null)
                 return webPublic;
 
-            var apiWww = Path.Combine(dir.FullName, "wwwroot", relative);
-            if (File.Exists(apiWww))
+            var apiWww = SafeCombine(Path.Combine(dir.FullName, "wwwroot"), relative);
+            if (apiWww is not null)
                 return apiWww;
         }
 
-        var cwdPublic = Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "Web", "pitako-web", "public", relative);
-        return File.Exists(cwdPublic) ? Path.GetFullPath(cwdPublic) : null;
+        var cwdPublicDir = Path.GetFullPath(Path.Combine(Directory.GetCurrentDirectory(), "..", "..", "Web", "pitako-web", "public"));
+        return SafeCombine(cwdPublicDir, relative);
     }
 }

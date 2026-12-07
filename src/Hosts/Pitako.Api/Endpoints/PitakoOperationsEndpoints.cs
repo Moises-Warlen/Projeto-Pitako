@@ -97,6 +97,8 @@ public static class PitakoOperationsEndpoints
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
             if (tenant is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+            if (tenant.Status is TenantStatus.Suspended or TenantStatus.Cancelled)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Store.Inactive", "Estabelecimento suspenso ou inativo no momento."));
 
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
 
@@ -139,6 +141,8 @@ public static class PitakoOperationsEndpoints
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
             if (tenant is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+            if (tenant.Status is TenantStatus.Suspended or TenantStatus.Cancelled)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Store.Inactive", "Estabelecimento suspenso ou inativo no momento."));
 
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
 
@@ -180,6 +184,8 @@ public static class PitakoOperationsEndpoints
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
             if (tenant is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+            if (tenant.Status is TenantStatus.Suspended or TenantStatus.Cancelled)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Store.Inactive", "Estabelecimento suspenso ou inativo no momento."));
 
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
             var res = await svc.RemoveLineAsync(sessionToken, lineId, ct);
@@ -198,6 +204,8 @@ public static class PitakoOperationsEndpoints
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
             if (tenant is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+            if (tenant.Status is TenantStatus.Suspended or TenantStatus.Cancelled)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Store.Inactive", "Estabelecimento suspenso ou inativo no momento."));
 
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
             var res = await svc.UpdateFulfillmentChoiceAsync(sessionToken, req.Choice, ct);
@@ -221,6 +229,8 @@ public static class PitakoOperationsEndpoints
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
             if (tenant is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+            if (tenant.Status is TenantStatus.Suspended or TenantStatus.Cancelled)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Store.Inactive", "Estabelecimento suspenso ou inativo no momento."));
 
             var wantsTestOrder = req.IsTestOrder || !string.IsNullOrWhiteSpace(req.TestModeToken);
             if (wantsTestOrder)
@@ -680,6 +690,8 @@ public static class PitakoOperationsEndpoints
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
             if (tenant is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+            if (tenant.Status is TenantStatus.Suspended or TenantStatus.Cancelled)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Store.Inactive", "Estabelecimento suspenso ou inativo no momento."));
 
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
             var serviceChargeCfg = await DiningServiceChargeConfigHelper.LoadAsync(settingRepo, tenant.Id, ct);
@@ -712,6 +724,8 @@ public static class PitakoOperationsEndpoints
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
             if (tenant is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+            if (tenant.Status is TenantStatus.Suspended or TenantStatus.Cancelled)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Store.Inactive", "Estabelecimento suspenso ou inativo no momento."));
 
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
             var serviceChargeCfg = await DiningServiceChargeConfigHelper.LoadAsync(settingRepo, tenant.Id, ct);
@@ -2265,6 +2279,7 @@ public static class PitakoOperationsEndpoints
         v1.MapGet("/public/store/{slug}/orders/{orderNumber}/pix", async (
             string slug,
             string orderNumber,
+            string? phone,
             ITenantRepository tenantRepo,
             ITenantContextSetter setter,
             IOrderRepository orderRepo,
@@ -2274,11 +2289,22 @@ public static class PitakoOperationsEndpoints
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
             if (tenant is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+            if (tenant.Status is TenantStatus.Suspended or TenantStatus.Cancelled)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Store.Inactive", "Estabelecimento suspenso ou inativo no momento."));
 
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
             var order = await orderRepo.FindByOrderNumberAsync(orderNumber, ct);
             if (order is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Order.NotFound", "Pedido não encontrado."));
+
+            var storedDigits = new string((order.CustomerPhone ?? string.Empty).Where(char.IsDigit).ToArray());
+            var inputDigits = new string((phone ?? string.Empty).Where(char.IsDigit).ToArray());
+            var phoneVerified = !string.IsNullOrWhiteSpace(storedDigits) &&
+                (storedDigits.Length >= 4
+                    ? inputDigits.Length >= 4 && storedDigits.EndsWith(inputDigits, StringComparison.Ordinal)
+                    : inputDigits.Length > 0 && string.Equals(storedDigits, inputDigits, StringComparison.Ordinal));
+            if (!phoneVerified)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Order.PhoneVerificationRequired", "Informe os 4 últimos dígitos do telefone do pedido para visualizar o PIX."));
 
             var pixKeyOverride = await PitakoPixPayloadGenerator.ResolveConfiguredPixKeyAsync(settingRepo, tenant.Id, ct);
             var pixCode = PitakoPixPayloadGenerator.BuildBrCode(tenant, order.OrderNumber, order.TotalAmount.Amount, pixKeyOverride);
@@ -2290,7 +2316,7 @@ public static class PitakoOperationsEndpoints
                 pixBrCode = pixCode,
                 pixKeyDisplay = !string.IsNullOrWhiteSpace(pixKeyOverride) ? pixKeyOverride : tenant.Cnpj.Formatted
             });
-        });
+        }).RequireRateLimiting("public-order-tracking");
 
         v1.MapPost("/public/store/{slug}/orders/{orderNumber}/verify-pix", async (
             string slug,
@@ -2300,12 +2326,17 @@ public static class PitakoOperationsEndpoints
             ITenantContextSetter setter,
             IOrderRepository orderRepo,
             OrderManagementService orderSvc,
+            IWhatsAppSecretProtector protector,
+            AuthenticationService authSvc,
+            IClock clock,
             HttpContext http,
             CancellationToken ct) =>
         {
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
             if (tenant is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+            if (tenant.Status is TenantStatus.Suspended or TenantStatus.Cancelled)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Store.Inactive", "Estabelecimento suspenso ou inativo no momento."));
 
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
             var order = await orderRepo.FindByOrderNumberAsync(orderNumber, ct);
@@ -2319,7 +2350,9 @@ public static class PitakoOperationsEndpoints
                     (operatorUser.HasPermission(SystemModules.Orders, PermissionAction.Edit) ||
                      operatorUser.HasPermission(SystemModules.Pdv, PermissionAction.Create) ||
                      operatorUser.HasPermission(SystemModules.Finance, PermissionAction.Edit));
-                var isSandboxTestOrder = order.OrderNumber.StartsWith("TESTE-", StringComparison.OrdinalIgnoreCase);
+                var testModeHeader = http.Request.Headers["X-Pitako-Test-Mode"].FirstOrDefault();
+                var isSandboxTestOrder = order.OrderNumber.StartsWith("TESTE-", StringComparison.OrdinalIgnoreCase) &&
+                    await PitakoTestModeHelper.ValidateAsync(testModeHeader, tenant.Id, http, protector, authSvc, clock, ct);
 
                 if (isAuthorizedOperator)
                 {
@@ -2357,12 +2390,17 @@ public static class PitakoOperationsEndpoints
             ITenantContextSetter setter,
             IOrderRepository orderRepo,
             OrderManagementService orderSvc,
+            IWhatsAppSecretProtector protector,
+            AuthenticationService authSvc,
+            IClock clock,
             HttpContext http,
             CancellationToken ct) =>
         {
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
             if (tenant is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+            if (tenant.Status is TenantStatus.Suspended or TenantStatus.Cancelled)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Store.Inactive", "Estabelecimento suspenso ou inativo no momento."));
 
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
             var order = await orderRepo.FindByOrderNumberAsync(orderNumber, ct);
@@ -2374,7 +2412,9 @@ public static class PitakoOperationsEndpoints
                 (operatorUser.HasPermission(SystemModules.Orders, PermissionAction.Edit) ||
                  operatorUser.HasPermission(SystemModules.Pdv, PermissionAction.Create) ||
                  operatorUser.HasPermission(SystemModules.Finance, PermissionAction.Edit));
-            var isSandboxTestOrder = order.OrderNumber.StartsWith("TESTE-", StringComparison.OrdinalIgnoreCase);
+            var testModeHeader = http.Request.Headers["X-Pitako-Test-Mode"].FirstOrDefault();
+            var isSandboxTestOrder = order.OrderNumber.StartsWith("TESTE-", StringComparison.OrdinalIgnoreCase) &&
+                await PitakoTestModeHelper.ValidateAsync(testModeHeader, tenant.Id, http, protector, authSvc, clock, ct);
 
             if (!isAuthorizedOperator && !isSandboxTestOrder)
             {
@@ -4309,9 +4349,21 @@ internal static class PitakoTestModeHelper
                     parts[0] == "TESTMODE" &&
                     Guid.TryParseExact(parts[1], "N", out var tokenTenantId) &&
                     tokenTenantId == targetTenantId &&
+                    Guid.TryParseExact(parts[2], "N", out var tokenUserId) &&
                     DateTimeOffset.TryParse(parts[3], out var expiresAt) &&
                     expiresAt > clock.UtcNow)
                 {
+                    var userRepo = http.RequestServices.GetService<IUserRepository>();
+                    if (userRepo is not null)
+                    {
+                        var issuerUser = await userRepo.FindByIdAsync(tokenUserId, ct);
+                        if (issuerUser is null || !issuerUser.IsActive ||
+                            issuerUser.TenantId != targetTenantId ||
+                            issuerUser.EstablishmentRole != EstablishmentRole.Administrator)
+                        {
+                            return false;
+                        }
+                    }
                     return true;
                 }
             }

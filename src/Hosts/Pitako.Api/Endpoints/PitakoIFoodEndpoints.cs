@@ -198,7 +198,7 @@ public static class PitakoIFoodEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Marketplaces, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Marketplaces, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
             var globalCfg = await coordinator.ResolveGlobalCredentialsAsync(ct);
@@ -313,7 +313,7 @@ public static class PitakoIFoodEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Marketplaces, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Marketplaces, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
             var cleanMerchantId = (req.MerchantId ?? string.Empty).Trim();
@@ -379,13 +379,15 @@ public static class PitakoIFoodEndpoints
             TestIFoodOAuthReq? req,
             ApiSecurityGuard guard,
             IFoodIntegrationCoordinator coordinator,
+            ITenantRepository tenantRepo,
             IMarketplacePartnerAccountRepository accRepo,
+            IMarketplaceStoreBindingRepository bindRepo,
             ISecretProtector secretProtector,
             IIFoodPlatformClient ifoodClient,
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Marketplaces, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Marketplaces, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
             string cid;
@@ -418,14 +420,47 @@ public static class PitakoIFoodEndpoints
                 return Results.Ok(new { connected = false, accountId = usedAccId, message = authRes.Error.Message, merchants = Array.Empty<IFoodMerchantSummary>() });
 
             var merchRes = await ifoodClient.ListMerchantsAsync(cid, csec, ct);
+            IReadOnlyList<IFoodMerchantSummary> visibleMerchants = Array.Empty<IFoodMerchantSummary>();
+            if (merchRes.IsSuccess)
+            {
+                var globalBindings = await bindRepo.ListGlobalByProviderAsync(MarketplaceProvider.IFood, ct);
+                var boundToOtherTenantIds = globalBindings
+                    .Where(b => b.TenantId != user!.TenantId)
+                    .Select(b => b.ExternalMerchantId)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var boundHereIds = globalBindings
+                    .Where(b => b.TenantId == user!.TenantId)
+                    .Select(b => b.ExternalMerchantId)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                var platformCfg = await coordinator.ResolveGlobalCredentialsAsync(ct);
+                var usingSharedPlatformApp = platformCfg.Configured &&
+                    string.Equals(cid, platformCfg.ClientId.Trim(), StringComparison.OrdinalIgnoreCase);
+                var restrictedProductionDiscovery = usingSharedPlatformApp &&
+                    string.Equals(platformCfg.Mode, "PRODUCTION", StringComparison.OrdinalIgnoreCase);
+                var currentTenant = user!.TenantId.HasValue ? await tenantRepo.FindByIdAsync(user.TenantId.Value, ct) : null;
+
+                visibleMerchants = merchRes.Value
+                    .Where(m => !boundToOtherTenantIds.Contains(m.Id))
+                    .Where(m =>
+                    {
+                        if (!restrictedProductionDiscovery)
+                            return true;
+                        if (boundHereIds.Contains(m.Id))
+                            return true;
+                        return currentTenant is not null && MerchantLikelyBelongsToTenant(m, currentTenant);
+                    })
+                    .ToList();
+            }
+
             return Results.Ok(new
             {
                 connected = true,
                 accountId = usedAccId,
                 message = merchRes.IsSuccess
-                    ? $"Conectado ao iFood! {merchRes.Value.Count} loja(s) disponível(is) para vincular."
+                    ? $"Conectado ao iFood! {visibleMerchants.Count} loja(s) disponível(is) para vincular."
                     : "Token OAuth2 iFood válido! " + merchRes.Error.Message,
-                merchants = merchRes.IsSuccess ? merchRes.Value : []
+                merchants = visibleMerchants
             });
         });
 
@@ -435,7 +470,7 @@ public static class PitakoIFoodEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Marketplaces, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Marketplaces, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
             var res = await coordinator.PollAndIngestForTenantAsync(user!.TenantId!.Value, ct);

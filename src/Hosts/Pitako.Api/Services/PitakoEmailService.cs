@@ -47,7 +47,9 @@ public sealed class PitakoEmailService(
     public const string OutboxSettingKey = "email:outbox";
 
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
-    private static readonly HttpClient SharedHttp = new() { Timeout = TimeSpan.FromSeconds(15) };
+    private static readonly HttpClient SharedHttp = PitakoUriSafetyValidator.CreateSsrfSafeHttpClient(
+        TimeSpan.FromSeconds(15),
+        allowLocalAddresses: false);
 
     public static bool IsSentStatus(string? status) =>
         !string.IsNullOrWhiteSpace(status) && status.StartsWith("Sent", StringComparison.OrdinalIgnoreCase);
@@ -475,6 +477,7 @@ public sealed class PitakoEmailService(
         }
 
         var sanitizedBody = Regex.Replace(bodyText ?? string.Empty, @"([?&]token=)[^&\s]+", "$1[REDACTED]", RegexOptions.IgnoreCase);
+        sanitizedBody = Regex.Replace(sanitizedBody, @"(Senha\s*(?:inicial|temporária|nova)?\s*[:=]\s*)[^\r\n]+", "$1[REDACTED]", RegexOptions.IgnoreCase);
         var cleanErr = string.IsNullOrWhiteSpace(errorDetail)
             ? null
             : (errorDetail.Length > 950 ? errorDetail[..947] + "..." : errorDetail);
@@ -503,14 +506,18 @@ public sealed class PitakoEmailService(
 
     public string ResolveWebBaseUrl(EmailSmtpSettingsDto cfg, HttpRequest? req = null)
     {
+        var allowLocalFallback = hostEnvironment.IsDevelopment() || hostEnvironment.IsEnvironment("Testing");
         if (req is not null)
         {
             var origin = req.Headers.Origin.ToString();
-            var safeOrigin = PitakoUriSafetyValidator.ValidateAllowedWebOriginOrNull(origin, configuration, cfg.PublicWebBaseUrl);
+            var safeOrigin = PitakoUriSafetyValidator.ValidateAllowedWebOriginOrNull(origin, configuration, cfg.PublicWebBaseUrl, allowLocalFallback);
             if (!string.IsNullOrWhiteSpace(safeOrigin))
                 return safeOrigin;
         }
-        return string.IsNullOrWhiteSpace(cfg.PublicWebBaseUrl) ? "http://localhost:3000" : cfg.PublicWebBaseUrl.TrimEnd('/');
+        if (!string.IsNullOrWhiteSpace(cfg.PublicWebBaseUrl))
+            return cfg.PublicWebBaseUrl.TrimEnd('/');
+
+        return allowLocalFallback ? "http://localhost:3000" : "https://projeto-pitako.vercel.app";
     }
 
     private string ProtectIfNonEmpty(string value)

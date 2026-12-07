@@ -100,6 +100,7 @@ public sealed class PitakoRealtimeHub(
     PitakoRealtimeConnectionRegistry connectionRegistry) : Hub
 {
     public static string TenantGroup(Guid tenantId) => $"tenant:{tenantId:N}";
+    public static string TenantModuleGroup(Guid tenantId, string moduleCode) => $"tenant:{tenantId:N}:{SystemModules.Normalize(moduleCode)}";
     public static string SaasGroup => "saas:master";
 
     public override async Task OnConnectedAsync()
@@ -136,6 +137,26 @@ public sealed class PitakoRealtimeHub(
             }
 
             await Groups.AddToGroupAsync(Context.ConnectionId, TenantGroup(user.TenantId.Value), Context.ConnectionAborted);
+
+            if (user.HasPermission(SystemModules.Orders, PermissionAction.View) ||
+                user.HasPermission(SystemModules.Pdv, PermissionAction.View))
+            {
+                await Groups.AddToGroupAsync(Context.ConnectionId, TenantModuleGroup(user.TenantId.Value, SystemModules.Orders), Context.ConnectionAborted);
+            }
+            if (user.HasPermission(SystemModules.Delivery, PermissionAction.View) ||
+                user.HasPermission(SystemModules.Orders, PermissionAction.View))
+            {
+                await Groups.AddToGroupAsync(Context.ConnectionId, TenantModuleGroup(user.TenantId.Value, SystemModules.Delivery), Context.ConnectionAborted);
+            }
+            if (user.HasPermission(SystemModules.DiningHall, PermissionAction.View) ||
+                user.HasPermission(SystemModules.Orders, PermissionAction.View))
+            {
+                await Groups.AddToGroupAsync(Context.ConnectionId, TenantModuleGroup(user.TenantId.Value, SystemModules.DiningHall), Context.ConnectionAborted);
+            }
+            if (user.HasPermission(SystemModules.WhatsApp, PermissionAction.View))
+            {
+                await Groups.AddToGroupAsync(Context.ConnectionId, TenantModuleGroup(user.TenantId.Value, SystemModules.WhatsApp), Context.ConnectionAborted);
+            }
         }
         else
         {

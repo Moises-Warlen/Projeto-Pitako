@@ -224,7 +224,10 @@ public sealed class WhatsAppSalesAgentIntegrationTests : IAsyncLifetime
             }
         };
 
-        return await _client!.PostAsJsonAsync($"/api/v1/public/whatsapp/evolution-webhook/{slug}?secret={secret}", body);
+        using var whReq = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/public/whatsapp/evolution-webhook/{slug}");
+        whReq.Headers.TryAddWithoutValidation("X-Webhook-Secret", secret);
+        whReq.Content = JsonContent.Create(body);
+        return await _client!.SendAsync(whReq);
     }
 
     [Fact]

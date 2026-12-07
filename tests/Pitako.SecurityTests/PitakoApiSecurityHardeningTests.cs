@@ -1727,4 +1727,233 @@ public sealed class PitakoApiSecurityHardeningTests : IAsyncLifetime
 
         _ = tabCode;
     }
+
+    [Fact]
+    public async Task DeepSecurityAuditHardening_ShouldBlockCrossTenantIFoodWebhook_RbacEscalation_PublicChatSpy_AndHttpSsrf()
+    {
+        // 1. SSRF: HTTP (sem TLS) bloqueado em modo produção
+        Assert.False(Pitako.Api.Security.PitakoUriSafetyValidator.TryValidateExternalHttpUri("http://webhook.example.com/hook", false, out _, out _));
+        Assert.True(Pitako.Api.Security.PitakoUriSafetyValidator.TryValidateExternalHttpUri("https://8.8.8.8/hook", false, out _, out _));
+
+        // 2. Hardening MercadoPago manifest timestamp replay window (>5 min rejeitado)
+        using (var scope = _app!.Services.CreateScope())
+        {
+            var gw = scope.ServiceProvider.GetRequiredService<Pitako.Api.Services.SaasBillingGatewayService>();
+            var snap = new Pitako.Modules.MasterPanel.Application.Abstractions.SaasGatewaySettingsSnapshot("MercadoPago", true, "mp-key", "mp-secret", false, null);
+            var oldTs = DateTimeOffset.UtcNow.AddMinutes(-15).ToUnixTimeSeconds().ToString();
+            var body = """{"id":"evt-old","data":{"id":"pay-123","status":"approved"}}""";
+            var sig = Pitako.Api.Services.SaasBillingGatewayService.ComputeHmacHex($"id:pay-123;request-id:req-1;ts:{oldTs};", "mp-secret");
+            var resOld = await gw.VerifyAndParseWebhookAsync("mercadopago", body, new Dictionary<string, string>
+            {
+                ["x-signature"] = $"ts={oldTs},v1={sig}",
+                ["x-request-id"] = "req-1"
+            }, snap);
+            Assert.False(resOld.SignatureValid);
+        }
+
+        // 3. Login Admin loja A e Manager na mesma loja -> Manager NÃO pode criar Administrator nem alterar próprias permissões
+        var loginAdminRes = await _client!.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "acai-demo",
+            email = "admin@tropicalexpress.com.br",
+            password = "Store@12345"
+        });
+        var adminToken = (await loginAdminRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        var mgrEmail = $"gerente.sec.{Guid.NewGuid():N}@tropicalexpress.com.br";
+        using (var mkMgr = new HttpRequestMessage(HttpMethod.Post, "/api/v1/store/users"))
+        {
+            mkMgr.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+            mkMgr.Content = JsonContent.Create(new
+            {
+                fullName = "Gerente Limite",
+                email = mgrEmail,
+                password = "Manager@12345",
+                role = 2 // Manager
+            });
+            Assert.Equal(HttpStatusCode.Created, (await _client.SendAsync(mkMgr)).StatusCode);
+        }
+
+        var mgrLogin = await _client.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "acai-demo",
+            email = mgrEmail,
+            password = "Manager@12345"
+        });
+        var mgrJson = await mgrLogin.Content.ReadFromJsonAsync<JsonElement>();
+        var mgrToken = mgrJson.GetProperty("accessToken").GetString()!;
+
+        // Escalação 3a: Manager tentando criar usuário Administrator -> 403 Forbidden
+        using (var escAdmin = new HttpRequestMessage(HttpMethod.Post, "/api/v1/store/users"))
+        {
+            escAdmin.Headers.Authorization = new AuthenticationHeaderValue("Bearer", mgrToken);
+            escAdmin.Content = JsonContent.Create(new
+            {
+                fullName = "Invasor Admin",
+                email = $"inv.{Guid.NewGuid():N}@tropicalexpress.com.br",
+                password = "Invasor@12345",
+                role = 1 // Administrator
+            });
+            Assert.Equal(HttpStatusCode.Forbidden, (await _client.SendAsync(escAdmin)).StatusCode);
+        }
+
+        // Escalação 3b: usuário com Security apenas View NÃO pode limpar logs nem criar perfil especial
+        var viewerEmail = $"viewer.sec.{Guid.NewGuid():N}@tropicalexpress.com.br";
+        Guid acaiIdForViewer;
+        using (var lookupScope = _app.Services.CreateScope())
+        {
+            lookupScope.ServiceProvider.GetRequiredService<ITenantContextSetter>().SetMasterScope();
+            var acai = (await lookupScope.ServiceProvider.GetRequiredService<ITenantRepository>().FindBySlugAsync("acai-demo"))!;
+            acaiIdForViewer = acai.Id;
+        }
+        using (var scope = _app.Services.CreateScope())
+        {
+            var sp = scope.ServiceProvider;
+            sp.GetRequiredService<ITenantContextSetter>().SetTenant(acaiIdForViewer, Pitako.MultiTenancy.TenantResolutionSource.AuthenticatedSession);
+            var adminUser = (await sp.GetRequiredService<IUserRepository>().FindByEmailAsync(UserScope.Establishment, acaiIdForViewer, "ADMIN@TROPICALEXPRESS.COM.BR"))!;
+            var userAuth = sp.GetRequiredService<UserAuthorizationService>();
+            var createdViewer = await userAuth.CreateEstablishmentUserAsync(
+                adminUser,
+                acaiIdForViewer,
+                "Auditor Somente Leitura",
+                viewerEmail,
+                "Viewer@12345",
+                EstablishmentRole.Financial,
+                customGrants: [new ModulePermissionGrant(SystemModules.Security, PermissionAction.View)]);
+            Assert.True(createdViewer.IsSuccess);
+        }
+
+        var viewerLogin = await _client.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "acai-demo",
+            email = viewerEmail,
+            password = "Viewer@12345"
+        });
+        var viewerToken = (await viewerLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        using (var clearLogsReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/security/audit-logs/clear"))
+        {
+            clearLogsReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", viewerToken);
+            Assert.Equal(HttpStatusCode.Forbidden, (await _client.SendAsync(clearLogsReq)).StatusCode);
+        }
+
+        // 4. Privacidade Chat Público: GET /chat?phone=... sem sessionToken NÃO vaza histórico!
+        const string victimPhone = "16998887755";
+        var postChat = await _client.PostAsJsonAsync("/api/v1/public/store/acai-demo/chat", new
+        {
+            customerName = "Cliente Privado",
+            customerPhone = victimPhone,
+            message = "Meu endereço secreto é Rua X 999"
+        });
+        Assert.Equal(HttpStatusCode.OK, postChat.StatusCode);
+        var postChatJson = await postChat.Content.ReadFromJsonAsync<JsonElement>();
+        var validChatToken = postChatJson.GetProperty("sessionToken").GetString()!;
+
+        var spyGet = await _client.GetFromJsonAsync<JsonElement>($"/api/v1/public/store/acai-demo/chat?phone={victimPhone}");
+        Assert.Equal(0, spyGet.GetProperty("messages").GetArrayLength());
+
+        var legitimateGet = await _client.GetFromJsonAsync<JsonElement>($"/api/v1/public/store/acai-demo/chat?sessionToken={Uri.EscapeDataString(validChatToken)}");
+        Assert.True(legitimateGet.GetProperty("messages").GetArrayLength() >= 1);
+
+        // 5. Bypass cross-tenant webhook iFood bloqueado (conta de uma loja NÃO assina merchant de outra loja)
+        var masterLogin = await _client.PostAsJsonAsync("/api/v1/auth/login-saas", new { email = "master@pitako.com.br", password = "Master@12345" });
+        var masterToken = (await masterLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        using var plansReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/master/plans");
+        plansReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+        var unlimPlanId = (await (await _client.SendAsync(plansReq)).Content.ReadFromJsonAsync<JsonElement>())
+            .EnumerateArray().First(p => p.GetProperty("unlimitedEstablishments").GetBoolean()).GetProperty("id").GetGuid();
+
+        using var mkCust = new HttpRequestMessage(HttpMethod.Post, "/api/v1/master/customers-subscriptions");
+        mkCust.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+        mkCust.Content = JsonContent.Create(new
+        {
+            customerName = "Loja Atacante Holding",
+            documentNumber = "77888999000181",
+            billingEmail = $"att.hold.{Guid.NewGuid():N}@b.local",
+            phone = "16991110000",
+            planId = unlimPlanId,
+            startWithTrial = false
+        });
+        var custBId = (await (await _client.SendAsync(mkCust)).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("customerId").GetGuid();
+
+        var slugB = $"atacante-sec-{Guid.NewGuid().ToString("N")[..6]}";
+        using var mkStoreB = new HttpRequestMessage(HttpMethod.Post, "/api/v1/store/establishments");
+        mkStoreB.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+        mkStoreB.Content = JsonContent.Create(new
+        {
+            customerAccountId = custBId,
+            legalName = "Atacante Sec LTDA",
+            tradeName = "Atacante Sec",
+            slug = slugB,
+            cnpj = "77.888.999/0001-81",
+            segmentCode = "acaiteria"
+        });
+        var storeBRes = await _client.SendAsync(mkStoreB);
+        Assert.Equal(HttpStatusCode.Created, storeBRes.StatusCode);
+        var storeBId = (await storeBRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("tenant").GetProperty("id").GetGuid();
+
+        var attackerEmail = $"attacker.{Guid.NewGuid():N}@b.local";
+        using var mkAdmB = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/master/establishments/{storeBId}/admin-user");
+        mkAdmB.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+        mkAdmB.Content = JsonContent.Create(new
+        {
+            fullName = "Attacker B",
+            email = attackerEmail,
+            password = "Attacker@12345",
+            role = 1
+        });
+        Assert.Equal(HttpStatusCode.Created, (await _client.SendAsync(mkAdmB)).StatusCode);
+
+        const string merchantA = "99991111-2222-3333-4444-555566667777";
+        const string secretA = "segredo-privado-loja-a-2026";
+        const string secretAttacker = "segredo-atacante-loja-b-2026";
+
+        using var connectA = new HttpRequestMessage(HttpMethod.Post, "/api/v1/marketplaces/accounts");
+        connectA.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        connectA.Content = JsonContent.Create(new
+        {
+            provider = 1,
+            accountLabel = "iFood Sec A",
+            clientOrMerchantIdentifier = Guid.NewGuid().ToString("D"),
+            rawSecretPayload = secretA
+        });
+        var accARes = await _client.SendAsync(connectA);
+        Assert.Equal(HttpStatusCode.Created, accARes.StatusCode);
+        var accAId = (await accARes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        using var bindA = new HttpRequestMessage(HttpMethod.Post, "/api/v1/marketplaces/bindings");
+        bindA.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+        bindA.Content = JsonContent.Create(new
+        {
+            partnerAccountId = accAId,
+            externalMerchantId = merchantA,
+            externalStoreName = "Acai Demo Sec",
+            autoAcceptOrders = false
+        });
+        Assert.Equal(HttpStatusCode.Created, (await _client.SendAsync(bindA)).StatusCode);
+
+        var attLogin = await _client.PostAsJsonAsync("/api/v1/auth/login-store", new { storeSlug = slugB, email = attackerEmail, password = "Attacker@12345" });
+        var attToken = (await attLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        using var connectB = new HttpRequestMessage(HttpMethod.Post, "/api/v1/marketplaces/accounts");
+        connectB.Headers.Authorization = new AuthenticationHeaderValue("Bearer", attToken);
+        connectB.Content = JsonContent.Create(new
+        {
+            provider = 1,
+            accountLabel = "iFood Sec Attacker",
+            clientOrMerchantIdentifier = Guid.NewGuid().ToString("D"),
+            rawSecretPayload = secretAttacker
+        });
+        Assert.Equal(HttpStatusCode.Created, (await _client.SendAsync(connectB)).StatusCode);
+
+        var forgedBody = $$"""{"orderId":"IF-FORGED-99","displayId":"99","merchantId":"{{merchantA}}","customerName":"Forjado","totalAmount":99,"orderType":"DELIVERY","items":[{"externalCode":"SKU","name":"Item","quantity":1,"unitPrice":99}]}""";
+        var forgedSig = Convert.ToHexString(System.Security.Cryptography.HMACSHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(secretAttacker),
+            System.Text.Encoding.UTF8.GetBytes(forgedBody))).ToLowerInvariant();
+        using var forgedWh = new HttpRequestMessage(HttpMethod.Post, "/api/v1/public/webhooks/marketplaces/ifood");
+        forgedWh.Headers.Add("X-IFood-Signature", forgedSig);
+        forgedWh.Content = new StringContent(forgedBody, System.Text.Encoding.UTF8, "application/json");
+        Assert.Equal(HttpStatusCode.Unauthorized, (await _client.SendAsync(forgedWh)).StatusCode);
+    }
 }

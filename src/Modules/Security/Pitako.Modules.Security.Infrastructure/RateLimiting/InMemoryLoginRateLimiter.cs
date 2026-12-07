@@ -31,6 +31,9 @@ public sealed class InMemoryLoginRateLimiter : ILoginRateLimiter
 
     public void RegisterAttempt(string key, DateTimeOffset utcNow)
     {
+        if (_attempts.Count > 10_000)
+            CleanupStaleBuckets(utcNow);
+
         var queue = _attempts.GetOrAdd(key, _ => new Queue<DateTimeOffset>());
         lock (queue)
         {
@@ -47,6 +50,19 @@ public sealed class InMemoryLoginRateLimiter : ILoginRateLimiter
         while (queue.Count > 0 && queue.Peek() <= cutoff)
         {
             queue.Dequeue();
+        }
+    }
+
+    private void CleanupStaleBuckets(DateTimeOffset utcNow)
+    {
+        foreach (var kv in _attempts)
+        {
+            lock (kv.Value)
+            {
+                PruneExpired(kv.Value, utcNow);
+                if (kv.Value.Count == 0)
+                    _attempts.TryRemove(kv.Key, out _);
+            }
         }
     }
 }

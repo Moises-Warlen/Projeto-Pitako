@@ -198,8 +198,8 @@ public static partial class PitakoStoreSuiteEndpoints
             var qrSession = await PitakoBotTrainingHelper.LoadQrSessionAsync(settingRepo, tenantId, ct);
             var (bridgeCfg, bridgeKey, fromEnv) = await PitakoBotTrainingHelper.LoadBridgeConfigAsync(
                 settingRepo, protector, configuration, tenantId, tenant?.Slug, ct);
-            var baseHost = $"{http.Request.Scheme}://{http.Request.Host}";
-            var webhookUrl = BuildEvolutionWebhookUrl(http, tenant?.Slug, tenantId, configuration);
+            var baseHost = PitakoIFoodEndpoints.ResolvePublicApiUrl(configuration, http);
+            var webhookUrl = BuildEvolutionWebhookUrl(http, tenant?.Slug, configuration);
             var feedbacks = await PitakoBotTrainingHelper.LoadFeedbacksAsync(
                 settingRepo,
                 tenantId,
@@ -330,9 +330,10 @@ public static partial class PitakoStoreSuiteEndpoints
                 settingRepo, protector, configuration, tenantId, tenant?.Slug, ct);
             if (!string.IsNullOrWhiteSpace(bridgeCfg.BridgeUrl) && !string.IsNullOrWhiteSpace(bridgeKey))
             {
-                var webhookUrl = BuildEvolutionWebhookUrl(http, tenant?.Slug, tenant?.Id, configuration);
+                var webhookUrl = BuildEvolutionWebhookUrl(http, tenant?.Slug, configuration);
+                var webhookSecret = PitakoWhatsAppMediaAndSecurityHelper.ComputeEvolutionWebhookSecret(configuration, tenantId, tenant?.Slug);
                 await PitakoBotTrainingHelper.EnsureEvolutionWebhookAsync(
-                    bridgeCfg.BridgeUrl, bridgeKey, bridgeCfg.InstanceName, webhookUrl, ct);
+                    bridgeCfg.BridgeUrl, bridgeKey, bridgeCfg.InstanceName, webhookUrl, ct, webhookSecret);
             }
 
             return Results.Ok(new { saved = true });
@@ -348,7 +349,7 @@ public static partial class PitakoStoreSuiteEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, PermissionAction.Create, ct);
             if (err is not null) return err;
 
             var tenantId = user!.TenantId!.Value;
@@ -364,9 +365,10 @@ public static partial class PitakoStoreSuiteEndpoints
 
             if (hasBridge)
             {
-                var webhookUrl = BuildEvolutionWebhookUrl(http, tenant?.Slug, tenant?.Id, configuration);
+                var webhookUrl = BuildEvolutionWebhookUrl(http, tenant?.Slug, configuration);
+                var webhookSecret = PitakoWhatsAppMediaAndSecurityHelper.ComputeEvolutionWebhookSecret(configuration, tenantId, tenant?.Slug);
                 var outcome = await PitakoBotTrainingHelper.CallEvolutionConnectAsync(
-                    bridgeCfg.BridgeUrl, bridgeKey!, bridgeCfg.InstanceName, webhookUrl, ct);
+                    bridgeCfg.BridgeUrl, bridgeKey!, bridgeCfg.InstanceName, webhookUrl, ct, webhookSecret);
                 if (!outcome.Success)
                 {
                     return ApiSecurityGuard.ProblemFromError(Error.Conflict(
@@ -443,7 +445,7 @@ public static partial class PitakoStoreSuiteEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
             var tenantId = user!.TenantId!.Value;
@@ -462,9 +464,10 @@ public static partial class PitakoStoreSuiteEndpoints
                         "WhatsApp.NotPairedYet",
                         $"Aparelho ainda não pareado na Bridge (status: '{stateLabel}'). Leia o QR Code em Dispositivos Conectados no celular e clique novamente."));
                 }
-                var webhookUrl = BuildEvolutionWebhookUrl(http, tenant?.Slug, tenant?.Id, configuration);
+                var webhookUrl = BuildEvolutionWebhookUrl(http, tenant?.Slug, configuration);
+                var webhookSecret = PitakoWhatsAppMediaAndSecurityHelper.ComputeEvolutionWebhookSecret(configuration, tenantId, tenant?.Slug);
                 await PitakoBotTrainingHelper.EnsureEvolutionWebhookAsync(
-                    bridgeCfg.BridgeUrl, bridgeKey, bridgeCfg.InstanceName, webhookUrl, ct);
+                    bridgeCfg.BridgeUrl, bridgeKey, bridgeCfg.InstanceName, webhookUrl, ct, webhookSecret);
             }
             var channels = await channelRepo.ListAllAsync(ct);
             var existing = channels.FirstOrDefault();
@@ -512,7 +515,7 @@ public static partial class PitakoStoreSuiteEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
             var tenantId = user!.TenantId!.Value;
@@ -575,7 +578,7 @@ public static partial class PitakoStoreSuiteEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
             var tenant = await tenantRepo.FindByIdAsync(user!.TenantId!.Value, ct);
@@ -655,7 +658,7 @@ public static partial class PitakoStoreSuiteEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
             var tenantId = user!.TenantId!.Value;
@@ -678,7 +681,7 @@ public static partial class PitakoStoreSuiteEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
             var tenantId = user!.TenantId!.Value;
@@ -733,7 +736,7 @@ public static partial class PitakoStoreSuiteEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
             var tenantId = user!.TenantId!.Value;
@@ -762,7 +765,7 @@ public static partial class PitakoStoreSuiteEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, PermissionAction.Delete, ct);
             if (err is not null) return err;
 
             var tenantId = user!.TenantId!.Value;
@@ -796,7 +799,7 @@ public static partial class PitakoStoreSuiteEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
             var tenantId = user!.TenantId!.Value;
@@ -864,9 +867,10 @@ public static partial class PitakoStoreSuiteEndpoints
                 settingRepo, protector, configuration, tenantId, tenant?.Slug, ct);
             if (!string.IsNullOrWhiteSpace(bridgeCfg.BridgeUrl) && !string.IsNullOrWhiteSpace(bridgeKey))
             {
-                var webhookUrl = BuildEvolutionWebhookUrl(http, tenant?.Slug, tenantId, configuration);
+                var webhookUrl = BuildEvolutionWebhookUrl(http, tenant?.Slug, configuration);
+                var webhookSecret = PitakoWhatsAppMediaAndSecurityHelper.ComputeEvolutionWebhookSecret(configuration, tenantId, tenant?.Slug);
                 await PitakoBotTrainingHelper.EnsureEvolutionWebhookAsync(
-                    bridgeCfg.BridgeUrl, bridgeKey, bridgeCfg.InstanceName, webhookUrl, ct);
+                    bridgeCfg.BridgeUrl, bridgeKey, bridgeCfg.InstanceName, webhookUrl, ct, webhookSecret);
             }
 
             return Results.Ok(new { updated = true, existing.Id, existing.IsActive, botState.AiEnabled, botState.GeminiApiKeyMasked });
@@ -1216,8 +1220,8 @@ public static partial class PitakoStoreSuiteEndpoints
 
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
 
-            var (bridgeCfg, bridgeKey, _) = await PitakoBotTrainingHelper.LoadBridgeConfigAsync(settingRepo, protector, configuration, tenant.Id, tenant.Slug, ct);
-            if (!PitakoWhatsAppMediaAndSecurityHelper.VerifyEvolutionWebhookSecret(http, configuration, tenant.Id, tenant.Slug, bridgeKey))
+            var (bridgeCfg, bridgeKey, fromGlobalEnv) = await PitakoBotTrainingHelper.LoadBridgeConfigAsync(settingRepo, protector, configuration, tenant.Id, tenant.Slug, ct);
+            if (!PitakoWhatsAppMediaAndSecurityHelper.VerifyEvolutionWebhookSecret(http, configuration, tenant.Id, tenant.Slug, bridgeKey, fromGlobalEnv))
                 return Results.Unauthorized();
 
             if (payload.TryGetProperty("event", out var evEl) && evEl.ValueKind == JsonValueKind.String)
@@ -1544,7 +1548,7 @@ public static partial class PitakoStoreSuiteEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.WhatsApp, PermissionAction.Create, ct);
             if (err is not null) return err;
 
             if (string.IsNullOrWhiteSpace(req.Title) || string.IsNullOrWhiteSpace(req.MessageText))
@@ -1593,19 +1597,22 @@ public static partial class PitakoStoreSuiteEndpoints
 
         v1.MapGet("/public/store/{slug}/chat", async (
             string slug,
-            string? phone,
+            string? sessionToken,
             ITenantRepository tenantRepo,
             ITenantContextSetter setter,
-            IWhatsAppChannelConfigRepository channelRepo,
             IWhatsAppConversationRepository convRepo,
+            IWhatsAppSecretProtector protector,
             IGlobalSettingRepository settingRepo,
             IStoreVisualIdentityRepository identityRepo,
             IClock clock,
+            HttpContext http,
             CancellationToken ct) =>
         {
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
             if (tenant is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+            if (tenant.Status is TenantStatus.Suspended or TenantStatus.Cancelled)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Store.Inactive", "Estabelecimento suspenso ou inativo no momento."));
 
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
             var ops = await LoadStoreOpsStateAsync(settingRepo, tenant.Id, tenant, ct);
@@ -1613,12 +1620,17 @@ public static partial class PitakoStoreSuiteEndpoints
             var pub = identity?.GetPublishedView();
             var opStatus = StoreOperatingHoursHelper.Evaluate(pub?.OperatingHoursJson, pub?.IsTemporarilyPaused ?? false, pub?.PauseReason, clock.UtcNow);
 
-            var cleanPhone = NormalizeDigits(phone);
-            var channels = await channelRepo.ListAllAsync(ct);
-            var channel = channels.FirstOrDefault();
-            var conv = channel is not null && !string.IsNullOrWhiteSpace(cleanPhone)
-                ? await convRepo.FindByCustomerPhoneAsync(channel.Id, cleanPhone, ct)
-                : null;
+            var effectiveSessionToken = !string.IsNullOrWhiteSpace(sessionToken)
+                ? sessionToken
+                : http.Request.Headers["X-Pitako-Chat-Token"].FirstOrDefault();
+
+            WhatsAppConversation? conv = null;
+            if (TryValidateWebChatToken(protector, effectiveSessionToken, tenant.Id, clock.UtcNow, out var verifiedConvId))
+            {
+                conv = await convRepo.FindByIdAsync(verifiedConvId, ct);
+                if (conv is not null && conv.TenantId != tenant.Id)
+                    conv = null;
+            }
 
             var messagesDto = conv is null
                 ? []
@@ -1632,7 +1644,7 @@ public static partial class PitakoStoreSuiteEndpoints
                 statusBadge = opStatus.StatusLabel,
                 messages = messagesDto
             });
-        });
+        }).RequireRateLimiting("public-order-tracking");
 
         v1.MapPost("/public/store/{slug}/chat", async (
             string slug,
@@ -1641,6 +1653,7 @@ public static partial class PitakoStoreSuiteEndpoints
             ITenantContextSetter setter,
             IWhatsAppChannelConfigRepository channelRepo,
             IWhatsAppConversationRepository convRepo,
+            IWhatsAppSecretProtector protector,
             IGlobalSettingRepository settingRepo,
             IStoreVisualIdentityRepository identityRepo,
             PitakoWhatsAppSalesAgentService salesAgent,
@@ -1655,15 +1668,21 @@ public static partial class PitakoStoreSuiteEndpoints
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
             if (tenant is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+            if (tenant.Status is TenantStatus.Suspended or TenantStatus.Cancelled)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Store.Inactive", "Estabelecimento suspenso ou inativo no momento."));
 
             setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
 
             if (string.IsNullOrWhiteSpace(req.Message))
                 return ApiSecurityGuard.ProblemFromError(Error.Validation("Chat.Empty", "Digite sua mensagem."));
 
+            var headerChatToken = !string.IsNullOrWhiteSpace(req.SessionToken)
+                ? req.SessionToken
+                : http.Request.Headers["X-Pitako-Chat-Token"].FirstOrDefault();
+
             var cleanPhone = NormalizeDigits(req.CustomerPhone);
             if (string.IsNullOrWhiteSpace(cleanPhone))
-                cleanPhone = $"web-{DateTimeOffset.UtcNow.ToUnixTimeSeconds()}";
+                cleanPhone = $"web-{Guid.NewGuid().ToString("N")[..12]}";
 
             var channels = await channelRepo.ListAllAsync(ct);
             var channel = channels.FirstOrDefault();
@@ -1740,7 +1759,9 @@ public static partial class PitakoStoreSuiteEndpoints
             var pub = identity?.GetPublishedView();
             var opStatus = StoreOperatingHoursHelper.Evaluate(pub?.OperatingHoursJson, pub?.IsTemporarilyPaused ?? false, pub?.PauseReason, clock.UtcNow);
 
+            var turnStartedAtUtc = clock.UtcNow;
             var conv = await convRepo.FindMatchingForInboundAsync(channel.Id, cleanPhone, textTrimmed, ct);
+            var isNewWebConv = conv is null;
             if (conv is null)
             {
                 var st = WhatsAppConversation.Start(tenant.Id, channel.Id, cleanPhone, string.IsNullOrWhiteSpace(req.CustomerName) ? "Cliente Vitrine" : req.CustomerName.Trim(), clock.UtcNow);
@@ -1877,14 +1898,23 @@ public static partial class PitakoStoreSuiteEndpoints
 
             var webTraining = await PitakoBotTrainingHelper.LoadTrainingAsync(settingRepo, tenant.Id, ct, tenant, publicMenuUrl);
             var effectiveWebAgentName = PitakoBotTrainingHelper.ResolveEffectiveAttendantName(webTraining.AttendantName, ops.ChatAgentName, tenant.TradeName);
+            var issuedChatToken = IssueWebChatToken(protector, tenant.Id, conv.Id, clock.UtcNow);
+            var canReadHistory = isNewWebConv ||
+                (TryValidateWebChatToken(protector, headerChatToken, tenant.Id, clock.UtcNow, out var tokConvId) && tokConvId == conv.Id);
+            var visibleMsgs = (canReadHistory
+                    ? conv.Messages
+                    : conv.Messages.Where(m => m.SentAtUtc >= turnStartedAtUtc))
+                .OrderBy(m => m.SentAtUtc)
+                .Select(m => new ChatMessageDto(m.Id, m.Direction.ToString(), m.ContentText, m.SentAtUtc));
 
             return Results.Ok(new
             {
                 conversationId = conv.Id,
+                sessionToken = issuedChatToken,
                 agentName = effectiveWebAgentName,
-                messages = conv.Messages.OrderBy(m => m.SentAtUtc).Select(m => new ChatMessageDto(m.Id, m.Direction.ToString(), m.ContentText, m.SentAtUtc))
+                messages = visibleMsgs
             });
-        });
+        }).RequireRateLimiting("public-order-tracking");
     }
 
     private static void MapPrintingSuiteEndpoints(RouteGroupBuilder v1)
@@ -1952,7 +1982,7 @@ public static partial class PitakoStoreSuiteEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Printing, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Printing, PermissionAction.Create, ct);
             if (err is not null) return err;
 
             if (string.IsNullOrWhiteSpace(req.DisplayName) || string.IsNullOrWhiteSpace(req.EndpointOrPort))
@@ -2032,7 +2062,7 @@ public static partial class PitakoStoreSuiteEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Printing, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Printing, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
             var printer = await printerRepo.FindByIdAsync(id, ct);
@@ -2077,7 +2107,7 @@ public static partial class PitakoStoreSuiteEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Printing, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Printing, PermissionAction.Delete, ct);
             if (err is not null) return err;
 
             var printer = await printerRepo.FindByIdAsync(id, ct);
@@ -2100,7 +2130,7 @@ public static partial class PitakoStoreSuiteEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Printing, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Printing, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
             var printer = await printerRepo.FindByIdAsync(id, ct);
@@ -2132,7 +2162,7 @@ public static partial class PitakoStoreSuiteEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Printing, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Printing, PermissionAction.Print, ct);
             if (err is not null) return err;
 
             var printer = await printerRepo.FindByIdAsync(id, ct);
@@ -2220,7 +2250,7 @@ public static partial class PitakoStoreSuiteEndpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Orders, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Orders, PermissionAction.Print, ct);
             if (err is not null) return err;
 
             var order = await orderRepo.FindByIdAsync(id, ct);
@@ -2936,25 +2966,16 @@ public static partial class PitakoStoreSuiteEndpoints
         await repo.SaveChangesAsync(ct);
     }
 
-    private static string? BuildEvolutionWebhookUrl(HttpContext http, string? slug, Guid? tenantId = null, IConfiguration? configuration = null)
+    private static string? BuildEvolutionWebhookUrl(HttpContext http, string? slug, IConfiguration? configuration = null)
     {
         if (string.IsNullOrWhiteSpace(slug))
             return null;
 
-        var host = http.Request.Host.Value ?? string.Empty;
-        var forwardedProto = http.Request.Headers["X-Forwarded-Proto"].FirstOrDefault();
-        var isLocal = host.StartsWith("localhost", StringComparison.OrdinalIgnoreCase) || host.StartsWith("127.0.0.1", StringComparison.OrdinalIgnoreCase);
-        var scheme = string.Equals(forwardedProto, "https", StringComparison.OrdinalIgnoreCase) || !isLocal
-            ? "https"
-            : http.Request.Scheme;
+        var baseRoot = configuration is not null
+            ? PitakoIFoodEndpoints.ResolvePublicApiUrl(configuration, http)
+            : $"{http.Request.Scheme}://{http.Request.Host}";
 
-        var baseUrl = $"{scheme}://{host}/api/v1/public/whatsapp/evolution-webhook/{slug.Trim().ToLowerInvariant()}";
-        if (tenantId.HasValue && tenantId.Value != Guid.Empty)
-        {
-            var secret = PitakoWhatsAppMediaAndSecurityHelper.ComputeEvolutionWebhookSecret(configuration, tenantId.Value, slug);
-            return $"{baseUrl}?secret={Uri.EscapeDataString(secret)}";
-        }
-        return baseUrl;
+        return $"{baseRoot.TrimEnd('/')}/api/v1/public/whatsapp/evolution-webhook/{slug.Trim().ToLowerInvariant()}";
     }
 
     private static string ExtractEvolutionMessageText(JsonElement dataEl)
@@ -3124,7 +3145,40 @@ public static partial class PitakoStoreSuiteEndpoints
     public sealed record CleanupConversationsReq(IReadOnlyList<Guid> ConversationIds, string? Reason = null);
     public sealed record SendTestWaReq(string TargetPhone, string MessageText);
     public sealed record CreateCampaignReq(string Title, string MessageText);
-    public sealed record PublicChatMessageReq(string? CustomerName, string? CustomerPhone, string Message);
+    private static string IssueWebChatToken(IWhatsAppSecretProtector protector, Guid tenantId, Guid conversationId, DateTimeOffset utcNow) =>
+        protector.Protect($"WEBCHAT|{tenantId:N}|{conversationId:N}|{utcNow.AddDays(30):O}");
+
+    private static bool TryValidateWebChatToken(
+        IWhatsAppSecretProtector protector,
+        string? rawToken,
+        Guid tenantId,
+        DateTimeOffset utcNow,
+        out Guid conversationId)
+    {
+        conversationId = Guid.Empty;
+        if (string.IsNullOrWhiteSpace(rawToken))
+            return false;
+        try
+        {
+            var raw = protector.Unprotect(rawToken.Trim());
+            var parts = raw.Split('|');
+            if (parts.Length == 4 &&
+                parts[0] == "WEBCHAT" &&
+                Guid.TryParseExact(parts[1], "N", out var tokTenant) &&
+                tokTenant == tenantId &&
+                Guid.TryParseExact(parts[2], "N", out var tokConv) &&
+                DateTimeOffset.TryParse(parts[3], out var exp) &&
+                exp > utcNow)
+            {
+                conversationId = tokConv;
+                return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    public sealed record PublicChatMessageReq(string? CustomerName, string? CustomerPhone, string Message, string? SessionToken = null);
     public sealed record UpdateOperationalSettingsReq(
         decimal FeePerKm,
         decimal MinFreightFee,

@@ -1,3 +1,5 @@
+import { API_BASE_URL, loadSession } from "./api";
+
 export interface LocalAgentHealth {
   online: boolean;
   machineName?: string;
@@ -21,14 +23,56 @@ export interface LocalScaleReading {
 }
 
 export const DEFAULT_LOCAL_AGENT_PORT = 18450;
+let cachedBridgeSecret: string | null = null;
+let inflightSecretFetch: Promise<string | null> | null = null;
+
+export function setLocalAgentBridgeSecret(secret?: string | null): void {
+  cachedBridgeSecret = secret?.trim() || null;
+}
+
+async function resolveLocalBridgeSecret(): Promise<string | null> {
+  if (cachedBridgeSecret) return cachedBridgeSecret;
+  if (typeof window === "undefined") return null;
+  const session = loadSession();
+  if (!session?.accessToken) return null;
+  if (inflightSecretFetch) return inflightSecretFetch;
+
+  inflightSecretFetch = (async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/v1/printing/agent/status`, {
+        method: "GET",
+        credentials: "include",
+        cache: "no-store",
+        headers: { Authorization: `Bearer ${session.accessToken}` },
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { localBridgeSecret?: string | null };
+      if (data?.localBridgeSecret) {
+        cachedBridgeSecret = data.localBridgeSecret.trim();
+        return cachedBridgeSecret;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      inflightSecretFetch = null;
+    }
+  })();
+
+  return inflightSecretFetch;
+}
 
 export async function probeLocalAgent(port = DEFAULT_LOCAL_AGENT_PORT): Promise<LocalAgentHealth | null> {
   if (typeof window === "undefined") return null;
+  const secret = await resolveLocalBridgeSecret();
+  if (!secret) return null;
+
   const ctrl = new AbortController();
   const timer = window.setTimeout(() => ctrl.abort(), 900);
   try {
     const res = await fetch(`http://127.0.0.1:${port}/health`, {
       method: "GET",
+      headers: { "X-Pitako-Local-Secret": secret },
       signal: ctrl.signal,
       cache: "no-store",
     });
@@ -51,12 +95,20 @@ export async function printViaLocalAgent(
   },
   port = DEFAULT_LOCAL_AGENT_PORT
 ): Promise<{ printed: boolean; message: string }> {
+  const secret = await resolveLocalBridgeSecret();
+  if (!secret) {
+    return { printed: false, message: "Agente Local não pareado (gere ou carregue o token em /admin)." };
+  }
+
   const ctrl = new AbortController();
   const timer = window.setTimeout(() => ctrl.abort(), 3500);
   try {
     const res = await fetch(`http://127.0.0.1:${port}/print`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-Pitako-Local-Secret": secret,
+      },
       body: JSON.stringify(params),
       signal: ctrl.signal,
     });
@@ -84,6 +136,9 @@ export async function readScaleViaLocalAgent(
   port = DEFAULT_LOCAL_AGENT_PORT
 ): Promise<LocalScaleReading | null> {
   if (typeof window === "undefined") return null;
+  const secret = await resolveLocalBridgeSecret();
+  if (!secret) return null;
+
   const ctrl = new AbortController();
   const timer = window.setTimeout(() => ctrl.abort(), 2500);
   try {
@@ -94,6 +149,7 @@ export async function readScaleViaLocalAgent(
     const q = qs.toString();
     const res = await fetch(`http://127.0.0.1:${port}/scale/weight${q ? `?${q}` : ""}`, {
       method: "GET",
+      headers: { "X-Pitako-Local-Secret": secret },
       signal: ctrl.signal,
       cache: "no-store",
     });

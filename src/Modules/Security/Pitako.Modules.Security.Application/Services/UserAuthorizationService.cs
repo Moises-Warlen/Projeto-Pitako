@@ -60,6 +60,19 @@ public sealed class UserAuthorizationService
 
                 return Result.Failure<User>(Error.Forbidden("Security.MasterAccessDenied", "Somente administradores autorizados podem administrar usuários SaaS."));
             }
+
+            if (actor.SaasRole != SaasRole.MasterAdministrator)
+            {
+                if (role == SaasRole.MasterAdministrator)
+                {
+                    return Result.Failure<User>(Error.Forbidden("Security.PrivilegeEscalationForbidden", "Apenas MasterAdministrator pode criar outro MasterAdministrator."));
+                }
+
+                if (customGrants is not null && HasPrivilegeEscalationInGrants(actor, customGrants, restrictSecurityAdmin: true))
+                {
+                    return Result.Failure<User>(Error.Forbidden("Security.PrivilegeEscalationForbidden", "Não é permitido conceder permissões acima do seu próprio nível de acesso."));
+                }
+            }
         }
 
         var passwordValidation = _passwordStrengthValidator.Validate(initialPassword);
@@ -119,6 +132,15 @@ public sealed class UserAuthorizationService
         if (!actor.HasPermission(SystemModules.Security, PermissionAction.Create))
             return Result.Failure<User>(Error.Forbidden("Security.CreateUserForbidden", "Permissão insuficiente para cadastrar usuários."));
 
+        if (actor.Scope == UserScope.Establishment && !actor.HasPermission(SystemModules.Security, PermissionAction.Administer))
+        {
+            if (role == EstablishmentRole.Administrator)
+                return Result.Failure<User>(Error.Forbidden("Security.PrivilegeEscalationForbidden", "Apenas administradores da loja podem criar outro Administrador."));
+
+            if (customGrants is not null && HasPrivilegeEscalationInGrants(actor, customGrants, restrictSecurityAdmin: true))
+                return Result.Failure<User>(Error.Forbidden("Security.PrivilegeEscalationForbidden", "Não é permitido conceder permissões administrativas acima do seu perfil."));
+        }
+
         var passwordValidation = _passwordStrengthValidator.Validate(initialPassword);
         if (passwordValidation.IsFailure)
             return Result.Failure<User>(passwordValidation.Error);
@@ -170,6 +192,18 @@ public sealed class UserAuthorizationService
         var targetUser = await _userRepository.FindByIdAsync(targetUserId, cancellationToken);
         if (targetUser is null || targetUser.Scope != UserScope.Saas)
             return Result.Failure(Error.NotFound("User.NotFound", "Usuário SaaS alvo não encontrado."));
+
+        if (actor.Id == targetUser.Id && actor.SaasRole != SaasRole.MasterAdministrator)
+            return Result.Failure(Error.Forbidden("Security.SelfPrivilegeModificationForbidden", "Não é permitido alterar as próprias permissões."));
+
+        if (actor.SaasRole != SaasRole.MasterAdministrator)
+        {
+            if (targetUser.SaasRole == SaasRole.MasterAdministrator)
+                return Result.Failure(Error.Forbidden("Security.PrivilegeEscalationForbidden", "Apenas MasterAdministrator pode editar outro MasterAdministrator."));
+
+            if (HasPrivilegeEscalationInGrants(actor, grants, restrictSecurityAdmin: true))
+                return Result.Failure(Error.Forbidden("Security.PrivilegeEscalationForbidden", "Não é permitido conceder permissões acima do seu próprio nível de acesso."));
+        }
 
         var result = targetUser.SetCustomModulePermissions(grants, utcNow);
         if (result.IsFailure)
@@ -338,6 +372,18 @@ public sealed class UserAuthorizationService
             return Result.Failure(Error.Forbidden("Security.PermissionEditForbidden", "Permissão insuficiente para editar permissões."));
         }
 
+        if (actor.Scope == UserScope.Establishment && !actor.HasPermission(SystemModules.Security, PermissionAction.Administer))
+        {
+            if (actor.Id == targetUser.Id)
+                return Result.Failure(Error.Forbidden("Security.SelfPrivilegeModificationForbidden", "Não é permitido alterar as próprias permissões."));
+
+            if (targetUser.EstablishmentRole == EstablishmentRole.Administrator)
+                return Result.Failure(Error.Forbidden("Security.PrivilegeEscalationForbidden", "Apenas administradores da loja podem editar permissões de um Administrador."));
+
+            if (HasPrivilegeEscalationInGrants(actor, grants, restrictSecurityAdmin: true))
+                return Result.Failure(Error.Forbidden("Security.PrivilegeEscalationForbidden", "Não é permitido conceder permissões administrativas acima do seu perfil."));
+        }
+
         var result = targetUser.SetCustomModulePermissions(grants, utcNow);
         if (result.IsFailure)
             return result;
@@ -491,5 +537,38 @@ public sealed class UserAuthorizationService
             actor.Id, null, actor.NormalizedEmail, ipAddress, false,
             $"{description} TargetTenant={targetTenantId}", utcNow), cancellationToken);
         await _userRepository.SaveChangesAsync(cancellationToken);
+    }
+
+    private static bool HasPrivilegeEscalationInGrants(
+        User actor,
+        IEnumerable<ModulePermissionGrant> grants,
+        bool restrictSecurityAdmin)
+    {
+        foreach (var grant in grants)
+        {
+            if (grant.Actions == PermissionAction.None)
+                continue;
+
+            var mod = SystemModules.Normalize(grant.ModuleCode);
+            if (restrictSecurityAdmin &&
+                mod == SystemModules.Security &&
+                (grant.Actions.HasFlag(PermissionAction.Administer) || grant.Actions.HasFlag(PermissionAction.Delete)))
+            {
+                return true;
+            }
+
+            if (restrictSecurityAdmin &&
+                mod == SystemModules.MasterPanel &&
+                grant.Actions.HasFlag(PermissionAction.Administer))
+            {
+                return true;
+            }
+
+            var held = actor.GetEffectivePermission(mod);
+            if ((grant.Actions & ~held) != PermissionAction.None)
+                return true;
+        }
+
+        return false;
     }
 }

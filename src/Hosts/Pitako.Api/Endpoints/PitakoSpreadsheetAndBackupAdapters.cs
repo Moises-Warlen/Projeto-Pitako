@@ -4,6 +4,7 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Xml;
 using System.Xml.Linq;
 using Pitako.Modules.Catalog.Domain;
 using Pitako.Modules.Inventory.Domain;
@@ -360,16 +361,15 @@ public static partial class PitakoSpreadsheetAndBackupAdapters
 
                 var ext = Path.GetExtension(entry.Name).ToLowerInvariant();
                 if (ext is not (".png" or ".jpg" or ".jpeg" or ".webp")) continue;
-                if (entry.Length <= 0 || entry.Length > 900_000) continue;
+                if (entry.Length > 900_000) continue;
 
-                totalUncompressed += entry.Length;
+                var imgBytes = ReadBoundedEntryBytes(entry, 900_000);
+                if (imgBytes is null || imgBytes.Length == 0) continue;
+
+                totalUncompressed += imgBytes.Length;
                 if (totalUncompressed > MaxZipUncompressedBytes)
                     return (false, "Conteúdo descompactado excede limite seguro de 18 MB.", []);
 
-                using var es = entry.Open();
-                using var copy = new MemoryStream();
-                es.CopyTo(copy);
-                var imgBytes = copy.ToArray();
                 var mime = DetectSafeRasterImageMime(imgBytes);
                 if (mime is null) continue;
 
@@ -427,13 +427,22 @@ public static partial class PitakoSpreadsheetAndBackupAdapters
             using var zip = new ZipArchive(ms, ZipArchiveMode.Read, false);
 
             var sharedStrings = new List<string>();
+            var xmlSettings = new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                MaxCharactersInDocument = 15_000_000
+            };
+
             var ssEntry = zip.GetEntry("xl/sharedStrings.xml");
             if (ssEntry is not null)
             {
-                if (ssEntry.Length > MaxZipUncompressedBytes)
+                var ssBytes = ReadBoundedEntryBytes(ssEntry, MaxZipUncompressedBytes);
+                if (ssBytes is null)
                     return (false, "Planilha XLSX excede tamanho seguro.", [], ".xlsx");
-                using var ssStream = ssEntry.Open();
-                var ssDoc = XDocument.Load(ssStream);
+                using var ssStream = new MemoryStream(ssBytes);
+                using var ssReader = XmlReader.Create(ssStream, xmlSettings);
+                var ssDoc = XDocument.Load(ssReader);
                 foreach (var si in ssDoc.Descendants().Where(e => e.Name.LocalName == "si"))
                 {
                     sharedStrings.Add(string.Concat(si.Descendants().Where(t => t.Name.LocalName == "t").Select(t => t.Value)));
@@ -445,11 +454,14 @@ public static partial class PitakoSpreadsheetAndBackupAdapters
                 e.FullName.EndsWith(".xml", StringComparison.OrdinalIgnoreCase));
             if (sheetEntry is null)
                 return (false, "Nenhuma aba de planilha encontrada dentro do arquivo .xlsx.", [], ".xlsx");
-            if (sheetEntry.Length > MaxZipUncompressedBytes)
+
+            var sheetBytes = ReadBoundedEntryBytes(sheetEntry, MaxZipUncompressedBytes);
+            if (sheetBytes is null)
                 return (false, "Planilha XLSX excede tamanho seguro.", [], ".xlsx");
 
-            using var sStream = sheetEntry.Open();
-            var sheetDoc = XDocument.Load(sStream);
+            using var sStream = new MemoryStream(sheetBytes);
+            using var sReader = XmlReader.Create(sStream, xmlSettings);
+            var sheetDoc = XDocument.Load(sReader);
             var table = new List<List<string>>();
 
             foreach (var rowEl in sheetDoc.Descendants().Where(e => e.Name.LocalName == "row"))
@@ -511,11 +523,35 @@ public static partial class PitakoSpreadsheetAndBackupAdapters
         return MapGridToRawRows(grid);
     }
 
+    private static byte[]? ReadBoundedEntryBytes(ZipArchiveEntry entry, int maxBytes)
+    {
+        using var stream = entry.Open();
+        using var ms = new MemoryStream();
+        var buffer = new byte[8192];
+        long total = 0;
+        int read;
+        while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            total += read;
+            if (total > maxBytes)
+                return null;
+            ms.Write(buffer, 0, read);
+        }
+        return ms.ToArray();
+    }
+
     private static List<RawSpreadsheetRow> ParseSpreadsheetMlXml(string xml)
     {
         try
         {
-            var doc = XDocument.Parse(xml);
+            using var sr = new StringReader(xml);
+            using var reader = XmlReader.Create(sr, new XmlReaderSettings
+            {
+                DtdProcessing = DtdProcessing.Prohibit,
+                XmlResolver = null,
+                MaxCharactersInDocument = 15_000_000
+            });
+            var doc = XDocument.Load(reader);
             var grid = doc.Descendants().Where(e => e.Name.LocalName == "Row")
                 .Select(r => r.Elements().Where(e => e.Name.LocalName == "Cell")
                     .Select(c => c.Descendants().FirstOrDefault(d => d.Name.LocalName == "Data")?.Value?.Trim() ?? string.Empty)

@@ -405,14 +405,15 @@ export default function StorePortalLoginPage({ params }: { params: { slug: strin
                   {forgotResult && (
                     <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-2.5 text-[11px] text-emerald-900">
                       <p>{forgotResult.text}</p>
-                      {forgotResult.link && (
-                        <Link
-                          href={forgotResult.link.replace(/^https?:\/\/[^/]+/, "")}
-                          className="mt-1.5 inline-block font-bold text-slate-900 underline"
-                        >
-                          Abrir tela de redefinição de senha →
-                        </Link>
-                      )}
+                      {forgotResult.link && (() => {
+                        const pathOnly = forgotResult.link.replace(/^https?:\/\/[^/]+/, "");
+                        const safeHref = pathOnly.startsWith("/reset-password") ? pathOnly : `/portal/${encodeURIComponent(slug)}`;
+                        return (
+                          <Link href={safeHref} className="mt-1.5 inline-block font-bold text-slate-900 underline">
+                            Abrir tela de redefinição de senha →
+                          </Link>
+                        );
+                      })()}
                     </div>
                   )}
                   <button

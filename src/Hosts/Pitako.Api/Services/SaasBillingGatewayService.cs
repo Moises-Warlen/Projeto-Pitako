@@ -20,7 +20,9 @@ public sealed class SaasBillingGatewayService(
     public const string GatewaySettingKey = "saas_gateway:config";
     private const string EncryptedPrefix = "pitako-enc:";
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
-    private static readonly HttpClient SharedHttp = new() { Timeout = TimeSpan.FromSeconds(15) };
+    private static readonly HttpClient SharedHttp = PitakoUriSafetyValidator.CreateSsrfSafeHttpClient(
+        TimeSpan.FromSeconds(15),
+        allowLocalAddresses: false);
 
     private sealed record StoredGatewayConfig(
         string Provider,
@@ -117,6 +119,89 @@ public sealed class SaasBillingGatewayService(
         return Result.Success(new SaasChargeResult("ManualPix", refCode, payUrl, pixPayload, null));
     }
 
+    public async Task<SaasWebhookVerificationResult> VerifyAndParseWebhookAsync(
+        string provider,
+        string rawBody,
+        IReadOnlyDictionary<string, string> headers,
+        SaasGatewaySettingsSnapshot settings,
+        CancellationToken ct = default)
+    {
+        var baseRes = VerifyAndParseWebhook(provider, rawBody, headers, settings);
+        if (!baseRes.SignatureValid)
+            return baseRes;
+
+        var normProvider = (provider ?? string.Empty).Trim().ToLowerInvariant();
+        if (normProvider == "mercadopago" && TryGetHeader(headers, "x-signature", out var sigHeader))
+        {
+            // Se assinou apenas o manifesto MP (ts=...,v1=...) e não o rawBody inteiro,
+            // consulta obrigatoriamente a API oficial do Mercado Pago para obter status e external_reference reais.
+            var fullBodySigned = VerifyHmacHex(rawBody, settings.WebhookSecret, sigHeader);
+            if (!fullBodySigned)
+            {
+                if (string.IsNullOrWhiteSpace(baseRes.ExternalChargeId))
+                {
+                    return new SaasWebhookVerificationResult(
+                        false, baseRes.ExternalEventId, baseRes.EventType, false, null, null, null,
+                        "Manifesto Mercado Pago sem payment data.id verificável.");
+                }
+
+                if (string.IsNullOrWhiteSpace(settings.ApiKey))
+                {
+                    return new SaasWebhookVerificationResult(
+                        false, baseRes.ExternalEventId, baseRes.EventType, false, null, baseRes.ExternalChargeId, null,
+                        "MercadoPago ApiKey obrigatória para revalidação autoritativa do webhook.");
+                }
+
+                try
+                {
+                    using var req = new HttpRequestMessage(
+                        HttpMethod.Get,
+                        $"https://api.mercadopago.com/v1/payments/{Uri.EscapeDataString(baseRes.ExternalChargeId)}");
+                    req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiKey.Trim());
+                    using var resp = await SharedHttp.SendAsync(req, ct);
+                    if (!resp.IsSuccessStatusCode)
+                    {
+                        return new SaasWebhookVerificationResult(
+                            false, baseRes.ExternalEventId, baseRes.EventType, false, null, baseRes.ExternalChargeId, null,
+                            $"Falha ao confirmar pagamento no Mercado Pago (HTTP {(int)resp.StatusCode}).");
+                    }
+
+                    var body = await resp.Content.ReadAsStringAsync(ct);
+                    using var doc = JsonDocument.Parse(body);
+                    var mpRoot = doc.RootElement;
+                    var authStatus = TryGetString(mpRoot, "status") ?? string.Empty;
+                    var authExtRef = TryGetString(mpRoot, "external_reference");
+                    var authMethod = TryGetString(mpRoot, "payment_method_id") ?? baseRes.PaymentMethod;
+                    Guid? authInvId = Guid.TryParse(authExtRef, out var invGuid) ? invGuid : null;
+
+                    var confirmed = authStatus.Equals("approved", StringComparison.OrdinalIgnoreCase);
+                    var failed = !confirmed && (authStatus.Equals("rejected", StringComparison.OrdinalIgnoreCase) ||
+                                                authStatus.Equals("cancelled", StringComparison.OrdinalIgnoreCase));
+
+                    return new SaasWebhookVerificationResult(
+                        true,
+                        baseRes.ExternalEventId,
+                        baseRes.EventType,
+                        confirmed,
+                        authInvId,
+                        baseRes.ExternalChargeId,
+                        authMethod,
+                        null,
+                        failed);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "Erro ao reconsultar pagamento Mercado Pago {ChargeId}", baseRes.ExternalChargeId);
+                    return new SaasWebhookVerificationResult(
+                        false, baseRes.ExternalEventId, baseRes.EventType, false, null, baseRes.ExternalChargeId, null,
+                        "Não foi possível confirmar pagamento na API do Mercado Pago.");
+                }
+            }
+        }
+
+        return baseRes;
+    }
+
     public SaasWebhookVerificationResult VerifyAndParseWebhook(
         string provider,
         string rawBody,
@@ -142,7 +227,7 @@ public sealed class SaasBillingGatewayService(
         {
             "asaas" => TryGetHeader(headers, "asaas-access-token", out var asaasToken) &&
                        FixedTimeEqualStrings(asaasToken, settings.WebhookSecret),
-            "mercadopago" => VerifyMercadoPagoOrHmacSignature(headers, rawBody, settings.WebhookSecret),
+            "mercadopago" => VerifyMercadoPagoOrHmacSignature(headers, rawBody, settings.WebhookSecret, clock.UtcNow),
             _ => TryGetHeader(headers, "x-pitako-signature", out var sig) &&
                  VerifyHmacHex(rawBody, settings.WebhookSecret, sig)
         };
@@ -384,7 +469,8 @@ public sealed class SaasBillingGatewayService(
     private static bool VerifyMercadoPagoOrHmacSignature(
         IReadOnlyDictionary<string, string> headers,
         string rawBody,
-        string secret)
+        string secret,
+        DateTimeOffset utcNow)
     {
         if (!TryGetHeader(headers, "x-signature", out var sigHeader))
             return false;
@@ -402,7 +488,15 @@ public sealed class SaasBillingGatewayService(
             else if (part.StartsWith("v1=", StringComparison.OrdinalIgnoreCase)) v1 = part[3..];
         }
 
-        if (string.IsNullOrWhiteSpace(v1))
+        if (string.IsNullOrWhiteSpace(v1) || string.IsNullOrWhiteSpace(ts))
+            return false;
+
+        // Janela máxima de replay: ±5 minutos (suporta ts em segundos ou milissegundos).
+        if (!long.TryParse(ts, out var tsVal))
+            return false;
+        var tsSeconds = tsVal > 99_999_999_999L ? tsVal / 1000L : tsVal;
+        var nowSeconds = utcNow.ToUnixTimeSeconds();
+        if (Math.Abs(nowSeconds - tsSeconds) > 300)
             return false;
 
         try
@@ -410,7 +504,7 @@ public sealed class SaasBillingGatewayService(
             using var doc = JsonDocument.Parse(rawBody);
             var dataId = doc.RootElement.TryGetProperty("data", out var d) ? TryGetString(d, "id") : null;
             TryGetHeader(headers, "x-request-id", out var reqId);
-            if (!string.IsNullOrWhiteSpace(dataId) && !string.IsNullOrWhiteSpace(ts))
+            if (!string.IsNullOrWhiteSpace(dataId))
             {
                 var manifest = $"id:{dataId};request-id:{reqId};ts:{ts};";
                 if (VerifyHmacHex(manifest, secret, v1))

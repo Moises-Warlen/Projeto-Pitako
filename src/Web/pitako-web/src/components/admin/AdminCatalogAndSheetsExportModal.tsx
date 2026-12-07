@@ -245,6 +245,10 @@ export function AdminCatalogAndSheetsExportModal({
       onNotify("Permita pop-ups no navegador para gerar o PDF.");
       return;
     }
+    const safeColor = (val: string | null | undefined, fallback: string) =>
+      val && /^#[0-9a-fA-F]{3,8}$/.test(val.trim()) ? val.trim() : fallback;
+    const safePrimary = safeColor(primaryColorHex, "#1e293b");
+    const safeAccent = safeColor(accentColorHex, "#f59e0b");
     popup.document.write(`<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
@@ -256,7 +260,7 @@ export function AdminCatalogAndSheetsExportModal({
     body { font-family: Arial, Helvetica, sans-serif; color: #0f172a; margin: 0; font-size: 11px; line-height: 1.4; position: relative; }
     .watermark { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); max-width: 320px; max-height: 240px; object-fit: contain; opacity: 0.055; pointer-events: none; z-index: 0; }
     .content-layer { position: relative; z-index: 1; padding: 4px 8px; }
-    .header { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; border-radius: 12px; background: ${primaryColorHex || "#1e293b"}; color: #fff; margin-bottom: 16px; }
+    .header { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; border-radius: 12px; background: ${safePrimary}; color: #fff; margin-bottom: 16px; }
     .header-left { display: flex; align-items: center; gap: 12px; }
     .logo { max-width: 110px; max-height: 54px; width: auto; height: auto; object-fit: contain; border-radius: 8px; background: rgba(255,255,255,0.92); padding: 4px; }
     .card { border: 1px solid #cbd5e1; border-radius: 10px; padding: 12px; margin-bottom: 14px; break-inside: avoid; page-break-inside: avoid; background: rgba(255,255,255,0.94); }
@@ -272,7 +276,7 @@ export function AdminCatalogAndSheetsExportModal({
     table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 10px; background: rgba(255,255,255,0.94); }
     th, td { border: 1px solid #e2e8f0; padding: 4px 6px; text-align: left; }
     th { background: #f8fafc; font-weight: bold; color: #475569; }
-    .cat-banner { background: #f1f5f9; border-left: 5px solid ${accentColorHex || "#f59e0b"}; padding: 8px 12px; margin: 16px 0 10px; font-size: 14px; font-weight: bold; break-after: avoid; }
+    .cat-banner { background: #f1f5f9; border-left: 5px solid ${safeAccent}; padding: 8px 12px; margin: 16px 0 10px; font-size: 14px; font-weight: bold; break-after: avoid; }
     .catalog-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
     .print-bar { position: sticky; top: 0; background: #0f172a; color: #fff; padding: 10px 16px; display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; z-index: 10; }
     @media print { .print-bar { display: none; } }
@@ -473,12 +477,12 @@ export function AdminCatalogAndSheetsExportModal({
           const cmv = p.basePrice > 0 ? (cost / p.basePrice) * 100 : 0;
           const varsText =
             p.variations.length > 0
-              ? p.variations.map((v) => `${v.variationName}: ${fmtMoney(v.price)} (Custo ${fmtMoney(v.costPrice ?? cost)})`).join("<br/>")
+              ? p.variations.map((v) => `${escHtml(v.variationName)}: ${fmtMoney(v.price)} (Custo ${fmtMoney(v.costPrice ?? cost)})`).join("<br/>")
               : "Preço único";
           const ingText = sheet
             ? [
-                ...sheet.ingredients.map((i) => `${i.name}: ${i.quantity}${i.unitCode} (${fmtMoney(i.calculatedCost)})`),
-                ...sheet.packagings.map((pk) => `Embalagem ${pk.description}: ${pk.quantity}${pk.unitCode} (${fmtMoney(pk.calculatedCost)})`)
+                ...sheet.ingredients.map((i) => `${escHtml(i.name)}: ${i.quantity}${escHtml(i.unitCode)} (${fmtMoney(i.calculatedCost)})`),
+                ...sheet.packagings.map((pk) => `Embalagem ${escHtml(pk.description)}: ${pk.quantity}${escHtml(pk.unitCode)} (${fmtMoney(pk.calculatedCost)})`)
               ].join("<br/>")
             : "Sem ficha detalhada";
 
@@ -504,7 +508,7 @@ export function AdminCatalogAndSheetsExportModal({
           const photo = c.primaryImageUrl ? imgMap.get(c.primaryImageUrl) || "" : "";
           const imgHtml = photo ? `<img src="${escHtml(photo)}" width="64" height="64" style="object-fit:cover;" />` : "Sem foto";
           const itemsDesc = info.itemRows
-            .map((r) => `${r.quantity}x ${r.productName}${r.variationName ? ` (${r.variationName})` : ""} — Custo ${fmtMoney(r.unitCost)}`)
+            .map((r) => `${r.quantity}x ${escHtml(r.productName)}${r.variationName ? ` (${escHtml(r.variationName)})` : ""} — Custo ${fmtMoney(r.unitCost)}`)
             .join("<br/>");
           return `<tr style="background:#fffbeb;">
             <td align="center" valign="middle">${imgHtml}</td>

@@ -268,11 +268,32 @@ public sealed class IFoodIntegrationCoordinator(
         string rawBody,
         string? signatureHeader,
         MarketplacePartnerAccount? preferredAccount,
+        bool allowGlobalFallback = true,
+        IReadOnlyCollection<MarketplacePartnerAccount>? scopedEventAccounts = null,
         CancellationToken ct = default)
     {
         var connector = connectorRegistry.GetRequired(MarketplaceProvider.IFood);
         if (string.IsNullOrWhiteSpace(signatureHeader))
             return false;
+
+        if (scopedEventAccounts is { Count: > 0 })
+        {
+            var globalCfgScoped = await ResolveGlobalCredentialsAsync(ct);
+            foreach (var acc in scopedEventAccounts)
+            {
+                var accSecret = SafeUnprotect(acc.EncryptedCredentialsBlob);
+                var matchesAcc = !string.IsNullOrWhiteSpace(accSecret) &&
+                    connector.VerifyWebhookSignature(rawBody, signatureHeader, accSecret);
+                var usesGlobal = globalCfgScoped.Configured &&
+                    string.Equals(acc.ClientOrMerchantIdentifier.Trim(), globalCfgScoped.ClientId.Trim(), StringComparison.OrdinalIgnoreCase);
+                var matchesGlobal = usesGlobal &&
+                    connector.VerifyWebhookSignature(rawBody, signatureHeader, globalCfgScoped.ClientSecret);
+
+                if (!matchesAcc && !matchesGlobal)
+                    return false;
+            }
+            return true;
+        }
 
         if (preferredAccount is not null)
         {
@@ -282,17 +303,25 @@ public sealed class IFoodIntegrationCoordinator(
             {
                 return true;
             }
+
+            if (allowGlobalFallback)
+            {
+                var globalCfgPref = await ResolveGlobalCredentialsAsync(ct);
+                if (globalCfgPref.Configured &&
+                    string.Equals(preferredAccount.ClientOrMerchantIdentifier.Trim(), globalCfgPref.ClientId.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                    connector.VerifyWebhookSignature(rawBody, signatureHeader, globalCfgPref.ClientSecret))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
-        var globalCfg = await ResolveGlobalCredentialsAsync(ct);
-        if (globalCfg.Configured && connector.VerifyWebhookSignature(rawBody, signatureHeader, globalCfg.ClientSecret))
-            return true;
-
-        var allIfoodAccounts = await accRepo.ListGlobalActiveByProviderAsync(MarketplaceProvider.IFood, ct);
-        foreach (var acc in allIfoodAccounts)
+        if (allowGlobalFallback)
         {
-            var sec = SafeUnprotect(acc.EncryptedCredentialsBlob);
-            if (!string.IsNullOrWhiteSpace(sec) && connector.VerifyWebhookSignature(rawBody, signatureHeader, sec))
+            var globalCfg = await ResolveGlobalCredentialsAsync(ct);
+            if (globalCfg.Configured && connector.VerifyWebhookSignature(rawBody, signatureHeader, globalCfg.ClientSecret))
                 return true;
         }
 
@@ -361,13 +390,46 @@ public sealed class IFoodIntegrationCoordinator(
             }
 
             MarketplacePartnerAccount? preferredAcc = null;
+            List<MarketplacePartnerAccount>? scopedEventAccounts = null;
+            var allowGlobalFallback = !explicitTenantId.HasValue;
+
             if (explicitTenantId.HasValue)
             {
                 tenantSetter.SetTenant(explicitTenantId.Value, TenantResolutionSource.PublicStoreSlug);
                 preferredAcc = (await accRepo.ListAllAsync(ct)).FirstOrDefault(a => a.Provider == MarketplaceProvider.IFood && a.IsActive);
+                allowGlobalFallback = preferredAcc is null;
+            }
+            else if (!isKeepAliveOnly)
+            {
+                var merchantIds = events
+                    .Select(e => e.MerchantId?.Trim())
+                    .Where(m => !string.IsNullOrWhiteSpace(m))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                if (merchantIds.Count > 0)
+                {
+                    var accountMap = new Dictionary<Guid, MarketplacePartnerAccount>();
+                    foreach (var mid in merchantIds)
+                    {
+                        var binding = await bindRepo.FindGlobalByProviderAndMerchantAsync(MarketplaceProvider.IFood, mid!, ct);
+                        if (binding is null) continue;
+                        var acc = await accRepo.FindByIdAsync(binding.PartnerAccountId, ct);
+                        if (acc is not null && acc.IsActive)
+                            accountMap[acc.Id] = acc;
+                    }
+                    if (accountMap.Count > 0)
+                        scopedEventAccounts = accountMap.Values.ToList();
+                }
             }
 
-            var sigOk = await VerifyWebhookSignatureAsync(rawBody, signatureHeader, preferredAcc, ct);
+            var sigOk = await VerifyWebhookSignatureAsync(
+                rawBody,
+                signatureHeader,
+                preferredAcc,
+                allowGlobalFallback,
+                scopedEventAccounts,
+                ct);
             if (!sigOk)
             {
                 return Result.Failure<IFoodWebhookBatchResult>(Error.Unauthorized(
@@ -748,7 +810,11 @@ public sealed class IFoodIntegrationCoordinator(
         {
             var foundGlobal = await bindRepo.FindGlobalByProviderAndMerchantAsync(MarketplaceProvider.IFood, merchantId.Trim(), ct);
             if (foundGlobal is not null)
+            {
+                if (explicitTenantId.HasValue && foundGlobal.TenantId != explicitTenantId.Value)
+                    return null;
                 return foundGlobal;
+            }
         }
 
         if (explicitTenantId.HasValue)

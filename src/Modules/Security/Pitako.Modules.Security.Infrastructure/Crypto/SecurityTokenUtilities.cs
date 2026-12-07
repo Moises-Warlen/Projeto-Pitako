@@ -12,6 +12,9 @@ public sealed class DefaultPasswordStrengthValidator : IPasswordStrengthValidato
         if (string.IsNullOrWhiteSpace(plainPassword) || plainPassword.Length < 8)
             return Result.Failure(Error.Validation("Password.TooShort", "A senha deve ter pelo menos 8 caracteres."));
 
+        if (plainPassword.Length > 256)
+            return Result.Failure(Error.Validation("Password.TooLong", "A senha não pode ultrapassar 256 caracteres."));
+
         if (!plainPassword.Any(char.IsUpper) || !plainPassword.Any(char.IsLower) || !plainPassword.Any(char.IsDigit))
             return Result.Failure(Error.Validation("Password.Weak", "A senha deve conter letras maiúsculas, minúsculas e números."));
 

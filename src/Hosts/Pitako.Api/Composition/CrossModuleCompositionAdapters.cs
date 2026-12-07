@@ -40,19 +40,19 @@ public sealed class SignalRRealtimeNotifiers(IHubContext<PitakoRealtimeHub> hubC
     IInboxRealtimeNotifier
 {
     public Task NotifyAsync(OrderRealtimeEvent realtimeEvent, CancellationToken cancellationToken = default) =>
-        hubContext.Clients.Group(PitakoRealtimeHub.TenantGroup(realtimeEvent.TenantId))
+        hubContext.Clients.Group(PitakoRealtimeHub.TenantModuleGroup(realtimeEvent.TenantId, Pitako.Modules.Security.Domain.SystemModules.Orders))
             .SendAsync("orderUpdated", realtimeEvent, cancellationToken);
 
     public Task NotifyLocationAsync(CourierGpsRealtimeEvent gpsEvent, CancellationToken cancellationToken = default) =>
-        hubContext.Clients.Group(PitakoRealtimeHub.TenantGroup(gpsEvent.TenantId))
+        hubContext.Clients.Group(PitakoRealtimeHub.TenantModuleGroup(gpsEvent.TenantId, Pitako.Modules.Security.Domain.SystemModules.Delivery))
             .SendAsync("courierGpsUpdated", gpsEvent, cancellationToken);
 
     public Task NotifyAsync(WaiterCallRealtimeEvent realtimeEvent, CancellationToken cancellationToken = default) =>
-        hubContext.Clients.Group(PitakoRealtimeHub.TenantGroup(realtimeEvent.TenantId))
+        hubContext.Clients.Group(PitakoRealtimeHub.TenantModuleGroup(realtimeEvent.TenantId, Pitako.Modules.Security.Domain.SystemModules.DiningHall))
             .SendAsync("waiterCallUpdated", realtimeEvent, cancellationToken);
 
     public Task NotifyAsync(InboxRealtimeNotification notification, CancellationToken cancellationToken = default) =>
-        hubContext.Clients.Group(PitakoRealtimeHub.TenantGroup(notification.TenantId))
+        hubContext.Clients.Group(PitakoRealtimeHub.TenantModuleGroup(notification.TenantId, Pitako.Modules.Security.Domain.SystemModules.WhatsApp))
             .SendAsync("whatsappInboxUpdated", notification, cancellationToken);
 }
 

@@ -195,28 +195,34 @@ public sealed class User : AggregateRoot<Guid>, IAuditableEntity
         return Result.Success();
     }
 
+    public PermissionAction GetEffectivePermission(string moduleCode)
+    {
+        if (!IsActive)
+            return PermissionAction.None;
+
+        var normalized = SystemModules.Normalize(moduleCode);
+        if (string.IsNullOrWhiteSpace(normalized))
+            return PermissionAction.None;
+
+        if (Scope == UserScope.Establishment && SystemModules.IsSaasOnlyModule(normalized))
+            return PermissionAction.None;
+
+        var custom = _modulePermissions.FirstOrDefault(p => p.ModuleCode == normalized);
+        return custom is not null
+            ? custom.AllowedActions
+            : GetRoleDefaultActions(normalized);
+    }
+
     /// <summary>
     /// Avalia se o usuário ativo possui a ação solicitada no módulo informado,
     /// aplicando o menor privilégio e bloqueando acesso cruzado entre níveis SaaS/Loja.
     /// </summary>
     public bool HasPermission(string moduleCode, PermissionAction requiredAction)
     {
-        if (!IsActive || requiredAction == PermissionAction.None)
+        if (requiredAction == PermissionAction.None)
             return false;
 
-        var normalized = SystemModules.Normalize(moduleCode);
-        if (string.IsNullOrWhiteSpace(normalized))
-            return false;
-
-        // Regra inegociável da Seção 10: usuário de estabelecimento jamais acessa Painel Master.
-        if (Scope == UserScope.Establishment && SystemModules.IsSaasOnlyModule(normalized))
-            return false;
-
-        var custom = _modulePermissions.FirstOrDefault(p => p.ModuleCode == normalized);
-        var effectiveActions = custom is not null
-            ? custom.AllowedActions
-            : GetRoleDefaultActions(normalized);
-
+        var effectiveActions = GetEffectivePermission(moduleCode);
         return (effectiveActions & requiredAction) == requiredAction;
     }
 
