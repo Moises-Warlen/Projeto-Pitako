@@ -31,6 +31,7 @@ import {
 } from "lucide-react";
 import { PitakoBrandShell, type MasterBellNotification } from "@/components/PitakoBrandShell";
 import { ConfirmActionModal } from "@/components/ConfirmActionModal";
+import { SecurityAlertRulesCard } from "@/components/SecurityAlertRulesCard";
 import { MasterSaasUsersTab, MasterStoreUsersModal } from "@/components/master/MasterUsersAndStoreAccess";
 import { MasterBillingTab, MasterTicketsTab } from "@/components/master/MasterBillingAndTicketsTabs";
 import { MasterAuditAndLgpdTab, MasterBiAndReportsTab, MasterSaasFinanceTab } from "@/components/master/MasterFinanceAndBiTabs";
@@ -3384,6 +3385,18 @@ export default function MasterPanelPage() {
               )}
             </div>
           </section>
+        </div>
+      )}
+
+      {activeTab === "emails" && saasToken && (
+        <div className="mt-6">
+          <SecurityAlertRulesCard
+            token={saasToken}
+            endpointPrefix="/api/v1/master/security/alert-rules"
+            isMaster
+            theme="dark"
+            onNotify={(msg, tone) => notifyAction(msg, tone === "error" ? "error" : "success")}
+          />
         </div>
       )}
 

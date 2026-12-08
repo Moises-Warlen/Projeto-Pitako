@@ -88,3 +88,8 @@ public interface ISecurityAuditRepository
         int pageSize = 20,
         CancellationToken cancellationToken = default);
 }
+
+public interface ISecurityAuditNotificationSink
+{
+    void NotifyAuditRecorded(SecurityAuditLog auditLog);
+}

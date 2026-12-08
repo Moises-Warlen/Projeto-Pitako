@@ -67,14 +67,19 @@ public sealed class EfUserRepository : IUserRepository
 public sealed class EfSecurityAuditRepository : ISecurityAuditRepository
 {
     private readonly SecurityDbContext _dbContext;
+    private readonly ISecurityAuditNotificationSink? _notificationSink;
 
-    public EfSecurityAuditRepository(SecurityDbContext dbContext)
+    public EfSecurityAuditRepository(SecurityDbContext dbContext, ISecurityAuditNotificationSink? notificationSink = null)
     {
         _dbContext = dbContext ?? throw new ArgumentNullException(nameof(dbContext));
+        _notificationSink = notificationSink;
     }
 
-    public async Task AddAsync(SecurityAuditLog auditLog, CancellationToken cancellationToken = default) =>
+    public async Task AddAsync(SecurityAuditLog auditLog, CancellationToken cancellationToken = default)
+    {
         await _dbContext.SecurityAuditLogs.AddAsync(auditLog, cancellationToken);
+        _notificationSink?.NotifyAuditRecorded(auditLog);
+    }
 
     public async Task<IReadOnlyList<SecurityAuditLog>> ListByTenantAsync(Guid tenantId, CancellationToken cancellationToken = default)
     {

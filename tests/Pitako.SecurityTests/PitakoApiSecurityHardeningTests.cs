@@ -1956,4 +1956,159 @@ public sealed class PitakoApiSecurityHardeningTests : IAsyncLifetime
         forgedWh.Content = new StringContent(forgedBody, System.Text.Encoding.UTF8, "application/json");
         Assert.Equal(HttpStatusCode.Unauthorized, (await _client.SendAsync(forgedWh)).StatusCode);
     }
+
+    [Fact]
+    public async Task SecurityAlertRules_AdminAuditLogs_And_ProductBarcodeFlow_ShouldWorkAndEnforceBoundaries()
+    {
+        var masterLogin = await _client!.PostAsJsonAsync("/api/v1/auth/login-saas", new
+        {
+            email = "master@pitako.com.br",
+            password = "Master@12345"
+        });
+        masterLogin.EnsureSuccessStatusCode();
+        var masterToken = (await masterLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        var storeLogin = await _client.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "acai-demo",
+            email = "admin@tropicalexpress.com.br",
+            password = "Store@12345"
+        });
+        storeLogin.EnsureSuccessStatusCode();
+        var storeToken = (await storeLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        // 1. Store Admin NÃO acessa alertas globais do Master (403)
+        using (var forbiddenMaster = new HttpRequestMessage(HttpMethod.Get, "/api/v1/master/security/alert-rules"))
+        {
+            forbiddenMaster.Headers.Authorization = new AuthenticationHeaderValue("Bearer", storeToken);
+            Assert.Equal(HttpStatusCode.Forbidden, (await _client.SendAsync(forbiddenMaster)).StatusCode);
+        }
+
+        // 2. Store Admin salva regras de alerta (E-mail + Telegram) e token nunca volta em texto puro
+        const string fakeTgToken = "123456789:AAH_SecretTelegramBotTokenForTest123456";
+        using (var putStore = new HttpRequestMessage(HttpMethod.Put, "/api/v1/security/alert-rules"))
+        {
+            putStore.Headers.Authorization = new AuthenticationHeaderValue("Bearer", storeToken);
+            putStore.Content = JsonContent.Create(new
+            {
+                enabled = true,
+                emailEnabled = true,
+                alertEmailsCsv = "dono@loja.com.br",
+                telegramEnabled = true,
+                telegramBotToken = fakeTgToken,
+                telegramChatId = "987654321",
+                notifyFirewallEvents = true,
+                notifyAdminChanges = true,
+                notifyLogins = false,
+                cooldownMinutes = 5
+            });
+            var putRes = await _client.SendAsync(putStore);
+            Assert.Equal(HttpStatusCode.OK, putRes.StatusCode);
+            var json = await putRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.True(json.GetProperty("enabled").GetBoolean());
+            Assert.True(json.GetProperty("hasTelegramBotToken").GetBoolean());
+            var masked = json.GetProperty("telegramBotTokenMasked").GetString()!;
+            Assert.DoesNotContain("SecretTelegramBotTokenForTest", masked);
+        }
+
+        // 3. Disparo de teste da loja funciona em Testing sem vazar erros
+        using (var testStore = new HttpRequestMessage(HttpMethod.Post, "/api/v1/security/alert-rules/test"))
+        {
+            testStore.Headers.Authorization = new AuthenticationHeaderValue("Bearer", storeToken);
+            var testRes = await _client.SendAsync(testStore);
+            Assert.Equal(HttpStatusCode.OK, testRes.StatusCode);
+            var tJson = await testRes.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.True(tJson.GetProperty("emailAttempted").GetBoolean());
+            Assert.True(tJson.GetProperty("emailSent").GetBoolean());
+            Assert.True(tJson.GetProperty("telegramAttempted").GetBoolean());
+            Assert.False(string.IsNullOrWhiteSpace(tJson.GetProperty("telegramDetail").GetString()));
+        }
+
+        // 4. Master salva e testa regras globais
+        using (var putMaster = new HttpRequestMessage(HttpMethod.Put, "/api/v1/master/security/alert-rules"))
+        {
+            putMaster.Headers.Authorization = new AuthenticationHeaderValue("Bearer", masterToken);
+            putMaster.Content = JsonContent.Create(new
+            {
+                enabled = true,
+                emailEnabled = true,
+                alertEmailsCsv = "master@pitako.com.br",
+                telegramEnabled = false,
+                telegramChatId = "",
+                notifyFirewallEvents = true,
+                notifyAdminChanges = true,
+                includeTenantFirewallInMaster = true,
+                includeTenantAdminInMaster = true,
+                cooldownMinutes = 3
+            });
+            Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(putMaster)).StatusCode);
+        }
+
+        // 5. Alteração operacional da loja (habilitando leitor de código de barras) grava auditoria AdminConfigurationChanged
+        using (var opsPut = new HttpRequestMessage(HttpMethod.Put, "/api/v1/store/operational-settings"))
+        {
+            opsPut.Headers.Authorization = new AuthenticationHeaderValue("Bearer", storeToken);
+            opsPut.Content = JsonContent.Create(new
+            {
+                feePerKm = 1.50m,
+                minFreightFee = 5.00m,
+                freeFreightUpToKm = 2.0m,
+                storeWhatsAppPhone = "16991098863",
+                chatAgentName = "Gustavo",
+                storeAddress = "Rua Teste, 100",
+                topBannerText = "Bem-vindo",
+                autoOpenCloseBySchedule = true,
+                autoReplyWhenClosedEnabled = true,
+                autoReplyWhenClosedMessage = "Fechado",
+                pixKey = "12345678000199",
+                enableBarcodeScanner = true
+            });
+            Assert.Equal(HttpStatusCode.OK, (await _client.SendAsync(opsPut)).StatusCode);
+        }
+
+        using (var auditGet = new HttpRequestMessage(HttpMethod.Get, "/api/v1/security/audit-logs?severity=Todos"))
+        {
+            auditGet.Headers.Authorization = new AuthenticationHeaderValue("Bearer", storeToken);
+            var auditRes = await _client.SendAsync(auditGet);
+            Assert.Equal(HttpStatusCode.OK, auditRes.StatusCode);
+            var rawAudit = await auditRes.Content.ReadAsStringAsync();
+            Assert.Contains("Store.OperationalSettingsUpdated", rawAudit);
+            Assert.Contains("Leitor Código de Barras PDV=ON", rawAudit);
+        }
+
+        // 6. Cadastro de produto com barcode explícito aparece em /api/v1/pdv/catalog
+        Guid catId;
+        using (var manageGet = new HttpRequestMessage(HttpMethod.Get, "/api/v1/catalog/products"))
+        {
+            manageGet.Headers.Authorization = new AuthenticationHeaderValue("Bearer", storeToken);
+            var manageRes = await _client.SendAsync(manageGet);
+            Assert.Equal(HttpStatusCode.OK, manageRes.StatusCode);
+            var manageJson = await manageRes.Content.ReadFromJsonAsync<JsonElement>();
+            catId = manageJson.GetProperty("categories")[0].GetProperty("id").GetGuid();
+        }
+
+        using (var prodCreate = new HttpRequestMessage(HttpMethod.Post, "/api/v1/catalog/products"))
+        {
+            prodCreate.Headers.Authorization = new AuthenticationHeaderValue("Bearer", storeToken);
+            prodCreate.Content = JsonContent.Create(new
+            {
+                categoryId = catId,
+                name = "Refrigerante Lata Barcode",
+                basePrice = 6.50m,
+                sku = "REFRI-350",
+                barcode = "7894900011517"
+            });
+            Assert.Equal(HttpStatusCode.Created, (await _client.SendAsync(prodCreate)).StatusCode);
+        }
+
+        using (var pdvCatGet = new HttpRequestMessage(HttpMethod.Get, "/api/v1/pdv/catalog"))
+        {
+            pdvCatGet.Headers.Authorization = new AuthenticationHeaderValue("Bearer", storeToken);
+            var pdvCatJson = await (await _client.SendAsync(pdvCatGet)).Content.ReadFromJsonAsync<JsonElement>();
+            var matched = pdvCatJson.GetProperty("products").EnumerateArray()
+                .FirstOrDefault(p => p.GetProperty("name").GetString() == "Refrigerante Lata Barcode");
+            Assert.Equal(JsonValueKind.Object, matched.ValueKind);
+            Assert.Equal("7894900011517", matched.GetProperty("barcode").GetString());
+        }
+    }
 }

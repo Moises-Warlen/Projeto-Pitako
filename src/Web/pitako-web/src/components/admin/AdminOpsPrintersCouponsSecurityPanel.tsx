@@ -6,6 +6,7 @@ import { apiFetch } from "@/lib/api";
 import { LocalAgentHealth, downloadTextFile, probeLocalAgent, setLocalAgentBridgeSecret } from "@/lib/localAgentBridge";
 import { StoreOperatingHoursEntry } from "@/types/menu";
 import { AdminCouponDto } from "./AdminCommercialAndStoreTab";
+import { SecurityAlertRulesCard } from "@/components/SecurityAlertRulesCard";
 
 const DAY_NAMES = ["Domingo", "Segunda-feira", "Terça-feira", "Quarta-feira", "Quinta-feira", "Sexta-feira", "Sábado"];
 
@@ -864,6 +865,12 @@ export function AdminSecurityFirewallPanel({ token }: { token: string }) {
         </div>
       </div>
 
+      <SecurityAlertRulesCard
+        token={token}
+        endpointPrefix="/api/v1/security/alert-rules"
+        theme="light"
+      />
+
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="mb-3 flex flex-wrap gap-2">
           {["Todos", "Critico", "Alto", "Medio", "Info"].map((sev) => (
@@ -944,6 +951,7 @@ export function AdminOperationalSettingsPanel({
   const [autoAcceptKanbanOrders, setAutoAcceptKanbanOrders] = useState(false);
   const [autoAcceptIncludeMarketplaces, setAutoAcceptIncludeMarketplaces] = useState(true);
   const [autoAcceptTargetStatus, setAutoAcceptTargetStatus] = useState<"Accepted" | "InPreparation">("Accepted");
+  const [enableBarcodeScanner, setEnableBarcodeScanner] = useState(false);
   const [schedule, setSchedule] = useState<StoreOperatingHoursEntry[]>([]);
   const [autoReplyClosed, setAutoReplyClosed] = useState(true);
   const [closedMsg, setClosedMsg] = useState("");
@@ -1049,6 +1057,7 @@ export function AdminOperationalSettingsPanel({
       autoAcceptKanbanOrders?: boolean;
       autoAcceptIncludeMarketplaces?: boolean;
       autoAcceptTargetStatus?: string;
+      enableBarcodeScanner?: boolean;
     }>("/api/v1/store/operational-settings", {}, token).then((res) => {
       if (!res.ok || !res.data) return;
       const d = res.data;
@@ -1063,6 +1072,7 @@ export function AdminOperationalSettingsPanel({
       setAutoAcceptKanbanOrders(Boolean(d.autoAcceptKanbanOrders));
       setAutoAcceptIncludeMarketplaces(d.autoAcceptIncludeMarketplaces !== false);
       setAutoAcceptTargetStatus(d.autoAcceptTargetStatus === "InPreparation" ? "InPreparation" : "Accepted");
+      setEnableBarcodeScanner(Boolean(d.enableBarcodeScanner));
       setSchedule(d.schedule || []);
       setAutoReplyClosed(Boolean(d.autoReplyWhenClosedEnabled));
       setClosedMsg(d.autoReplyWhenClosedMessage || "");
@@ -1097,7 +1107,8 @@ export function AdminOperationalSettingsPanel({
           whatsappGatewayToken: waGatewayToken || null,
           autoAcceptKanbanOrders,
           autoAcceptIncludeMarketplaces,
-          autoAcceptTargetStatus
+          autoAcceptTargetStatus,
+          enableBarcodeScanner
         })
       },
       token
@@ -1316,6 +1327,25 @@ export function AdminOperationalSettingsPanel({
             </label>
           </div>
         )}
+      </div>
+
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-extrabold text-slate-900">Leitor de Código de Barras no PDV (/pdv) — Opcional</h3>
+            <p className="text-[11px] text-slate-500">
+              Ideal para adegas, conveniências e bebidas. Quando ativado, bipar o código EAN/SKU com leitor USB/Bluetooth adiciona o produto direto no carrinho.
+            </p>
+          </div>
+          <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-extrabold text-slate-800">
+            <input
+              type="checkbox"
+              checked={enableBarcodeScanner}
+              onChange={(e) => setEnableBarcodeScanner(e.target.checked)}
+            />
+            {enableBarcodeScanner ? "Modo Leitor ATIVADO" : "Modo Leitor Opcional (Desativado)"}
+          </label>
+        </div>
       </div>
 
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">

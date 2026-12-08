@@ -232,6 +232,8 @@ public static class PitakoServiceCollectionExtensions
         services.AddSingleton<IAccessTokenService, HmacJwtTokenService>();
         services.AddSingleton<ILoginRateLimiter, InMemoryLoginRateLimiter>();
         services.AddSingleton<Pitako.Api.Realtime.PitakoRealtimeConnectionRegistry>();
+        services.AddSingleton<PitakoSecurityAlertService>();
+        services.AddSingleton<ISecurityAuditNotificationSink>(sp => sp.GetRequiredService<PitakoSecurityAlertService>());
         services.AddScoped<IUserRepository, EfUserRepository>();
         services.AddScoped<ISecurityAuditRepository, EfSecurityAuditRepository>();
         services.AddScoped<ISessionQuotaPolicy, CommercialPlanSessionQuotaPolicy>();
@@ -987,6 +989,10 @@ public static class PitakoServiceCollectionExtensions
                 await EnsureSqliteColumnAsync(conn, "scale_devices", "last_status_message", "TEXT NULL", ct);
             }
         }
+
+        var alertService = sp.GetService<PitakoSecurityAlertService>();
+        if (alertService is not null)
+            await alertService.WarmCacheAsync(sp, ct);
     }
 
     private static async Task EnsureSqliteColumnAsync(

@@ -55,6 +55,37 @@ public static class PitakoApiHostBuilder
         builder.Services.AddRateLimiter(options =>
         {
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+            options.OnRejected = async (rejectedCtx, ct) =>
+            {
+                try
+                {
+                    var sp = rejectedCtx.HttpContext.RequestServices;
+                    var auditRepo = sp.GetService<Pitako.Modules.Security.Application.Abstractions.ISecurityAuditRepository>();
+                    var secDb = sp.GetService<Pitako.Modules.Security.Infrastructure.Persistence.SecurityDbContext>();
+                    var clock = sp.GetService<Pitako.SharedKernel.Time.IClock>();
+                    if (auditRepo is not null && secDb is not null && clock is not null)
+                    {
+                        var ip = rejectedCtx.HttpContext.Connection.RemoteIpAddress?.ToString();
+                        var path = rejectedCtx.HttpContext.Request.Path.ToString();
+                        await auditRepo.AddAsync(new Pitako.Modules.Security.Domain.SecurityAuditLog(
+                            Guid.NewGuid(),
+                            Pitako.Modules.Security.Domain.SecurityEventType.LoginRateLimited,
+                            null,
+                            null,
+                            null,
+                            null,
+                            null,
+                            ip,
+                            false,
+                            $"RateLimit.Blocked (429): Muitas requisições bloqueadas em {path}",
+                            clock.UtcNow), ct);
+                        await secDb.SaveChangesAsync(ct);
+                    }
+                }
+                catch
+                {
+                }
+            };
 
             static string ResolvePartitionKey(HttpContext ctx, string policy)
             {

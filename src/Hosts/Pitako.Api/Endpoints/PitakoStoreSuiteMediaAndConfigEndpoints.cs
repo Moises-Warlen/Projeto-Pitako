@@ -178,6 +178,9 @@ public static partial class PitakoStoreSuiteEndpoints
                 .Where(t => !t.Equals("promo", StringComparison.OrdinalIgnoreCase))
                 .ToList();
             if (req.IsPromotion) tagsList.Add("promo");
+            var mergedTagsCsv = req.Barcode is not null
+                ? PitakoOperationsEndpoints.PdvSalesRankingHelper.UpsertBarcodeTag(string.Join(",", tagsList), req.Barcode)
+                : string.Join(",", tagsList);
 
             var updRes = await catalogSvc.UpdateProductAsync(
                 user,
@@ -193,7 +196,7 @@ public static partial class PitakoStoreSuiteEndpoints
                 req.IsNew,
                 prod.IsRecommended,
                 req.PricingStrategy ?? prod.PricingStrategy,
-                string.Join(",", tagsList),
+                mergedTagsCsv ?? string.Empty,
                 req.PreparationMinutes ?? prod.PreparationMinutes,
                 prod.CustomTemplateKey,
                 req.AllowsNotes ?? prod.AllowsNotes,
@@ -996,7 +999,8 @@ public static partial class PitakoStoreSuiteEndpoints
         bool? AutoPauseOnZeroStock = null,
         int? ServesPeopleCount = null,
         string? DietaryTagsCsv = null,
-        string? AvailabilityScheduleJson = null);
+        string? AvailabilityScheduleJson = null,
+        string? Barcode = null);
     public sealed record QuickTechIngDto(Guid? SupplyItemId, string? NewSupplyName, decimal Quantity, string UnitCode, decimal? UnitPriceAmount, decimal LossPercent = 0m);
     public sealed record QuickTechPkgDto(Guid? SupplyItemId, string Description, decimal Quantity, string UnitCode, decimal CostAmount);
     public sealed record QuickTechSheetReq(string? Name, decimal? YieldQuantity, string? YieldUnitCode, string? Notes, IReadOnlyList<QuickTechIngDto> Ingredients, IReadOnlyList<QuickTechPkgDto> Packagings, Guid? ProductId = null);

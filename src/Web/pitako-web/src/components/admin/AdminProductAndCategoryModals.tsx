@@ -422,6 +422,21 @@ export function AdminProductFullModal({
   const [categoryId, setCategoryId] = useState(product?.categoryId || categories[0]?.id || "");
   const [displayOrder, setDisplayOrder] = useState(String(product?.displayOrder ?? 1));
   const [sku, setSku] = useState(product?.sku || "");
+  const [barcode, setBarcode] = useState(() => {
+    if (product?.barcode) return product.barcode;
+    const rawTags = product?.tagsCsv || "";
+    for (const token of rawTags.split(/[,;|]/)) {
+      const idx = token.indexOf(":");
+      if (idx > 0) {
+        const prefix = token.slice(0, idx).trim().toLowerCase();
+        const val = token.slice(idx + 1).trim();
+        if ((prefix === "ean" || prefix === "bar" || prefix === "barcode" || prefix === "gtin") && val.length >= 4) {
+          return val;
+        }
+      }
+    }
+    return "";
+  });
   const [preparationMinutes, setPreparationMinutes] = useState(product?.preparationMinutes ? String(product.preparationMinutes) : "15");
   const [isActive, setIsActive] = useState(product ? product.status === "Active" : true);
   const [isFeatured, setIsFeatured] = useState(Boolean(product?.isFeatured));
@@ -621,6 +636,7 @@ export function AdminProductFullModal({
             basePrice: Math.max(0.01, effectiveBase),
             description: description.trim() || null,
             sku: sku.trim() || null,
+            barcode: barcode.trim() || "",
             isFeatured,
             displayOrder: parsedOrder,
             isNew,
@@ -661,6 +677,7 @@ export function AdminProductFullModal({
           description: description.trim() || null,
           basePrice: Math.max(0.01, effectiveBase),
           sku: sku.trim() || null,
+          barcode: barcode.trim() || "",
           preparationMinutes: parsedPrep,
           allowsNotes,
           isActive,
@@ -806,7 +823,7 @@ export function AdminProductFullModal({
                 </div>
               </div>
 
-              <div className="grid gap-3 sm:grid-cols-3">
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <div>
                   <label className="font-bold text-slate-700">Código SKU / PDV (Opcional)</label>
                   <input
@@ -814,6 +831,21 @@ export function AdminProductFullModal({
                     onChange={(e) => setSku(e.target.value)}
                     placeholder="Ex: ACAI-500"
                     className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs uppercase"
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-slate-700">Código de Barras EAN (Opcional)</label>
+                  <input
+                    value={barcode}
+                    onChange={(e) => setBarcode(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                      }
+                    }}
+                    inputMode="numeric"
+                    placeholder="Ex: 7891000100103"
+                    className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-xs"
                   />
                 </div>
                 <div>

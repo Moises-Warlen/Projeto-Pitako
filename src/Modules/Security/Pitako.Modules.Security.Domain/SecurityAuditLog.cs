@@ -23,7 +23,8 @@ public enum SecurityEventType
     LogisticsOperation = 14,
     WhatsAppConversationOperation = 15,
     DataExported = 16,
-    DataAnonymized = 17
+    DataAnonymized = 17,
+    AdminConfigurationChanged = 18
 }
 
 /// <summary>

@@ -307,8 +307,12 @@ function formatDeltaPct(current: number, prev?: number | null): { text: string; 
   return { text: `${pct >= 0 ? "↑" : "↓"} ${sign}${pct}%`, positive: pct >= 0 };
 }
 
-function resolveProductDisplay(p: CatalogProductQuick) {
-  const firstVar = p.variations?.find((v) => v.isActive && (!v.trackInventory || (v.stockQuantity ?? 0) > 0));
+function resolveProductDisplay(p: CatalogProductQuick, preferredVariationId?: string) {
+  const firstVar =
+    (preferredVariationId
+      ? p.variations?.find((v) => v.id === preferredVariationId && v.isActive)
+      : undefined) ??
+    p.variations?.find((v) => v.isActive && (!v.trackInventory || (v.stockQuantity ?? 0) > 0));
   const displayPrice = p.promotionalPrice ?? (firstVar ? firstVar.price : p.effectivePrice || p.basePrice);
   const label = firstVar ? `${p.name} (${firstVar.variationName})` : p.name;
   const displayCode = (firstVar?.sku || p.sku || p.code || p.id.slice(0, 6)).toUpperCase();
@@ -316,6 +320,26 @@ function resolveProductDisplay(p: CatalogProductQuick) {
   const availableStock = firstVar?.trackInventory ? (firstVar.stockQuantity ?? 0) : (p.stockQuantity ?? 0);
   const imgSrc = resolveMediaUrl(p.primaryImageUrl);
   return { label, displayPrice, displayCode, trackStock, availableStock, imgSrc, variationId: firstVar?.id };
+}
+
+function playScannerBeep() {
+  try {
+    if (typeof window === "undefined") return;
+    const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return;
+    const ctx = new Ctx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.value = 1480;
+    gain.gain.value = 0.08;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.07);
+    setTimeout(() => void ctx.close().catch(() => {}), 140);
+  } catch {
+  }
 }
 
 function PaymentBadge({ method }: { method: string }) {
@@ -359,6 +383,7 @@ export default function PdvPage() {
   const [bestSellerProducts, setBestSellerProducts] = useState<CatalogProductQuick[]>([]);
   const [catalogProducts, setCatalogProducts] = useState<CatalogProductQuick[]>([]);
   const [catalogSearch, setCatalogSearch] = useState("");
+  const [barcodeScannerEnabled, setBarcodeScannerEnabled] = useState(false);
 
   // Auto-read scale status from store configuration (/integracoes)
   const [scaleStatus, setScaleStatus] = useState<ScaleAutoReadDto | null>(null);
@@ -547,18 +572,26 @@ export default function PdvPage() {
     );
 
     if (openRes.ok && openRes.data) {
-      const [brandRes, catRes, scaleRes] = await Promise.all([
+      const [brandRes, catRes, scaleRes, opsRes] = await Promise.all([
         authedApi<StoreBrandingInfo>("/api/v1/store/branding").catch(() => null),
         authedApi<{ bestSellers: CatalogProductQuick[]; products: CatalogProductQuick[] }>("/api/v1/pdv/catalog").catch(() => ({
           bestSellers: [],
           products: [],
         })),
         authedApi<ScaleAutoReadDto>("/api/v1/weighing/auto-read").catch(() => null),
+        authedApi<{ enableBarcodeScanner?: boolean }>("/api/v1/store/operational-settings").catch(() => null),
       ]);
 
       const nextActiveSession = openRes.data.activeSession;
       const nextBestSellers = (catRes.bestSellers ?? []).slice(0, 6);
       const nextCatalog = (catRes.products ?? []).filter((p) => p.status !== "Inactive");
+
+      const localOverride = typeof window !== "undefined" ? window.localStorage.getItem(`pitako_pdv_scanner:${tenantKey}`) : null;
+      if (localOverride === "1" || localOverride === "0") {
+        setBarcodeScannerEnabled(localOverride === "1");
+      } else if (opsRes && typeof opsRes.enableBarcodeScanner === "boolean") {
+        setBarcodeScannerEnabled(opsRes.enableBarcodeScanner);
+      }
 
       setUsingOfflineSnapshot(false);
       setIsOnline(true);
@@ -1045,9 +1078,9 @@ export default function PdvPage() {
     }
   }
 
-  function addCatalogItem(p: CatalogProductQuick) {
+  function addCatalogItem(p: CatalogProductQuick, preferredVariationId?: string) {
     const { label, displayPrice, displayCode, trackStock, availableStock, imgSrc, variationId } =
-      resolveProductDisplay(p);
+      resolveProductDisplay(p, preferredVariationId);
     setBasket((prev) => {
       const existing = prev.find((l) => l.productId === p.id && l.variationId === variationId);
       const currentQty = existing?.quantity ?? 0;
@@ -1082,6 +1115,51 @@ export default function PdvPage() {
         },
       ];
     });
+  }
+
+  function handleBarcodeOrSearchEnter(rawTerm: string) {
+    const clean = rawTerm.trim();
+    if (!clean) return;
+    const norm = clean.toLowerCase();
+
+    for (const p of catalogProducts) {
+      if (
+        (p.barcode && p.barcode.trim().toLowerCase() === norm) ||
+        (p.sku && p.sku.trim().toLowerCase() === norm) ||
+        (p.code && p.code.trim().toLowerCase() === norm)
+      ) {
+        addCatalogItem(p);
+        playScannerBeep();
+        setMsg({ type: "ok", text: `Bipado: ${p.name}` });
+        setCatalogSearch("");
+        searchInputRef.current?.focus();
+        return;
+      }
+      const matchedVar = p.variations?.find((v) => v.isActive && v.sku && v.sku.trim().toLowerCase() === norm);
+      if (matchedVar) {
+        addCatalogItem(p, matchedVar.id);
+        playScannerBeep();
+        setMsg({ type: "ok", text: `Bipado: ${p.name} (${matchedVar.variationName})` });
+        setCatalogSearch("");
+        searchInputRef.current?.focus();
+        return;
+      }
+    }
+
+    if (barcodeScannerEnabled && searchMatches.length === 1) {
+      const onlyMatch = searchMatches[0];
+      addCatalogItem(onlyMatch);
+      playScannerBeep();
+      setMsg({ type: "ok", text: `Bipado: ${onlyMatch.name}` });
+      setCatalogSearch("");
+      searchInputRef.current?.focus();
+      return;
+    }
+
+    if (barcodeScannerEnabled) {
+      setMsg({ type: "info", text: `Código "${clean}" não encontrado no catálogo.` });
+      searchInputRef.current?.select();
+    }
   }
 
   function removeBasketLine(id: string) {
@@ -1979,26 +2057,58 @@ export default function PdvPage() {
                     </p>
                   </div>
                 </div>
-                <div className="relative w-full sm:w-44">
-                  <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
-                  <input
-                    ref={searchInputRef}
-                    data-testid="pdv-catalog-search"
-                    value={catalogSearch}
-                    onChange={(e) => setCatalogSearch(e.target.value)}
-                    placeholder="Buscar produto... (F2)"
-                    className="w-full rounded-lg border border-slate-300 bg-slate-50 py-1.5 pl-8 pr-7 text-xs focus:border-violet-600 focus:bg-white focus:outline-none"
-                  />
-                  {catalogSearch && (
-                    <button
-                      type="button"
-                      onClick={() => setCatalogSearch("")}
-                      aria-label="Limpar busca"
-                      className="absolute right-2 top-2 text-slate-400 hover:text-slate-700"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="pdv-scanner-toggle"
+                    onClick={() => {
+                      const next = !barcodeScannerEnabled;
+                      setBarcodeScannerEnabled(next);
+                      if (typeof window !== "undefined") {
+                        window.localStorage.setItem(`pitako_pdv_scanner:${getPdvTenantKey()}`, next ? "1" : "0");
+                      }
+                      if (next) setTimeout(() => searchInputRef.current?.focus(), 30);
+                    }}
+                    title="Opcional: ativa modo leitor de código de barras (USB/Bluetooth)"
+                    className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition ${
+                      barcodeScannerEnabled
+                        ? "border-emerald-300 bg-emerald-50 text-emerald-800"
+                        : "border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100"
+                    }`}
+                  >
+                    {barcodeScannerEnabled ? "Leitor: ON" : "Leitor: OFF"}
+                  </button>
+                  <div className="relative w-full sm:w-48">
+                    <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                    <input
+                      ref={searchInputRef}
+                      data-testid="pdv-catalog-search"
+                      value={catalogSearch}
+                      onChange={(e) => setCatalogSearch(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          handleBarcodeOrSearchEnter(catalogSearch);
+                        }
+                      }}
+                      placeholder={barcodeScannerEnabled ? "Bipe código ou digite... (F2)" : "Buscar produto... (F2)"}
+                      className={`w-full rounded-lg border py-1.5 pl-8 pr-7 text-xs focus:bg-white focus:outline-none ${
+                        barcodeScannerEnabled
+                          ? "border-emerald-400 bg-emerald-50/40 focus:border-emerald-600"
+                          : "border-slate-300 bg-slate-50 focus:border-violet-600"
+                      }`}
+                    />
+                    {catalogSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setCatalogSearch("")}
+                        aria-label="Limpar busca"
+                        className="absolute right-2 top-2 text-slate-400 hover:text-slate-700"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 

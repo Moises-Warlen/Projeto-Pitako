@@ -2679,6 +2679,12 @@ public static partial class PitakoStoreSuiteEndpoints
                     SecurityEventType.LoginLockedOut or SecurityEventType.LoginRateLimited => ("Critico", "Bloqueio Força Bruta (429)", "POST /api/v1/auth/login-store"),
                     SecurityEventType.LoginFailed => ("Alto", "Senha Incorreta (Login)", "POST /api/v1/auth/login-store"),
                     SecurityEventType.CrossTenantAttemptBlocked or SecurityEventType.UnauthorizedMasterAccessAttempt => ("Alto", l.ActionDescription.Contains("ofensiv", StringComparison.OrdinalIgnoreCase) ? "Linguagem Ofensiva Barrada" : "Acesso Não Autorizado (401/403)", "GUARD /api/v1"),
+                    SecurityEventType.AdminConfigurationChanged => ("Medio", $"Alteração Admin ({l.Email ?? "Admin"})", "ADMIN /api/v1"),
+                    SecurityEventType.UserCreated => ("Medio", $"Usuário Criado ({l.Email ?? "Admin"})", "POST /api/v1/team"),
+                    SecurityEventType.PermissionsUpdated => ("Medio", $"Permissões Alteradas ({l.Email ?? "Admin"})", "PUT /api/v1/team"),
+                    SecurityEventType.AllSessionsRevoked => ("Alto", "Sessões Revogadas pelo Admin", "POST /api/v1/security"),
+                    SecurityEventType.DataExported => ("Info", "Exportação de Dados", "GET /api/v1/data"),
+                    SecurityEventType.DataAnonymized => ("Alto", "Limpeza / Anonimização", "POST /api/v1/data"),
                     SecurityEventType.LoginSucceeded => ("Info", "Login Autorizado", "POST /api/v1/auth/login-store"),
                     _ => ("Medio", l.EventType.ToString(), "POST /api/v1/security")
                 };
@@ -2711,6 +2717,57 @@ public static partial class PitakoStoreSuiteEndpoints
                 },
                 events = filtered
             });
+        });
+
+        v1.MapGet("/security/alert-rules", async (
+            ApiSecurityGuard guard,
+            PitakoSecurityAlertService alertSvc,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Security, PermissionAction.View, ct);
+            if (err is not null) return err;
+
+            return Results.Ok(await alertSvc.GetRulesViewAsync(false, user!.TenantId, ct));
+        });
+
+        v1.MapPut("/security/alert-rules", async (
+            SaveSecurityAlertRulesReq req,
+            ApiSecurityGuard guard,
+            PitakoSecurityAlertService alertSvc,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Security, PermissionAction.Administer, ct);
+            if (err is not null) return err;
+
+            var (ok, errorMessage, view) = await alertSvc.SaveRulesAsync(
+                false,
+                user!.TenantId,
+                req,
+                user,
+                http.Connection.RemoteIpAddress?.ToString(),
+                ct);
+            return ok
+                ? Results.Ok(view)
+                : ApiSecurityGuard.ProblemFromError(Error.Validation("SecurityAlerts.Invalid", errorMessage ?? "Configuração inválida."));
+        });
+
+        v1.MapPost("/security/alert-rules/test", async (
+            ApiSecurityGuard guard,
+            PitakoSecurityAlertService alertSvc,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Security, PermissionAction.Administer, ct);
+            if (err is not null) return err;
+
+            return Results.Ok(await alertSvc.SendTestAlertAsync(
+                false,
+                user!.TenantId,
+                user,
+                http.Connection.RemoteIpAddress?.ToString(),
+                ct));
         });
     }
 
@@ -2761,7 +2818,8 @@ public static partial class PitakoStoreSuiteEndpoints
                 whatsappGatewayTokenMasked = ops.WhatsappGatewayTokenMasked,
                 autoAcceptKanbanOrders = ops.AutoAcceptKanbanOrders,
                 autoAcceptIncludeMarketplaces = ops.AutoAcceptIncludeMarketplaces,
-                autoAcceptTargetStatus = ops.AutoAcceptTargetStatus
+                autoAcceptTargetStatus = ops.AutoAcceptTargetStatus,
+                enableBarcodeScanner = ops.EnableBarcodeScanner
             });
         });
 
@@ -2773,6 +2831,8 @@ public static partial class PitakoStoreSuiteEndpoints
             StoreBrandingService brandingSvc,
             IDeliveryPolicyRepository deliveryRepo,
             IGlobalSettingRepository settingRepo,
+            ISecurityAuditRepository auditRepo,
+            SecurityDbContext secDb,
             IClock clock,
             HttpContext http,
             CancellationToken ct) =>
@@ -2861,8 +2921,26 @@ public static partial class PitakoStoreSuiteEndpoints
                 ops.AutoAcceptTargetStatus = string.Equals(req.AutoAcceptTargetStatus.Trim(), "InPreparation", StringComparison.OrdinalIgnoreCase)
                     ? "InPreparation"
                     : "Accepted";
+            if (req.EnableBarcodeScanner.HasValue)
+                ops.EnableBarcodeScanner = req.EnableBarcodeScanner.Value;
 
             await SaveStoreOpsStateAsync(settingRepo, tenantId, ops, clock.UtcNow, ct);
+            var changedParts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(req.PixKey)) changedParts.Add("Chave PIX");
+            if (!string.IsNullOrWhiteSpace(req.MercadoPagoAccessToken) && !req.MercadoPagoAccessToken.Contains('*')) changedParts.Add("Token Mercado Pago");
+            if (req.AutoAcceptKanbanOrders.HasValue) changedParts.Add($"Aceite Automático Kanban={(ops.AutoAcceptKanbanOrders ? "ON" : "OFF")}");
+            if (req.EnableBarcodeScanner.HasValue) changedParts.Add($"Leitor Código de Barras PDV={(ops.EnableBarcodeScanner ? "ON" : "OFF")}");
+            if (!string.IsNullOrWhiteSpace(req.WhatsappGatewayUrl) || (!string.IsNullOrWhiteSpace(req.WhatsappGatewayToken) && !req.WhatsappGatewayToken.Contains('*'))) changedParts.Add("Gateway WhatsApp");
+            changedParts.Add($"Frete Base R$ {req.MinFreightFee:F2} / KM R$ {req.FeePerKm:F2}");
+            await PitakoSecurityAlertService.RecordAdminChangeAsync(
+                auditRepo,
+                secDb,
+                user,
+                tenantId,
+                http,
+                $"Store.OperationalSettingsUpdated: Alterado por {user.FullName} ({user.Email}) -> {string.Join(", ", changedParts)}",
+                clock.UtcNow,
+                ct);
             return Results.Ok(new { saved = true });
         });
     }
@@ -3113,6 +3191,7 @@ public static partial class PitakoStoreSuiteEndpoints
         public bool AutoAcceptKanbanOrders { get; set; }
         public bool AutoAcceptIncludeMarketplaces { get; set; } = true;
         public string AutoAcceptTargetStatus { get; set; } = "Accepted";
+        public bool EnableBarcodeScanner { get; set; }
     }
 
     private sealed class BotOpsState
@@ -3197,5 +3276,6 @@ public static partial class PitakoStoreSuiteEndpoints
         string? WhatsappGatewayToken,
         bool? AutoAcceptKanbanOrders = null,
         bool? AutoAcceptIncludeMarketplaces = null,
-        string? AutoAcceptTargetStatus = null);
+        string? AutoAcceptTargetStatus = null,
+        bool? EnableBarcodeScanner = null);
 }

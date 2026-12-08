@@ -1438,6 +1438,26 @@ public static class PitakoOperationsEndpoints
             return null;
         }
 
+        public static string? UpsertBarcodeTag(string? existingTagsCsv, string? barcode)
+        {
+            var tokens = (existingTagsCsv ?? string.Empty)
+                .Split([',', ';', '|'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Where(token =>
+                {
+                    var colonIdx = token.IndexOf(':');
+                    if (colonIdx <= 0) return true;
+                    var prefix = token[..colonIdx].Trim().ToLowerInvariant();
+                    return prefix is not ("ean" or "bar" or "barcode" or "gtin");
+                })
+                .ToList();
+
+            var cleanBarcode = (barcode ?? string.Empty).Trim().Replace(",", string.Empty).Replace(";", string.Empty);
+            if (!string.IsNullOrWhiteSpace(cleanBarcode))
+                tokens.Add($"ean:{cleanBarcode}");
+
+            return tokens.Count == 0 ? null : string.Join(",", tokens);
+        }
+
         public static async Task<Dictionary<Guid, int>> LoadCountsAsync(
             IGlobalSettingRepository repo,
             Guid tenantId,

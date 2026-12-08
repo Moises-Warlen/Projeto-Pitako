@@ -55,6 +55,7 @@ export interface AdminProductDto {
   name: string;
   description?: string | null;
   sku?: string | null;
+  barcode?: string | null;
   basePrice: number;
   promotionalPrice?: number | null;
   trackInventory?: boolean;

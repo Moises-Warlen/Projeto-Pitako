@@ -1,12 +1,15 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Mvc;
 using Pitako.Modules.MasterPanel.Application.Services;
+using Pitako.Modules.Security.Application.Abstractions;
 using Pitako.Modules.Security.Application.Services;
 using Pitako.Modules.Security.Domain;
+using Pitako.Modules.Security.Infrastructure.Persistence;
 using Pitako.Modules.Tenants.Application.Abstractions;
 using Pitako.Modules.Tenants.Domain;
 using Pitako.MultiTenancy;
 using Pitako.SharedKernel.Results;
+using Pitako.SharedKernel.Time;
 
 namespace Pitako.Api.Security;
 
@@ -52,6 +55,31 @@ public sealed class PitakoExceptionHandlingMiddleware(RequestDelegate next, ILog
         catch (CrossTenantAccessException ex)
         {
             logger.LogWarning(ex, "Bloqueio cross-tenant detectado na requisição {Path}.", context.Request.Path);
+            try
+            {
+                var auditRepo = context.RequestServices.GetService<ISecurityAuditRepository>();
+                var secDb = context.RequestServices.GetService<SecurityDbContext>();
+                var clock = context.RequestServices.GetService<IClock>();
+                if (auditRepo is not null && secDb is not null && clock is not null)
+                {
+                    await auditRepo.AddAsync(new SecurityAuditLog(
+                        Guid.NewGuid(),
+                        SecurityEventType.CrossTenantAttemptBlocked,
+                        UserScope.Establishment,
+                        ex.CurrentTenantId,
+                        null,
+                        null,
+                        null,
+                        context.Connection.RemoteIpAddress?.ToString(),
+                        false,
+                        $"Firewall.CrossTenantBlocked: {ex.Message} ({context.Request.Method} {context.Request.Path})",
+                        clock.UtcNow), context.RequestAborted);
+                    await secDb.SaveChangesAsync(context.RequestAborted);
+                }
+            }
+            catch
+            {
+            }
             await WriteProblemAsync(
                 context,
                 StatusCodes.Status403Forbidden,
@@ -142,6 +170,15 @@ public sealed class ApiSecurityGuard(
         var user = userResult.Value;
         if (requiredScope.HasValue && user.Scope != requiredScope.Value)
         {
+            if (requiredScope.Value == UserScope.Saas)
+            {
+                await TryRecordGuardViolationAsync(
+                    http,
+                    SecurityEventType.UnauthorizedMasterAccessAttempt,
+                    user,
+                    $"Firewall.UnauthorizedMasterAttempt: Usuário {user.Email} tentou acessar {http.Request.Method} {http.Request.Path}",
+                    ct);
+            }
             return (null, ProblemFromError(Error.Forbidden(
                 "Auth.ScopeMismatch",
                 requiredScope.Value == UserScope.Saas
@@ -198,12 +235,50 @@ public sealed class ApiSecurityGuard(
         if (!string.IsNullOrWhiteSpace(requiredModuleCode) &&
             !user.HasPermission(requiredModuleCode, requiredAction))
         {
+            await TryRecordGuardViolationAsync(
+                http,
+                SecurityEventType.UnauthorizedMasterAccessAttempt,
+                user,
+                $"Firewall.PermissionDenied (403): Usuário {user.Email} sem permissão em '{requiredModuleCode}' ({http.Request.Method} {http.Request.Path})",
+                ct);
             return (null, ProblemFromError(Error.Forbidden(
                 "Auth.ModulePermissionDenied",
                 "Seu usuário não possui permissão para executar esta operação na loja.")));
         }
 
         return (user, null);
+    }
+
+    private static async Task TryRecordGuardViolationAsync(
+        HttpContext http,
+        SecurityEventType eventType,
+        User actor,
+        string description,
+        CancellationToken ct)
+    {
+        try
+        {
+            var auditRepo = http.RequestServices.GetService<ISecurityAuditRepository>();
+            var secDb = http.RequestServices.GetService<SecurityDbContext>();
+            var clock = http.RequestServices.GetService<IClock>();
+            if (auditRepo is null || secDb is null || clock is null) return;
+            await auditRepo.AddAsync(new SecurityAuditLog(
+                Guid.NewGuid(),
+                eventType,
+                actor.Scope,
+                actor.TenantId,
+                actor.Id,
+                null,
+                actor.Email,
+                http.Connection.RemoteIpAddress?.ToString(),
+                false,
+                description,
+                clock.UtcNow), ct);
+            await secDb.SaveChangesAsync(ct);
+        }
+        catch
+        {
+        }
     }
 
     public async Task<User?> TryGetAuthenticatedStoreOperatorAsync(

@@ -1533,5 +1533,83 @@ internal static class PitakoMasterEvolutionEndpoints
 
             return Results.Ok(new { success = true, customerId, affectedStores = affectedTenants.Count, anonymizedEmail = cust.BillingEmail });
         });
+
+        master.MapGet("/security/alert-rules", async (
+            ApiSecurityGuard guard,
+            PitakoSecurityAlertService alertSvc,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.Security, PermissionAction.View, ct);
+            if (err is not null) return err;
+
+            return Results.Ok(await alertSvc.GetRulesViewAsync(true, null, ct));
+        });
+
+        master.MapPut("/security/alert-rules", async (
+            SaveSecurityAlertRulesReq req,
+            ApiSecurityGuard guard,
+            PitakoSecurityAlertService alertSvc,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.Security, PermissionAction.Administer, ct);
+            if (err is not null) return err;
+
+            var (ok, errorMessage, view) = await alertSvc.SaveRulesAsync(
+                true,
+                null,
+                req,
+                user!,
+                http.Connection.RemoteIpAddress?.ToString(),
+                ct);
+            return ok
+                ? Results.Ok(view)
+                : ApiSecurityGuard.ProblemFromError(Error.Validation("SecurityAlerts.Invalid", errorMessage ?? "Configuração inválida."));
+        });
+
+        master.MapPost("/security/alert-rules/test", async (
+            ApiSecurityGuard guard,
+            PitakoSecurityAlertService alertSvc,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.Security, PermissionAction.Administer, ct);
+            if (err is not null) return err;
+
+            return Results.Ok(await alertSvc.SendTestAlertAsync(
+                true,
+                null,
+                user!,
+                http.Connection.RemoteIpAddress?.ToString(),
+                ct));
+        });
+
+        master.MapGet("/security/audit-logs", async (
+            ApiSecurityGuard guard,
+            ISecurityAuditRepository auditRepo,
+            ITenantRepository tenantRepo,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.Security, PermissionAction.View, ct);
+            if (err is not null) return err;
+
+            var (items, _) = await auditRepo.SearchAsync(page: 1, pageSize: 80, cancellationToken: ct);
+            var tenants = (await tenantRepo.ListAllAsync(ct)).ToDictionary(t => t.Id, t => t.TradeName);
+
+            return Results.Ok(items.Select(l => new
+            {
+                l.Id,
+                l.OccurredAtUtc,
+                eventType = l.EventType.ToString(),
+                scope = l.Scope?.ToString() ?? "System",
+                storeName = l.TenantId.HasValue && tenants.TryGetValue(l.TenantId.Value, out var name) ? name : "Plataforma Master",
+                l.Email,
+                ipAddress = l.IpAddress ?? "127.0.0.1",
+                l.ActionDescription,
+                l.Succeeded
+            }));
+        });
     }
 }

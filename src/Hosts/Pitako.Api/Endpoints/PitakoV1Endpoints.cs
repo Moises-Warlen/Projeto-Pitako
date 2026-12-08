@@ -782,7 +782,7 @@ public static class PitakoV1Endpoints
             });
         });
 
-        master.MapPut("/email-settings", async (SaveEmailSmtpReq req, ApiSecurityGuard guard, PitakoEmailService emailSvc, HttpContext http, CancellationToken ct) =>
+        master.MapPut("/email-settings", async (SaveEmailSmtpReq req, ApiSecurityGuard guard, PitakoEmailService emailSvc, ISecurityAuditRepository auditRepo, SecurityDbContext secDb, IClock clock, HttpContext http, CancellationToken ct) =>
         {
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.MasterPanel, PermissionAction.Administer, ct);
             if (err is not null) return err;
@@ -807,6 +807,15 @@ public static class PitakoV1Endpoints
                 nextHttp);
             await emailSvc.SaveSettingsAsync(next, user!.Id, ct);
             var saved = await emailSvc.GetSettingsAsync(ct);
+            await PitakoSecurityAlertService.RecordAdminChangeAsync(
+                auditRepo,
+                secDb,
+                user,
+                null,
+                http,
+                $"Master.EmailSettingsUpdated: Modo={PitakoEmailService.ResolveEffectiveProviderMode(saved)}, Remetente={PitakoEmailService.ResolveEffectiveFromEmail(saved)}",
+                clock.UtcNow,
+                ct);
             return Results.Ok(new
             {
                 saved = true,
@@ -1434,6 +1443,8 @@ public static class PitakoV1Endpoints
             ApiSecurityGuard guard,
             IGlobalSettingRepository settingRepo,
             IWhatsAppSecretProtector protector,
+            ISecurityAuditRepository auditRepo,
+            SecurityDbContext secDb,
             IClock clock,
             HttpContext http,
             CancellationToken ct) =>
@@ -1452,6 +1463,7 @@ public static class PitakoV1Endpoints
                 await MasterAiSettingHelper.UpsertGlobalAsync(settingRepo, PitakoBotTrainingHelper.GlobalAiSecretSettingKey, string.Empty, "Chave Global IA PITAKO", now, ct);
                 await MasterAiSettingHelper.UpsertGlobalAsync(settingRepo, PitakoBotTrainingHelper.GlobalAiMaskedSettingKey, string.Empty, "Chave Global IA Mascarada", now, ct);
                 await settingRepo.SaveChangesAsync(ct);
+                await PitakoSecurityAlertService.RecordAdminChangeAsync(auditRepo, secDb, user!, null, http, "Master.GlobalAiCleared: Chave Global de IA removida.", now, ct);
                 return Results.Ok(new { saved = true, hasGlobalAiKey = false, maskedKey = (string?)null });
             }
 
@@ -1460,6 +1472,7 @@ public static class PitakoV1Endpoints
             await MasterAiSettingHelper.UpsertGlobalAsync(settingRepo, PitakoBotTrainingHelper.GlobalAiSecretSettingKey, encrypted, "Chave Global IA PITAKO", now, ct, isSensitive: true);
             await MasterAiSettingHelper.UpsertGlobalAsync(settingRepo, PitakoBotTrainingHelper.GlobalAiMaskedSettingKey, masked, "Chave Global IA Mascarada", now, ct);
             await settingRepo.SaveChangesAsync(ct);
+            await PitakoSecurityAlertService.RecordAdminChangeAsync(auditRepo, secDb, user!, null, http, $"Master.GlobalAiUpdated: Chave Global de IA atualizada ({masked}).", now, ct);
             return Results.Ok(new { saved = true, hasGlobalAiKey = true, maskedKey = masked });
         });
 
@@ -3155,6 +3168,7 @@ public static class PitakoV1Endpoints
                     p.Name,
                     p.Description,
                     p.Sku,
+                    barcode = PitakoOperationsEndpoints.PdvSalesRankingHelper.ExtractBarcode(p.Sku, p.TagsCsv),
                     basePrice = p.BasePrice.Amount,
                     promotionalPrice = p.PromotionalPrice?.Amount,
                     p.TrackInventory,
@@ -3267,7 +3281,10 @@ public static class PitakoV1Endpoints
             if (err is not null)
                 return err;
 
-            return ToHttp(await svc.CreateProductAsync(user!, req.CategoryId, req.Name, req.BasePrice, req.Description, req.Sku, req.SaleMode, req.IsFeatured, req.DisplayOrder, req.IsNew, req.IsRecommended, req.PricingStrategy, req.TagsCsv, req.PreparationMinutes, req.CustomTemplateKey, req.AllowsNotes, ct, req.PromotionalPrice, req.TrackInventory, req.StockQuantity, req.AutoPauseOnZeroStock, req.ServesPeopleCount, req.DietaryTagsCsv, req.AvailabilityScheduleJson), StatusCodes.Status201Created);
+            var effectiveTags = req.Barcode is not null
+                ? PitakoOperationsEndpoints.PdvSalesRankingHelper.UpsertBarcodeTag(req.TagsCsv, req.Barcode)
+                : req.TagsCsv;
+            return ToHttp(await svc.CreateProductAsync(user!, req.CategoryId, req.Name, req.BasePrice, req.Description, req.Sku, req.SaleMode, req.IsFeatured, req.DisplayOrder, req.IsNew, req.IsRecommended, req.PricingStrategy, effectiveTags, req.PreparationMinutes, req.CustomTemplateKey, req.AllowsNotes, ct, req.PromotionalPrice, req.TrackInventory, req.StockQuantity, req.AutoPauseOnZeroStock, req.ServesPeopleCount, req.DietaryTagsCsv, req.AvailabilityScheduleJson), StatusCodes.Status201Created);
         });
 
         catalog.MapPost("/products/{id:guid}/pause", async (Guid id, ApiSecurityGuard guard, CatalogManagementService svc, HttpContext http, CancellationToken ct) =>
@@ -5021,7 +5038,7 @@ public sealed record UpdateUserPermissionsReq(IReadOnlyList<string> AllowedModul
 public sealed record PublicCheckoutItemReq(Guid ProductId, int Quantity = 1, string? Notes = null, Guid? VariationId = null, IReadOnlyList<CatalogModifierSelection>? Modifiers = null);
 public sealed record PublicCheckoutReq(string CustomerName, string? CustomerPhone, FulfillmentMode FulfillmentMode, string? DeliveryAddress = null, string? CartSessionKey = null, string? IdempotencyKey = null, IReadOnlyList<PublicCheckoutItemReq>? Items = null, IReadOnlyList<AcaiCupBuildRequest>? AcaiCups = null, string? Neighborhood = null, string? ZipCode = null, double? DestinationLatitude = null, double? DestinationLongitude = null, decimal? PrecomputedDistanceKm = null, string? PaymentMethod = null, bool LgpdConsentAccepted = true, bool ClearCartAfterCheckout = true, string? CouponCode = null, int? Installments = null, decimal? ChangeForAmount = null, string? CardLast4 = null, string? CardBrand = null, OrderChannel? Channel = null, string? SourceLabel = null, string? TestModeToken = null, bool IsTestOrder = false);
 public sealed record CreateCategoryReq(string Name, string? Description = null, string? ImageUrl = null, int DisplayOrder = 0, string? SegmentTemplateCode = null, string? RuleNotes = null, CategoryTemplateKind TemplateKind = CategoryTemplateKind.Standard, string? AvailabilityScheduleJson = null);
-public sealed record CreateProductReq(Guid CategoryId, string Name, decimal BasePrice, string? Description = null, string? Sku = null, ProductSaleMode SaleMode = ProductSaleMode.Unit, bool IsFeatured = false, int DisplayOrder = 0, bool IsNew = false, bool IsRecommended = false, ProductPricingStrategy PricingStrategy = ProductPricingStrategy.FixedPlusAddons, string? TagsCsv = null, int? PreparationMinutes = null, string? CustomTemplateKey = null, bool AllowsNotes = true, decimal? PromotionalPrice = null, bool TrackInventory = false, int StockQuantity = 0, bool AutoPauseOnZeroStock = false, int? ServesPeopleCount = null, string? DietaryTagsCsv = null, string? AvailabilityScheduleJson = null);
+public sealed record CreateProductReq(Guid CategoryId, string Name, decimal BasePrice, string? Description = null, string? Sku = null, ProductSaleMode SaleMode = ProductSaleMode.Unit, bool IsFeatured = false, int DisplayOrder = 0, bool IsNew = false, bool IsRecommended = false, ProductPricingStrategy PricingStrategy = ProductPricingStrategy.FixedPlusAddons, string? TagsCsv = null, int? PreparationMinutes = null, string? CustomTemplateKey = null, bool AllowsNotes = true, decimal? PromotionalPrice = null, bool TrackInventory = false, int StockQuantity = 0, bool AutoPauseOnZeroStock = false, int? ServesPeopleCount = null, string? DietaryTagsCsv = null, string? AvailabilityScheduleJson = null, string? Barcode = null);
 public sealed record CreateAcaiCupReq(string Name, int VolumeMl, decimal BasePrice, int FreeToppingsLimit, int MinFreeToppings = 0, string? Description = null, decimal CostPrice = 0m, bool AllowFreeToppings = true, bool AllowPaidAddons = true, int? MaxPaidAddonsPerCup = null, AcaiFreeCountingMode CountingMode = AcaiFreeCountingMode.ByPortion, int DisplayOrder = 0);
 public sealed record CreateAcaiFlavorReq(string Name, decimal ExtraPrice = 0m);
 public sealed record CreateAcaiFreeReq(string Name, int MaxPortionsPerCup = 1, string? Description = null, decimal CostPrice = 0m, Guid? AddonCategoryId = null, string? CategoryName = null, int DisplayOrder = 0);
