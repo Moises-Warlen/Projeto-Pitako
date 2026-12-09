@@ -220,7 +220,8 @@ public sealed class CloudSyncWorker(
                 raw,
                 job.RenderedPlainText,
                 job.CopiesCount,
-                ct);
+                openDrawer: false,
+                ct: ct);
 
             runtimeState.RecordJobOutcome(dispatch.Ok);
             Console.WriteLine(dispatch.Ok

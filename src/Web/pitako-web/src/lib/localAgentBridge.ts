@@ -92,6 +92,7 @@ export async function printViaLocalAgent(
     escPosBase64?: string | null;
     plainText?: string | null;
     copies?: number;
+    openDrawer?: boolean;
   },
   port = DEFAULT_LOCAL_AGENT_PORT
 ): Promise<{ printed: boolean; message: string }> {
@@ -120,6 +121,48 @@ export async function printViaLocalAgent(
   } catch (err) {
     return {
       printed: false,
+      message: err instanceof Error ? err.message : "Agente Local indisponível nesta máquina.",
+    };
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+export async function openCashDrawerViaLocalAgent(
+  params?: {
+    connectionKind?: string | null;
+    endpointOrPort?: string | null;
+  },
+  port = DEFAULT_LOCAL_AGENT_PORT
+): Promise<{ opened: boolean; message: string }> {
+  if (typeof window === "undefined") {
+    return { opened: false, message: "Indisponível fora do navegador." };
+  }
+  const secret = await resolveLocalBridgeSecret();
+  if (!secret) {
+    return { opened: false, message: "Agente Local não pareado (gere ou carregue o token em /admin)." };
+  }
+
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), 3000);
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/drawer/open`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Pitako-Local-Secret": secret,
+      },
+      body: JSON.stringify(params ?? {}),
+      signal: ctrl.signal,
+    });
+    const data = (await res.json().catch(() => ({}))) as { opened?: boolean; message?: string };
+    return {
+      opened: Boolean(res.ok && data.opened),
+      message: data.message || (res.ok ? "Gaveta acionada via Agente Local." : `Falha HTTP ${res.status}`),
+    };
+  } catch (err) {
+    return {
+      opened: false,
       message: err instanceof Error ? err.message : "Agente Local indisponível nesta máquina.",
     };
   } finally {

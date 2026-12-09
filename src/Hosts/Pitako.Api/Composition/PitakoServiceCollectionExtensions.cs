@@ -452,6 +452,8 @@ public static class PitakoServiceCollectionExtensions
         services.AddScoped<ITenantDataLifecycleGateway, MultiModuleTenantDataLifecycleGateway>();
         services.AddScoped<IOfflineOperationServerApplier, OfflineOperationServerApplierAdapter>();
         services.AddScoped<StoreStarterProvisioner>();
+        services.AddSingleton<IMercadoPagoTransport, SsrfSafeMercadoPagoTransport>();
+        services.AddScoped<PitakoMercadoPagoService>();
         services.AddScoped<SaasBillingLifecycleCoordinator>();
         services.AddHostedService<SaasBillingBackgroundService>();
         services.AddHostedService<WhatsAppInactivityWorkerService>();

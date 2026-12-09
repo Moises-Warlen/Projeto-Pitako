@@ -20,6 +20,7 @@ import {
 import { useState } from "react";
 import {
   buildInstallmentOptions,
+  createMercadoPagoCardToken,
   detectCardBrand,
   formatCardExpiry,
   formatCardNumberMask,
@@ -58,6 +59,9 @@ interface CartAndCheckoutDrawerProps {
     changeForAmount?: number;
     cardLast4?: string;
     cardBrand?: string;
+    mercadoPagoCardToken?: string;
+    paymentMethodId?: string;
+    payerDocNumber?: string;
     lgpdConsentAccepted: boolean;
   }) => Promise<string | null>;
 }
@@ -70,6 +74,8 @@ export function CartAndCheckoutDrawer({
   allowDelivery,
   allowPickup,
   isTestMode = false,
+  mercadoPagoPublicKey,
+  requirePaymentBeforeKitchen = true,
   onEditCartItem,
   onUpdateQty,
   onRemoveItem,
@@ -78,7 +84,11 @@ export function CartAndCheckoutDrawer({
   onRemoveCoupon,
   onQuoteFreight,
   onSubmitCheckout
-}: CartAndCheckoutDrawerProps & { isTestMode?: boolean }) {
+}: CartAndCheckoutDrawerProps & {
+  isTestMode?: boolean;
+  mercadoPagoPublicKey?: string | null;
+  requirePaymentBeforeKitchen?: boolean;
+}) {
   const [step, setStep] = useState<"cart" | "checkout">("cart");
   const [confirmClear, setConfirmClear] = useState(false);
   const [couponInput, setCouponInput] = useState("");
@@ -96,6 +106,7 @@ export function CartAndCheckoutDrawer({
   const [cardNumber, setCardNumber] = useState("");
   const [cardExpiry, setCardExpiry] = useState("");
   const [cardCvv, setCardCvv] = useState("");
+  const [cardHolderCpf, setCardHolderCpf] = useState("");
   const [changeForInput, setChangeForInput] = useState("");
   const [lgpdAccepted, setLgpdAccepted] = useState(true);
   const [freightInfo, setFreightInfo] = useState<{ fee: number; summary: string; estimatedMinutes: number; error?: string } | null>(null);
@@ -146,6 +157,8 @@ export function CartAndCheckoutDrawer({
 
     let cardLast4: string | undefined;
     let cardBrand: string | undefined;
+    let mercadoPagoCardToken: string | undefined;
+    let paymentMethodId: string | undefined;
     let changeForAmount: number | undefined;
 
     if (!isTestMode && isOnlineCard) {
@@ -161,6 +174,28 @@ export function CartAndCheckoutDrawer({
       }
       cardLast4 = cardValidation.last4;
       cardBrand = cardValidation.brand;
+
+      if (mercadoPagoPublicKey) {
+        setBusy(true);
+        try {
+          const tok = await createMercadoPagoCardToken({
+            publicKey: mercadoPagoPublicKey,
+            holder: cardHolder,
+            number: cardNumber,
+            expiry: cardExpiry,
+            cvv: cardCvv,
+            payerDocNumber: cardHolderCpf
+          });
+          mercadoPagoCardToken = tok.token;
+          paymentMethodId = tok.paymentMethodId;
+          cardLast4 = tok.last4;
+          cardBrand = tok.brand;
+        } catch (tokErr) {
+          setBusy(false);
+          setCheckoutError(tokErr instanceof Error ? tokErr.message : "Falha ao criptografar cartão no Mercado Pago.");
+          return;
+        }
+      }
     }
 
     if (isCash && changeForInput.trim()) {
@@ -185,6 +220,9 @@ export function CartAndCheckoutDrawer({
       changeForAmount,
       cardLast4,
       cardBrand,
+      mercadoPagoCardToken,
+      paymentMethodId,
+      payerDocNumber: cardHolderCpf.replace(/\D/g, "") || undefined,
       lgpdConsentAccepted: lgpdAccepted
     });
     setBusy(false);
@@ -543,10 +581,25 @@ export function CartAndCheckoutDrawer({
                       </div>
                     )}
 
+                    <input
+                      type="text"
+                      value={cardHolderCpf}
+                      onChange={(e) => setCardHolderCpf(e.target.value)}
+                      placeholder="CPF do titular (opcional, recomendado p/ aprovação MP)"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900"
+                    />
                     <p className="text-[10px] text-slate-500">
-                      Autorização imediata no checkout. Apenas a bandeira e os 4 últimos dígitos ficam registrados no comprovante.
+                      {mercadoPagoPublicKey
+                        ? "Cartão tokenizado diretamente pelo Mercado Pago SDK. Só liberamos o pedido na cozinha após constar PAGO."
+                        : "Autorização imediata no checkout. Apenas a bandeira e os 4 últimos dígitos ficam registrados no comprovante."}
                     </p>
                   </div>
+                )}
+
+                {!isTestMode && requirePaymentBeforeKitchen && (paymentMethod === "PIX" || isOnlineCard) && (
+                  <p className="mt-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] font-semibold text-emerald-900">
+                    Pagamentos online ({paymentMethod}) liberam o pedido automaticamente para preparo na cozinha assim que constar PAGO.
+                  </p>
                 )}
 
                 {isCash && (

@@ -32,7 +32,8 @@ public sealed record CheckoutCartRequest(
     string? PaymentMethod = null,
     bool LgpdConsentAccepted = true,
     bool AllowFallbackZeroFreightIfNoPolicy = false,
-    bool IsTestOrder = false);
+    bool IsTestOrder = false,
+    bool SuppressKitchenRealtimeBroadcast = false);
 
 public sealed record KanbanBoardView(
     IReadOnlyList<Order> Received,
@@ -262,13 +263,16 @@ public sealed class OrderManagementService
         _cartRepo.Remove(cart);
         await _orderRepo.SaveChangesAsync(cancellationToken);
 
-        await _realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(
-            order.TenantId,
-            order.Id,
-            order.OrderNumber,
-            "OrderCreated",
-            order.Status,
-            utcNow), cancellationToken);
+        if (!request.SuppressKitchenRealtimeBroadcast)
+        {
+            await _realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(
+                order.TenantId,
+                order.Id,
+                order.OrderNumber,
+                "OrderCreated",
+                order.Status,
+                utcNow), cancellationToken);
+        }
 
         return Result.Success(order);
     }

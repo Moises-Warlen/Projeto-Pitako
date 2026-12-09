@@ -58,18 +58,46 @@ public static class EscPosPrinterDispatcher
         }
     }
 
+    public static byte[] DrawerKickCommand => [0x1B, 0x70, 0x00, 0x19, 0xFA];
+
     public static async Task<DispatchPrintResult> DispatchAsync(
         string connectionKind,
         string endpointOrPort,
         byte[]? escPosBytes,
         string? plainTextFallback,
         int copies = 1,
+        bool openDrawer = false,
         CancellationToken ct = default)
     {
-        var payload = BuildThermalPayload(escPosBytes, plainTextFallback);
+        var payload = BuildThermalPayload(escPosBytes, plainTextFallback, openDrawer && copies <= 1);
         if (payload.Length == 0)
             return new DispatchPrintResult(false, "Conteúdo de impressão vazio.");
 
+        var safeCopies = Math.Clamp(copies, 1, 5);
+        var res = await SendPayloadInternalAsync(connectionKind, endpointOrPort, payload, safeCopies, ct);
+        if (res.Ok && openDrawer && safeCopies > 1)
+        {
+            await SendPayloadInternalAsync(connectionKind, endpointOrPort, DrawerKickCommand, 1, ct);
+        }
+        return res;
+    }
+
+    public static Task<DispatchPrintResult> OpenCashDrawerAsync(
+        string connectionKind,
+        string endpointOrPort,
+        CancellationToken ct = default)
+    {
+        byte[] kickPayload = [0x1B, 0x40, 0x1B, 0x70, 0x00, 0x19, 0xFA];
+        return SendPayloadInternalAsync(connectionKind, endpointOrPort, kickPayload, 1, ct);
+    }
+
+    private static async Task<DispatchPrintResult> SendPayloadInternalAsync(
+        string connectionKind,
+        string endpointOrPort,
+        byte[] payload,
+        int copies,
+        CancellationToken ct)
+    {
         var safeCopies = Math.Clamp(copies, 1, 5);
         var kind = (connectionKind ?? string.Empty).Trim();
         var target = (endpointOrPort ?? string.Empty).Trim();
@@ -89,23 +117,32 @@ public static class EscPosPrinterDispatcher
         return SendWindowsRawSpooler(target, payload, safeCopies);
     }
 
-    public static byte[] BuildThermalPayload(byte[]? rawBytes, string? plainTextFallback)
+    public static byte[] BuildThermalPayload(byte[]? rawBytes, string? plainTextFallback, bool openDrawer = false)
     {
         if (!string.IsNullOrWhiteSpace(plainTextFallback))
         {
             var asciiSafe = StripAccentsForThermal(plainTextFallback);
             var textBytes = Encoding.ASCII.GetBytes(asciiSafe);
-            using var ms = new MemoryStream(textBytes.Length + 16);
+            using var ms = new MemoryStream(textBytes.Length + 24);
             ms.Write([0x1B, 0x40]);       // ESC @
             ms.Write([0x1B, 0x61, 0x00]); // Left align
             ms.Write(textBytes);
             ms.Write([0x0A, 0x0A, 0x0A, 0x0A]);
             ms.Write([0x1D, 0x56, 0x01]); // Partial cut
+            if (openDrawer)
+                ms.Write(DrawerKickCommand);
             return ms.ToArray();
         }
 
         if (rawBytes is { Length: > 0 })
-            return rawBytes;
+        {
+            if (!openDrawer)
+                return rawBytes;
+            var combined = new byte[rawBytes.Length + DrawerKickCommand.Length];
+            Buffer.BlockCopy(rawBytes, 0, combined, 0, rawBytes.Length);
+            Buffer.BlockCopy(DrawerKickCommand, 0, combined, rawBytes.Length, DrawerKickCommand.Length);
+            return combined;
+        }
 
         return [];
     }

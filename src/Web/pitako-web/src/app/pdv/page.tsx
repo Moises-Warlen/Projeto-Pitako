@@ -49,7 +49,7 @@ import {
   removeQueuedPdvSale,
   saveOfflineSnapshot,
 } from "@/lib/offlineStore";
-import { printViaLocalAgent, probeLocalAgent, readScaleViaLocalAgent } from "@/lib/localAgentBridge";
+import { openCashDrawerViaLocalAgent, printViaLocalAgent, probeLocalAgent, readScaleViaLocalAgent } from "@/lib/localAgentBridge";
 
 async function authedApi<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = loadSession()?.accessToken;
@@ -384,6 +384,15 @@ export default function PdvPage() {
   const [catalogProducts, setCatalogProducts] = useState<CatalogProductQuick[]>([]);
   const [catalogSearch, setCatalogSearch] = useState("");
   const [barcodeScannerEnabled, setBarcodeScannerEnabled] = useState(false);
+  const [autoOpenDrawerOnCash, setAutoOpenDrawerOnCash] = useState(true);
+  const [hasMercadoPagoPoint, setHasMercadoPagoPoint] = useState(false);
+  const [pointCharge, setPointCharge] = useState<{
+    intentId: string;
+    amount: number;
+    paymentType: string;
+    statusText: string;
+  } | null>(null);
+  const [sendingPoint, setSendingPoint] = useState(false);
 
   // Auto-read scale status from store configuration (/integracoes)
   const [scaleStatus, setScaleStatus] = useState<ScaleAutoReadDto | null>(null);
@@ -579,7 +588,12 @@ export default function PdvPage() {
           products: [],
         })),
         authedApi<ScaleAutoReadDto>("/api/v1/weighing/auto-read").catch(() => null),
-        authedApi<{ enableBarcodeScanner?: boolean }>("/api/v1/store/operational-settings").catch(() => null),
+        authedApi<{
+          enableBarcodeScanner?: boolean;
+          autoOpenCashDrawerOnCashPayment?: boolean;
+          hasMercadoPagoToken?: boolean;
+          mercadoPagoPointDeviceId?: string | null;
+        }>("/api/v1/store/operational-settings").catch(() => null),
       ]);
 
       const nextActiveSession = openRes.data.activeSession;
@@ -591,6 +605,12 @@ export default function PdvPage() {
         setBarcodeScannerEnabled(localOverride === "1");
       } else if (opsRes && typeof opsRes.enableBarcodeScanner === "boolean") {
         setBarcodeScannerEnabled(opsRes.enableBarcodeScanner);
+      }
+      if (opsRes && typeof opsRes.autoOpenCashDrawerOnCashPayment === "boolean") {
+        setAutoOpenDrawerOnCash(opsRes.autoOpenCashDrawerOnCashPayment);
+      }
+      if (opsRes) {
+        setHasMercadoPagoPoint(Boolean(opsRes.hasMercadoPagoToken && opsRes.mercadoPagoPointDeviceId));
       }
 
       setUsingOfflineSnapshot(false);
@@ -1348,11 +1368,11 @@ export default function PdvPage() {
     return out.join("\n");
   }
 
-  async function tryPrintReceiptViaLocalAgentOrBrowser(receipt: ReceiptData | null, fallbackMsg?: string) {
+  async function tryPrintReceiptViaLocalAgentOrBrowser(receipt: ReceiptData | null, fallbackMsg?: string, openDrawer = false) {
     const health = await probeLocalAgent();
     if (health?.online) {
       const text = buildPdvThermalPlainText(receipt, basket);
-      const printRes = await printViaLocalAgent({ plainText: text, copies: 1 });
+      const printRes = await printViaLocalAgent({ plainText: text, copies: 1, openDrawer });
       if (printRes.printed) {
         setMsg({ type: "ok", text: printRes.message });
         return;
@@ -1363,6 +1383,94 @@ export default function PdvPage() {
     }
     setTimeout(() => window.print(), 80);
   }
+
+  async function handleOpenDrawerManual() {
+    const res = await openCashDrawerViaLocalAgent();
+    setMsg({
+      type: res.opened ? "ok" : "info",
+      text: res.opened
+        ? res.message
+        : `${res.message} Certifique-se de rodar o Pitako Local Agent nesta máquina com impressora RJ11 conectada.`,
+    });
+  }
+
+  async function handleSendToPointMachine() {
+    if (paymentSummary.blockReason) {
+      setMsg({ type: "err", text: paymentSummary.blockReason });
+      return;
+    }
+    const targetRow = paymentSummary.rows.find((r) => r.method === 2 || r.method === 3 || r.method === 4);
+    if (!targetRow || targetRow.allocated <= 0) {
+      setMsg({ type: "info", text: "Selecione PIX, Débito ou Crédito para enviar à maquininha Point." });
+      return;
+    }
+    const paymentType = targetRow.method === 3 ? "debit_card" : targetRow.method === 2 ? "qr" : "credit_card";
+    setSendingPoint(true);
+    try {
+      const created = await authedApi<{ ok: boolean; intentId?: string; status?: string; errorMessage?: string }>(
+        "/api/v1/payments/point/intent",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            amount: Number(targetRow.allocated.toFixed(2)),
+            paymentType,
+            kind: "pdv",
+            description: `PDV Pitako - ${brl(targetRow.allocated)}`
+          })
+        }
+      );
+      if (!created.intentId) {
+        setMsg({ type: "err", text: created.errorMessage || "Não foi possível enviar à maquininha Point." });
+        return;
+      }
+      setPointCharge({
+        intentId: created.intentId,
+        amount: targetRow.allocated,
+        paymentType,
+        statusText: "Aguardando cliente aproximar/inserir cartão ou ler PIX na maquininha Point..."
+      });
+    } catch (err) {
+      setMsg({ type: "err", text: err instanceof Error ? err.message : "Erro ao acionar maquininha Point." });
+    } finally {
+      setSendingPoint(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!pointCharge?.intentId) return;
+    let active = true;
+    const timer = window.setInterval(async () => {
+      try {
+        const st = await authedApi<{
+          state: string;
+          isApproved: boolean;
+          isTerminalFailure: boolean;
+          errorMessage?: string | null;
+        }>(`/api/v1/payments/point/intent/${encodeURIComponent(pointCharge.intentId)}`);
+        if (!active) return;
+        if (st.isApproved) {
+          window.clearInterval(timer);
+          setPointCharge(null);
+          setMsg({ type: "ok", text: `Pagamento de ${brl(pointCharge.amount)} APROVADO na Maquininha Point! Finalizando cupom...` });
+          await handleFinalizeSale();
+        } else if (st.isTerminalFailure) {
+          window.clearInterval(timer);
+          setPointCharge(null);
+          setMsg({ type: "err", text: st.errorMessage || `Transação cancelada na maquininha (${st.state}).` });
+        } else {
+          setPointCharge((prev) =>
+            prev ? { ...prev, statusText: `Status na Point: ${st.state}... aguardando confirmação.` } : prev
+          );
+        }
+      } catch {
+        // mantém polling em caso de oscilação momentânea
+      }
+    }, 2000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [pointCharge?.intentId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function handlePrintFirstCopy() {
     if (!lastReceipt && basket.length === 0) {
@@ -1567,6 +1675,9 @@ export default function PdvPage() {
             setActiveSession((prev) =>
               prev ? { ...prev, expectedCashBalance: Number((prev.expectedCashBalance + cashAllocated).toFixed(2)) } : prev
             );
+            if (autoOpenDrawerOnCash) {
+              void openCashDrawerViaLocalAgent();
+            }
           }
 
           setBasket([]);
@@ -1609,6 +1720,11 @@ export default function PdvPage() {
           change: readMoney(p.change),
         })),
       });
+
+      const paidCashOnline = paymentSummary.rows.some((p) => p.method === 1 && p.allocated > 0);
+      if (paidCashOnline && autoOpenDrawerOnCash) {
+        void openCashDrawerViaLocalAgent();
+      }
 
       setBasket([]);
       setAppliedCoupon(null);
@@ -2224,7 +2340,7 @@ export default function PdvPage() {
             </section>
 
             {authenticated && (
-              <section className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm">
+              <section className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-sm space-y-2">
                 {activeSession ? (
                   <button
                     type="button"
@@ -2246,6 +2362,15 @@ export default function PdvPage() {
                     Abrir Caixa ({terminalCode || "PDV-01"})
                   </button>
                 )}
+                <button
+                  type="button"
+                  data-testid="pdv-open-drawer-btn"
+                  onClick={() => void handleOpenDrawerManual()}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-4 py-2.5 text-[11px] font-extrabold text-slate-700 transition hover:bg-slate-100"
+                >
+                  <Printer className="h-3.5 w-3.5 text-violet-700" />
+                  Abrir Gaveta (ESC/POS)
+                </button>
               </section>
             )}
           </div>
@@ -2695,6 +2820,33 @@ export default function PdvPage() {
                 ? "Finalizando venda..."
                 : "Finalizar Venda | Emitir Cupom Não Fiscal (F12)"}
             </button>
+            {hasMercadoPagoPoint && paymentSummary.rows.some((r) => (r.method === 2 || r.method === 3 || r.method === 4) && r.allocated > 0) && (
+              <button
+                type="button"
+                data-testid="pdv-send-point-btn"
+                disabled={Boolean(paymentSummary.blockReason) || finalizingSale || sendingPoint || Boolean(pointCharge)}
+                onClick={() => void handleSendToPointMachine()}
+                className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-sky-600 py-3 text-xs font-extrabold text-white shadow-sm transition hover:bg-sky-700 disabled:opacity-50"
+              >
+                <CreditCard className="h-4 w-4" />
+                {sendingPoint ? "Enviando valor p/ Point..." : "Enviar Valor Direto p/ Maquininha Point"}
+              </button>
+            )}
+            {pointCharge && (
+              <div className="mt-2 rounded-xl border border-sky-300 bg-sky-50 p-3 text-xs text-sky-950">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-extrabold">Maquininha Point Ativa · {brl(pointCharge.amount)}</span>
+                  <button
+                    type="button"
+                    onClick={() => setPointCharge(null)}
+                    className="rounded-lg border border-sky-300 bg-white px-2 py-0.5 text-[11px] font-bold text-sky-800"
+                  >
+                    Parar Acompanhamento
+                  </button>
+                </div>
+                <p className="mt-1 text-[11px] text-sky-800">{pointCharge.statusText}</p>
+              </div>
+            )}
             {paymentSummary.blockReason && (
               <p
                 data-testid="pdv-finalize-guard-hint"

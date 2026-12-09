@@ -2813,7 +2813,13 @@ public static partial class PitakoStoreSuiteEndpoints
                 autoReplyWhenClosedMessage = ops.AutoReplyWhenClosedMessage,
                 pixKey = string.IsNullOrWhiteSpace(ops.PixKey) ? tenant.Cnpj.Formatted : ops.PixKey,
                 mercadoPagoAccessTokenMasked = ops.MercadoPagoTokenMasked,
-                hasMercadoPagoToken = !string.IsNullOrWhiteSpace(ops.MercadoPagoTokenMasked),
+                hasMercadoPagoToken = !string.IsNullOrWhiteSpace(ops.MercadoPagoAccessTokenEncrypted),
+                mercadoPagoPublicKey = ops.MercadoPagoPublicKey,
+                mercadoPagoWebhookSecretMasked = ops.MercadoPagoWebhookSecretMasked,
+                hasMercadoPagoWebhookSecret = !string.IsNullOrWhiteSpace(ops.MercadoPagoWebhookSecretEncrypted),
+                mercadoPagoPointDeviceId = ops.MercadoPagoPointDeviceId,
+                requirePaymentBeforeKitchenForOnlineOrders = ops.RequirePaymentBeforeKitchenForOnlineOrders,
+                autoOpenCashDrawerOnCashPayment = ops.AutoOpenCashDrawerOnCashPayment,
                 whatsappGatewayUrl = ops.WhatsappGatewayUrl,
                 whatsappGatewayTokenMasked = ops.WhatsappGatewayTokenMasked,
                 autoAcceptKanbanOrders = ops.AutoAcceptKanbanOrders,
@@ -2833,6 +2839,7 @@ public static partial class PitakoStoreSuiteEndpoints
             IGlobalSettingRepository settingRepo,
             ISecurityAuditRepository auditRepo,
             SecurityDbContext secDb,
+            PitakoMercadoPagoService mpService,
             IClock clock,
             HttpContext http,
             CancellationToken ct) =>
@@ -2909,7 +2916,25 @@ public static partial class PitakoStoreSuiteEndpoints
             if (!string.IsNullOrWhiteSpace(req.PixKey))
                 ops.PixKey = req.PixKey.Trim();
             if (!string.IsNullOrWhiteSpace(req.MercadoPagoAccessToken) && !req.MercadoPagoAccessToken.Contains('*', StringComparison.Ordinal))
-                ops.MercadoPagoTokenMasked = MaskSecret(req.MercadoPagoAccessToken.Trim());
+            {
+                var cleanMp = req.MercadoPagoAccessToken.Trim();
+                ops.MercadoPagoTokenMasked = MaskSecret(cleanMp);
+                ops.MercadoPagoAccessTokenEncrypted = mpService.ProtectSecret(cleanMp);
+            }
+            if (req.MercadoPagoPublicKey is not null)
+                ops.MercadoPagoPublicKey = string.IsNullOrWhiteSpace(req.MercadoPagoPublicKey) ? null : req.MercadoPagoPublicKey.Trim();
+            if (!string.IsNullOrWhiteSpace(req.MercadoPagoWebhookSecret) && !req.MercadoPagoWebhookSecret.Contains('*', StringComparison.Ordinal))
+            {
+                var cleanWh = req.MercadoPagoWebhookSecret.Trim();
+                ops.MercadoPagoWebhookSecretMasked = MaskSecret(cleanWh);
+                ops.MercadoPagoWebhookSecretEncrypted = mpService.ProtectSecret(cleanWh);
+            }
+            if (req.MercadoPagoPointDeviceId is not null)
+                ops.MercadoPagoPointDeviceId = string.IsNullOrWhiteSpace(req.MercadoPagoPointDeviceId) ? null : req.MercadoPagoPointDeviceId.Trim();
+            if (req.RequirePaymentBeforeKitchenForOnlineOrders.HasValue)
+                ops.RequirePaymentBeforeKitchenForOnlineOrders = req.RequirePaymentBeforeKitchenForOnlineOrders.Value;
+            if (req.AutoOpenCashDrawerOnCashPayment.HasValue)
+                ops.AutoOpenCashDrawerOnCashPayment = req.AutoOpenCashDrawerOnCashPayment.Value;
             ops.WhatsappGatewayUrl = req.WhatsappGatewayUrl?.Trim();
             if (!string.IsNullOrWhiteSpace(req.WhatsappGatewayToken) && !req.WhatsappGatewayToken.Contains('*', StringComparison.Ordinal))
                 ops.WhatsappGatewayTokenMasked = MaskSecret(req.WhatsappGatewayToken.Trim());
@@ -2928,6 +2953,10 @@ public static partial class PitakoStoreSuiteEndpoints
             var changedParts = new List<string>();
             if (!string.IsNullOrWhiteSpace(req.PixKey)) changedParts.Add("Chave PIX");
             if (!string.IsNullOrWhiteSpace(req.MercadoPagoAccessToken) && !req.MercadoPagoAccessToken.Contains('*')) changedParts.Add("Token Mercado Pago");
+            if (!string.IsNullOrWhiteSpace(req.MercadoPagoWebhookSecret) && !req.MercadoPagoWebhookSecret.Contains('*')) changedParts.Add("Webhook Secret Mercado Pago");
+            if (req.MercadoPagoPointDeviceId is not null) changedParts.Add($"Point Device={ops.MercadoPagoPointDeviceId ?? "(vazio)"}");
+            if (req.RequirePaymentBeforeKitchenForOnlineOrders.HasValue) changedParts.Add($"Trava Pgto Online={(ops.RequirePaymentBeforeKitchenForOnlineOrders ? "ON" : "OFF")}");
+            if (req.AutoOpenCashDrawerOnCashPayment.HasValue) changedParts.Add($"Gaveta Auto Dinheiro={(ops.AutoOpenCashDrawerOnCashPayment ? "ON" : "OFF")}");
             if (req.AutoAcceptKanbanOrders.HasValue) changedParts.Add($"Aceite Automático Kanban={(ops.AutoAcceptKanbanOrders ? "ON" : "OFF")}");
             if (req.EnableBarcodeScanner.HasValue) changedParts.Add($"Leitor Código de Barras PDV={(ops.EnableBarcodeScanner ? "ON" : "OFF")}");
             if (!string.IsNullOrWhiteSpace(req.WhatsappGatewayUrl) || (!string.IsNullOrWhiteSpace(req.WhatsappGatewayToken) && !req.WhatsappGatewayToken.Contains('*'))) changedParts.Add("Gateway WhatsApp");
@@ -3186,6 +3215,13 @@ public static partial class PitakoStoreSuiteEndpoints
         public string? AutoReplyWhenClosedMessage { get; set; }
         public string? PixKey { get; set; }
         public string? MercadoPagoTokenMasked { get; set; }
+        public string? MercadoPagoAccessTokenEncrypted { get; set; }
+        public string? MercadoPagoPublicKey { get; set; }
+        public string? MercadoPagoWebhookSecretMasked { get; set; }
+        public string? MercadoPagoWebhookSecretEncrypted { get; set; }
+        public string? MercadoPagoPointDeviceId { get; set; }
+        public bool RequirePaymentBeforeKitchenForOnlineOrders { get; set; } = true;
+        public bool AutoOpenCashDrawerOnCashPayment { get; set; } = true;
         public string? WhatsappGatewayUrl { get; set; }
         public string? WhatsappGatewayTokenMasked { get; set; }
         public bool AutoAcceptKanbanOrders { get; set; }
@@ -3277,5 +3313,10 @@ public static partial class PitakoStoreSuiteEndpoints
         bool? AutoAcceptKanbanOrders = null,
         bool? AutoAcceptIncludeMarketplaces = null,
         string? AutoAcceptTargetStatus = null,
-        bool? EnableBarcodeScanner = null);
+        bool? EnableBarcodeScanner = null,
+        string? MercadoPagoPublicKey = null,
+        string? MercadoPagoWebhookSecret = null,
+        string? MercadoPagoPointDeviceId = null,
+        bool? RequirePaymentBeforeKitchenForOnlineOrders = null,
+        bool? AutoOpenCashDrawerOnCashPayment = null);
 }

@@ -958,6 +958,14 @@ export function AdminOperationalSettingsPanel({
   const [pixKey, setPixKey] = useState("");
   const [mpToken, setMpToken] = useState("");
   const [mpMasked, setMpMasked] = useState<string | null>(null);
+  const [mpPublicKey, setMpPublicKey] = useState("");
+  const [mpWebhookSecret, setMpWebhookSecret] = useState("");
+  const [mpWebhookMasked, setMpWebhookMasked] = useState<string | null>(null);
+  const [mpPointDeviceId, setMpPointDeviceId] = useState("");
+  const [pointDevices, setPointDevices] = useState<Array<{ id: string; posId?: string | null; storeId?: string | null; operatingMode?: string | null }>>([]);
+  const [loadingPointDevices, setLoadingPointDevices] = useState(false);
+  const [requirePaymentBeforeKitchen, setRequirePaymentBeforeKitchen] = useState(true);
+  const [autoOpenCashDrawerOnCash, setAutoOpenCashDrawerOnCash] = useState(true);
   const [waGatewayUrl, setWaGatewayUrl] = useState("");
   const [waGatewayToken, setWaGatewayToken] = useState("");
 
@@ -1052,6 +1060,11 @@ export function AdminOperationalSettingsPanel({
       autoReplyWhenClosedMessage: string;
       pixKey: string;
       mercadoPagoAccessTokenMasked?: string | null;
+      mercadoPagoPublicKey?: string | null;
+      mercadoPagoWebhookSecretMasked?: string | null;
+      mercadoPagoPointDeviceId?: string | null;
+      requirePaymentBeforeKitchenForOnlineOrders?: boolean;
+      autoOpenCashDrawerOnCashPayment?: boolean;
       whatsappGatewayUrl?: string | null;
       whatsappGatewayTokenMasked?: string | null;
       autoAcceptKanbanOrders?: boolean;
@@ -1078,6 +1091,11 @@ export function AdminOperationalSettingsPanel({
       setClosedMsg(d.autoReplyWhenClosedMessage || "");
       setPixKey(d.pixKey || "");
       setMpMasked(d.mercadoPagoAccessTokenMasked || null);
+      setMpPublicKey(d.mercadoPagoPublicKey || "");
+      setMpWebhookMasked(d.mercadoPagoWebhookSecretMasked || null);
+      setMpPointDeviceId(d.mercadoPagoPointDeviceId || "");
+      setRequirePaymentBeforeKitchen(d.requirePaymentBeforeKitchenForOnlineOrders !== false);
+      setAutoOpenCashDrawerOnCash(d.autoOpenCashDrawerOnCashPayment !== false);
       setWaGatewayUrl(d.whatsappGatewayUrl || "");
       if (d.whatsappGatewayTokenMasked) setWaGatewayToken(d.whatsappGatewayTokenMasked);
     });
@@ -1103,6 +1121,11 @@ export function AdminOperationalSettingsPanel({
           autoReplyWhenClosedMessage: closedMsg,
           pixKey,
           mercadoPagoAccessToken: mpToken || null,
+          mercadoPagoPublicKey: mpPublicKey.trim(),
+          mercadoPagoWebhookSecret: mpWebhookSecret || null,
+          mercadoPagoPointDeviceId: mpPointDeviceId.trim(),
+          requirePaymentBeforeKitchenForOnlineOrders: requirePaymentBeforeKitchen,
+          autoOpenCashDrawerOnCashPayment: autoOpenCashDrawerOnCash,
           whatsappGatewayUrl: waGatewayUrl || null,
           whatsappGatewayToken: waGatewayToken || null,
           autoAcceptKanbanOrders,
@@ -1115,9 +1138,34 @@ export function AdminOperationalSettingsPanel({
     );
     if (res.ok) {
       setMpToken("");
-      onNotify("Configurações da loja, PIX, horários e gateways salvas com sucesso!");
+      setMpWebhookSecret("");
+      onNotify("Configurações da loja, pagamentos, Point, gaveta e gateways salvas com sucesso!");
       await onReload();
     } else onNotify(res.errorMessage || "Erro ao salvar configurações.");
+  }
+
+  async function fetchPointDevices() {
+    setLoadingPointDevices(true);
+    try {
+      const res = await apiFetch<{ devices: Array<{ id: string; posId?: string | null; storeId?: string | null; operatingMode?: string | null }> }>(
+        "/api/v1/payments/point/devices",
+        {},
+        token
+      );
+      if (res.ok && res.data?.devices) {
+        setPointDevices(res.data.devices);
+        if (res.data.devices.length === 0) {
+          onNotify("Nenhuma maquininha Point pareada encontrada nesta conta Mercado Pago.");
+        } else {
+          if (!mpPointDeviceId) setMpPointDeviceId(res.data.devices[0].id);
+          onNotify(`${res.data.devices.length} maquininha(s) Mercado Pago Point encontrada(s).`);
+        }
+      } else {
+        onNotify(res.errorMessage || "Salve primeiro um Access Token válido do Mercado Pago para buscar suas maquininhas Point.");
+      }
+    } finally {
+      setLoadingPointDevices(false);
+    }
   }
 
   async function geocodeStoreOrigin() {
@@ -1329,12 +1377,12 @@ export function AdminOperationalSettingsPanel({
         )}
       </div>
 
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h3 className="text-sm font-extrabold text-slate-900">Leitor de Código de Barras no PDV (/pdv) — Opcional</h3>
+            <h3 className="text-sm font-extrabold text-slate-900">Leitor de Código de Barras e Gaveta de Dinheiro (PDV /pdv)</h3>
             <p className="text-[11px] text-slate-500">
-              Ideal para adegas, conveniências e bebidas. Quando ativado, bipar o código EAN/SKU com leitor USB/Bluetooth adiciona o produto direto no carrinho.
+              Configure o leitor USB/Bluetooth e o pulso ESC/POS automático para abrir a gaveta conectada na impressora térmica.
             </p>
           </div>
           <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-extrabold text-slate-800">
@@ -1346,6 +1394,14 @@ export function AdminOperationalSettingsPanel({
             {enableBarcodeScanner ? "Modo Leitor ATIVADO" : "Modo Leitor Opcional (Desativado)"}
           </label>
         </div>
+        <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs font-bold text-emerald-950">
+          <input
+            type="checkbox"
+            checked={autoOpenCashDrawerOnCash}
+            onChange={(e) => setAutoOpenCashDrawerOnCash(e.target.checked)}
+          />
+          Abrir gaveta de dinheiro automaticamente (ESC/POS via Agente Local) ao finalizar venda em Dinheiro no PDV
+        </label>
       </div>
 
       <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
@@ -1418,12 +1474,23 @@ export function AdminOperationalSettingsPanel({
       <div className="grid gap-6 md:grid-cols-2">
         <div className="rounded-2xl border border-emerald-200 bg-white p-5 shadow-sm">
           <h3 className="flex items-center gap-2 text-sm font-extrabold text-emerald-800">
-            <CreditCard className="h-4 w-4" /> Pagamento PIX | Confirmação Automática
+            <CreditCard className="h-4 w-4" /> Pagamento Online (PIX | Cartão | Maquininha Point)
           </h3>
           <div className="mt-3 space-y-3 text-xs">
             <div>
               <label className="font-bold text-slate-700">Chave PIX da Loja (Celular / CPF / CNPJ / Aleatória)</label>
               <input value={pixKey} onChange={(e) => setPixKey(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-mono" />
+            </div>
+            <div>
+              <label className="font-bold text-slate-700">
+                Mercado Pago Public Key (para Cartão Online no Cardápio/Totem)
+              </label>
+              <input
+                value={mpPublicKey}
+                onChange={(e) => setMpPublicKey(e.target.value)}
+                placeholder="APP_USR-... ou TEST-..."
+                className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-mono"
+              />
             </div>
             <div>
               <label className="font-bold text-slate-700">
@@ -1438,6 +1505,63 @@ export function AdminOperationalSettingsPanel({
                 className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-mono"
               />
             </div>
+            <div>
+              <label className="font-bold text-slate-700">
+                Mercado Pago Webhook Secret {mpWebhookMasked ? `(Configurado: ${mpWebhookMasked})` : "(Opcional)"}
+              </label>
+              <input
+                type="password"
+                autoComplete="off"
+                value={mpWebhookSecret}
+                onChange={(e) => setMpWebhookSecret(e.target.value)}
+                placeholder="Segredo de assinatura x-signature do painel MP"
+                className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-mono"
+              />
+            </div>
+            <div>
+              <div className="flex items-center justify-between gap-2">
+                <label className="font-bold text-slate-700">ID da Maquininha Mercado Pago Point</label>
+                <button
+                  type="button"
+                  disabled={loadingPointDevices}
+                  onClick={() => void fetchPointDevices()}
+                  className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+                >
+                  {loadingPointDevices ? "Buscando..." : "Buscar Maquininhas Point"}
+                </button>
+              </div>
+              {pointDevices.length > 0 && (
+                <select
+                  value={mpPointDeviceId}
+                  onChange={(e) => setMpPointDeviceId(e.target.value)}
+                  className="mt-1 w-full rounded-xl border border-emerald-300 bg-emerald-50/40 px-3 py-2 font-mono"
+                >
+                  <option value="">-- Selecione a maquininha --</option>
+                  {pointDevices.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.id} ({d.operatingMode || "Point"} {d.posId ? `· PDV ${d.posId}` : ""})
+                    </option>
+                  ))}
+                </select>
+              )}
+              <input
+                value={mpPointDeviceId}
+                onChange={(e) => setMpPointDeviceId(e.target.value)}
+                placeholder="Ex: PAX_A910__SMARTPOS123456"
+                className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-mono"
+              />
+            </div>
+            <label className="flex cursor-pointer items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/70 p-2.5 text-[11px] font-bold text-amber-950">
+              <input
+                type="checkbox"
+                checked={requirePaymentBeforeKitchen}
+                onChange={(e) => setRequirePaymentBeforeKitchen(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                Só liberar pedido online (PIX / Cartão Online / Totem) para a cozinha em /pedidos depois de constar PAGO
+              </span>
+            </label>
           </div>
         </div>
 

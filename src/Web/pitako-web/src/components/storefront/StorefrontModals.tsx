@@ -323,13 +323,24 @@ export function OrderTrackingModal({
                     <div className="mb-2 flex items-center justify-center gap-1.5 text-sm font-extrabold text-emerald-950">
                       <QrCode className="h-4 w-4 text-emerald-700" /> Pagar com PIX Agora
                     </div>
+                    <p className="mb-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-[11px] font-bold text-amber-950">
+                      ⏳ Seu pedido aguarda a confirmação do pagamento PIX para ser liberado na cozinha.
+                    </p>
                     <p className="mb-3 text-xs text-emerald-800">
                       Escaneie o QR Code no aplicativo do seu banco ou copie o código PIX abaixo:
                     </p>
                     {initialOrder.pixBrCode && (
                       <>
                         <div className="mx-auto mb-3 inline-block rounded-2xl border border-emerald-200 bg-white p-3 shadow-sm">
-                          <QrCodeMatrix value={initialOrder.pixBrCode} size={172} />
+                          {initialOrder.pixQrCodeBase64 ? (
+                            <img
+                              src={`data:image/png;base64,${initialOrder.pixQrCodeBase64}`}
+                              alt="QR Code PIX Mercado Pago"
+                              className="h-44 w-44"
+                            />
+                          ) : (
+                            <QrCodeMatrix value={initialOrder.pixBrCode} size={172} />
+                          )}
                         </div>
                         <div className="flex items-center gap-2">
                           <input

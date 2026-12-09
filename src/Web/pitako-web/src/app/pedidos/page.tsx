@@ -362,7 +362,7 @@ export default function OrdersKanbanPage() {
 
       if (ordersRes.ok && ordersRes.data) {
         setOrders(ordersRes.data);
-        broadcastOrdersReceivedCount(ordersRes.data.filter((o) => o.statusCode === 1).length);
+        broadcastOrdersReceivedCount(ordersRes.data.filter((o) => o.statusCode === 1 && !o.awaitingOnlinePayment).length);
         setMsg((prev) => (prev?.type === "err" ? null : prev));
       } else if (!hasLoadedOnceRef.current) {
         setMsg({ type: "err", text: ordersRes.errorMessage || "Erro ao carregar pedidos." });
@@ -601,11 +601,20 @@ export default function OrdersKanbanPage() {
     return Array.from(map.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
   }, [orders]);
 
+  const awaitingOnlinePaymentOrders = useMemo(
+    () => orders.filter((o) => o.awaitingOnlinePayment && !o.isPaymentConfirmed && o.statusCode !== 7),
+    [orders]
+  );
+
   const filteredOrders = useMemo(() => {
     const now = Date.now();
     const todayStr = new Date().toISOString().slice(0, 10);
 
     return orders.filter((o) => {
+      if (o.awaitingOnlinePayment && !o.isPaymentConfirmed && paymentFilter !== "PENDING") {
+        return false;
+      }
+
       if (statusFilter !== "ALL" && o.statusCode !== Number(statusFilter)) {
         return false;
       }
@@ -712,7 +721,7 @@ export default function OrdersKanbanPage() {
   }
 
   const pendingAcceptanceOrders = useMemo(
-    () => orders.filter((o) => o.statusCode === 1),
+    () => orders.filter((o) => o.statusCode === 1 && !o.awaitingOnlinePayment),
     [orders]
   );
 
@@ -871,6 +880,43 @@ export default function OrdersKanbanPage() {
         );
       })() : (
       <>
+      {/* Trava de Pagamento Online: pedidos aguardando PIX / Cartão / Totem não disparam cozinha */}
+      {token && awaitingOnlinePaymentOrders.length > 0 && (
+        <div className="mb-4 rounded-2xl border border-indigo-200 bg-indigo-50/90 px-4 py-3 text-xs text-indigo-950 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="font-extrabold">
+                ⏳ {awaitingOnlinePaymentOrders.length} pedido(s) online aguardando pagamento antes de liberar para a cozinha
+              </p>
+              <p className="text-[11px] text-indigo-800">
+                Assim que constar PAGO via Mercado Pago (PIX / Cartão / Point), o pedido entra automaticamente no fluxo da cozinha.
+              </p>
+            </div>
+          </div>
+          <div className="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {awaitingOnlinePaymentOrders.slice(0, 6).map((o) => (
+              <div key={o.id} className="flex items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-white px-3 py-2">
+                <div className="min-w-0">
+                  <p className="truncate font-mono font-extrabold text-slate-900">
+                    {o.orderNumber} · {o.customerName}
+                  </p>
+                  <p className="truncate text-[11px] text-slate-600">
+                    {o.paymentMethod} · R$ {Number(o.totalAmount || 0).toFixed(2)}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleConfirmPayment(o)}
+                  className="shrink-0 rounded-lg bg-indigo-700 px-2.5 py-1.5 text-[11px] font-bold text-white hover:bg-indigo-800"
+                >
+                  Liberar Manual
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Banner Urgente de Campainha Contínua iFood para Novos Pedidos */}
       {token && pendingAcceptanceOrders.length > 0 && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border-2 border-amber-400 bg-amber-50 px-4 py-3 text-xs text-amber-950 shadow-md">

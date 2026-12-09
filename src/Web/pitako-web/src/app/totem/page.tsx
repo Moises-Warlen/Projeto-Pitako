@@ -31,15 +31,22 @@ interface TotemSessionDto {
 }
 
 interface TotemReceiptDto {
+  orderId?: string | null;
   pickupCallCode: string;
   dispatchedOrderNumber: string;
   fulfillmentChoice?: string | null;
   itemsSubtotal: number;
   paymentChoice?: string | null;
   isPaymentConfirmed?: boolean;
+  awaitingPayment?: boolean;
   isTestOrder?: boolean;
   installments?: number;
   pixBrCode?: string | null;
+  pixQrCodeBase64?: string | null;
+  mpPaymentId?: string | null;
+  hasMercadoPagoPoint?: boolean;
+  hasMercadoPagoOnline?: boolean;
+  mercadoPagoPublicKey?: string | null;
 }
 
 function formatTotemFulfillmentLabel(choice?: string | number | null): string {
@@ -73,7 +80,10 @@ export default function SelfServiceTotemPage() {
   });
   const [menu, setMenu] = useState<PublicMenuResponse | null>(null);
   const [totemSession, setTotemSession] = useState<TotemSessionDto | null>(null);
+  const [lastSessionToken, setLastSessionToken] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<TotemReceiptDto | null>(null);
+  const [totemPointIntentId, setTotemPointIntentId] = useState<string | null>(null);
+  const [totemPointStatus, setTotemPointStatus] = useState<string | null>(null);
   const [customerName, setCustomerName] = useState("");
   const [fulfillmentChoice, setFulfillmentChoice] = useState<1 | 2>(1);
   const [activeCatId, setActiveCatId] = useState("all");
@@ -225,9 +235,12 @@ export default function SelfServiceTotemPage() {
   async function handleConfirmOrder() {
     if (!totemSession || totemSession.lines.length === 0) return;
 
+    const currentToken = totemSession.sessionToken;
     setBusy(true);
     setErrorMsg(null);
-    const res = await apiFetch<TotemReceiptDto>(`/api/v1/public/totem/${slug}/sessions/${totemSession.sessionToken}/checkout`, {
+    setTotemPointIntentId(null);
+    setTotemPointStatus(null);
+    const res = await apiFetch<TotemReceiptDto>(`/api/v1/public/totem/${slug}/sessions/${currentToken}/checkout`, {
       method: "POST",
       body: JSON.stringify({
         paymentChoice,
@@ -235,17 +248,77 @@ export default function SelfServiceTotemPage() {
         installments: isCreditSplitChoice ? installments : 1,
         testModeToken: testModeToken || undefined,
         isTestOrder: Boolean(testModeToken),
-        idempotencyKey: `totem-${totemSession.sessionToken}`
+        idempotencyKey: `totem-${currentToken}`
       })
     });
     setBusy(false);
     if (res.ok && res.data) {
+      setLastSessionToken(currentToken);
       setReceipt(res.data);
       setTotemSession(null);
+      if (
+        !res.data.isPaymentConfirmed &&
+        res.data.hasMercadoPagoPoint &&
+        (res.data.paymentChoice === "CardTapOnTotem" || res.data.paymentChoice === "DebitTapOnTotem")
+      ) {
+        const pt = res.data.paymentChoice === "DebitTapOnTotem" ? "debit_card" : "credit_card";
+        void triggerTotemPointCharge(currentToken, pt);
+      }
     } else {
       setErrorMsg(res.errorMessage || "Erro ao finalizar pedido no totem.");
     }
   }
+
+  async function triggerTotemPointCharge(sessionTokenForPoint: string, paymentType: string) {
+    setTotemPointStatus("Enviando valor direto para a maquininha Point...");
+    const res = await apiFetch<{ ok: boolean; intentId?: string; errorMessage?: string }>(
+      `/api/v1/public/totem/${slug}/sessions/${sessionTokenForPoint}/point/intent`,
+      {
+        method: "POST",
+        body: JSON.stringify({ paymentType })
+      }
+    );
+    if (res.ok && res.data?.intentId) {
+      setTotemPointIntentId(res.data.intentId);
+      setTotemPointStatus("Valor enviado! Insira ou aproxime seu cartão na maquininha Point abaixo.");
+    } else {
+      setTotemPointStatus(res.errorMessage || "Não foi possível conectar à maquininha Point.");
+    }
+  }
+
+  useEffect(() => {
+    if (!receipt || receipt.isPaymentConfirmed || receipt.isTestOrder || !receipt.awaitingPayment) return;
+    let active = true;
+    const timer = window.setInterval(async () => {
+      if (totemPointIntentId) {
+        const ptRes = await apiFetch<{ state: string; isApproved: boolean; isTerminalFailure: boolean }>(
+          `/api/v1/public/totem/${slug}/point/intent/${encodeURIComponent(totemPointIntentId)}`
+        );
+        if (!active || !ptRes.ok || !ptRes.data) return;
+        if (ptRes.data.isApproved) {
+          setTotemPointIntentId(null);
+          setTotemPointStatus(null);
+          setReceipt((prev) => (prev ? { ...prev, isPaymentConfirmed: true, awaitingPayment: false } : prev));
+        } else if (ptRes.data.isTerminalFailure) {
+          setTotemPointIntentId(null);
+          setTotemPointStatus(`Transação Point cancelada (${ptRes.data.state}). Toque abaixo para tentar novamente.`);
+        }
+        return;
+      }
+
+      const stRes = await apiFetch<{ isPaymentConfirmed: boolean }>(
+        `/api/v1/public/totem/${slug}/orders/${encodeURIComponent(receipt.dispatchedOrderNumber)}/payment-status`
+      );
+      if (!active || !stRes.ok || !stRes.data) return;
+      if (stRes.data.isPaymentConfirmed) {
+        setReceipt((prev) => (prev ? { ...prev, isPaymentConfirmed: true, awaitingPayment: false } : prev));
+      }
+    }, 2500);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [receipt, totemPointIntentId, slug]);
 
   const visibleProducts = (menu?.products ?? []).filter((p) => activeCatId === "all" || p.categoryId === activeCatId);
   const activeCatLabel =
@@ -292,9 +365,21 @@ export default function SelfServiceTotemPage() {
         )}
 
         {receipt ? (
-          <section className="mx-auto max-w-xl rounded-3xl border border-emerald-200 bg-white p-8 text-center shadow-lg">
-            <CheckCircle2 className="mx-auto h-14 w-14 text-emerald-600" />
-            <h1 className="mt-3 text-2xl font-extrabold text-slate-900">Pedido Enviado para a Cozinha!</h1>
+          <section className={`mx-auto max-w-xl rounded-3xl border bg-white p-8 text-center shadow-lg ${
+            !receipt.isPaymentConfirmed && receipt.awaitingPayment && !receipt.isTestOrder
+              ? "border-amber-300"
+              : "border-emerald-200"
+          }`}>
+            <CheckCircle2 className={`mx-auto h-14 w-14 ${
+              !receipt.isPaymentConfirmed && receipt.awaitingPayment && !receipt.isTestOrder
+                ? "text-amber-500"
+                : "text-emerald-600"
+            }`} />
+            <h1 className="mt-3 text-2xl font-extrabold text-slate-900">
+              {!receipt.isPaymentConfirmed && receipt.awaitingPayment && !receipt.isTestOrder
+                ? "Efetue o Pagamento para Liberar na Cozinha"
+                : "Pedido Enviado para a Cozinha!"}
+            </h1>
             <p className="mt-1 text-sm text-slate-600">Pedido <strong>{receipt.dispatchedOrderNumber}</strong> · Total <strong>{formatBrl(receipt.itemsSubtotal)}</strong></p>
             <div className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
               <span
@@ -308,10 +393,43 @@ export default function SelfServiceTotemPage() {
               </span>
             </div>
 
-            <div className="mt-5 rounded-2xl bg-slate-900 py-5 text-white">
-              <p className="text-xs uppercase tracking-widest text-slate-300">Sua Senha no Painel</p>
-              <p className="mt-1 font-mono text-4xl font-black tracking-wider">{receipt.pickupCallCode}</p>
-            </div>
+            {(!receipt.isPaymentConfirmed && receipt.awaitingPayment && !receipt.isTestOrder) ? (
+              <div className="mt-5 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-amber-950">
+                <p className="text-sm font-extrabold">⏳ Aguardando confirmação do pagamento</p>
+                <p className="mt-1 text-xs">
+                  Sua senha de retirada e o envio automático para a cozinha serão liberados assim que constar PAGO.
+                </p>
+                {totemPointStatus && (
+                  <p className="mt-2 rounded-xl bg-white px-3 py-2 text-xs font-bold text-sky-900">
+                    {totemPointStatus}
+                  </p>
+                )}
+                {receipt.hasMercadoPagoPoint && lastSessionToken && (
+                  <button
+                    type="button"
+                    disabled={Boolean(totemPointIntentId)}
+                    onClick={() =>
+                      void triggerTotemPointCharge(
+                        lastSessionToken,
+                        receipt.paymentChoice === "DebitTapOnTotem"
+                          ? "debit_card"
+                          : receipt.paymentChoice === "PixOnTotem"
+                            ? "qr"
+                            : "credit_card"
+                      )
+                    }
+                    className="mt-3 w-full rounded-xl bg-sky-600 px-4 py-2.5 text-xs font-extrabold text-white hover:bg-sky-700 disabled:opacity-50"
+                  >
+                    {totemPointIntentId ? "Aguardando Maquininha Point..." : "Enviar Valor Direto p/ Maquininha Point"}
+                  </button>
+                )}
+              </div>
+            ) : (
+              <div className="mt-5 rounded-2xl bg-slate-900 py-5 text-white">
+                <p className="text-xs uppercase tracking-widest text-slate-300">Sua Senha no Painel</p>
+                <p className="mt-1 font-mono text-4xl font-black tracking-wider">{receipt.pickupCallCode}</p>
+              </div>
+            )}
 
             {receipt.isTestOrder && (
               <div className="mt-4 rounded-2xl border-2 border-amber-400 bg-amber-50 p-3 text-xs font-black uppercase tracking-wider text-amber-950">
@@ -335,13 +453,21 @@ export default function SelfServiceTotemPage() {
               </div>
             )}
 
-            {receipt.pixBrCode && (
+            {receipt.pixBrCode && !receipt.isPaymentConfirmed && (
               <div className="mt-6 rounded-2xl border border-slate-200 bg-slate-50 p-5">
                 <p className="mb-3 flex items-center justify-center gap-1.5 text-sm font-extrabold text-slate-900">
                   <QrCode className="h-4 w-4" /> Escaneie o Pix QR Code para Pagar Agora
                 </p>
                 <div className="flex justify-center">
-                  <QrCodeMatrix value={receipt.pixBrCode} size={190} alt="QR Code PIX Totem" />
+                  {receipt.pixQrCodeBase64 ? (
+                    <img
+                      src={`data:image/png;base64,${receipt.pixQrCodeBase64}`}
+                      alt="QR Code PIX Mercado Pago Totem"
+                      className="h-48 w-48 rounded-xl border border-slate-200 bg-white p-2"
+                    />
+                  ) : (
+                    <QrCodeMatrix value={receipt.pixBrCode} size={190} alt="QR Code PIX Totem" />
+                  )}
                 </div>
               </div>
             )}
@@ -350,6 +476,8 @@ export default function SelfServiceTotemPage() {
               type="button"
               onClick={() => {
                 setReceipt(null);
+                setTotemPointIntentId(null);
+                setTotemPointStatus(null);
                 setCustomerName("");
               }}
               style={{ backgroundColor: "var(--store-primary)" }}

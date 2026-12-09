@@ -2892,6 +2892,31 @@ public static class PitakoV1Endpoints
             });
         });
 
+        pub.MapGet("/payment-config", async (
+            string slug,
+            ITenantRepository tenantRepo,
+            PitakoMercadoPagoService mpService,
+            IGlobalSettingRepository settingRepo,
+            CancellationToken ct) =>
+        {
+            var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
+            if (tenant is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+            if (tenant.Status is TenantStatus.Suspended or TenantStatus.Cancelled)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Store.Suspended", "Esta loja encontra-se suspensa."));
+
+            var mpCfg = await mpService.GetStoreConfigAsync(tenant.Id, ct);
+            var pixKey = await PitakoPixPayloadGenerator.ResolveConfiguredPixKeyAsync(settingRepo, tenant.Id, ct);
+            return Results.Ok(new
+            {
+                hasMercadoPagoOnline = mpCfg.HasAccessToken,
+                mercadoPagoPublicKey = mpCfg.PublicKey,
+                hasMercadoPagoPoint = mpCfg.HasAccessToken && !string.IsNullOrWhiteSpace(mpCfg.PointDeviceId),
+                requirePaymentBeforeKitchenForOnlineOrders = mpCfg.RequirePaymentBeforeKitchenForOnlineOrders,
+                pixConfigured = !string.IsNullOrWhiteSpace(pixKey) || mpCfg.HasAccessToken
+            });
+        });
+
         pub.MapPost("/checkout", async (
             string slug,
             PublicCheckoutReq req,
@@ -2906,6 +2931,7 @@ public static class PitakoV1Endpoints
             OrderManagementService orderSvc,
             IOrderRealtimeNotifier realtimeNotifier,
             IGlobalSettingRepository settingRepo,
+            PitakoMercadoPagoService mpService,
             IWhatsAppSecretProtector protector,
             IConfiguration configuration,
             AuthenticationService authSvc,
@@ -3019,6 +3045,19 @@ public static class PitakoV1Endpoints
 
             var effectivePaymentMethod = wantsTestOrder ? "PEDIDO TESTE · Sem cobrança (Sem estoque)" : BuildFormattedPaymentMethod(req);
             var effectiveChannel = req.Channel == OrderChannel.WhatsApp ? OrderChannel.WhatsApp : OrderChannel.OwnDeliveryMenu;
+            var mpCfg = await mpService.GetStoreConfigAsync(tenant.Id, ct);
+            var operatorUserPre = await guard.TryGetAuthenticatedStoreOperatorAsync(http, tenant.Id, ct);
+            var isAuthorizedOperatorPre = operatorUserPre is not null &&
+                (operatorUserPre.HasPermission(SystemModules.Orders, PermissionAction.Edit) ||
+                 operatorUserPre.HasPermission(SystemModules.Pdv, PermissionAction.Create) ||
+                 operatorUserPre.HasPermission(SystemModules.Finance, PermissionAction.Edit));
+            var operatorConfirmedPre = isAuthorizedOperatorPre && !wantsTestOrder && !string.IsNullOrWhiteSpace(req.CardLast4) && IsOnlineCardMethod(req.PaymentMethod);
+            var holdForOnlinePayment = !wantsTestOrder &&
+                !operatorConfirmedPre &&
+                mpCfg.HasAccessToken &&
+                mpCfg.RequirePaymentBeforeKitchenForOnlineOrders &&
+                IsOnlinePrepaymentMethod(effectivePaymentMethod);
+
             var checkoutRes = await orderSvc.CheckoutCartAsync(
                 transientActorRes.Value,
                 new CheckoutCartRequest(
@@ -3038,7 +3077,8 @@ public static class PitakoV1Endpoints
                     PaymentMethod: effectivePaymentMethod,
                     LgpdConsentAccepted: req.LgpdConsentAccepted,
                     AllowFallbackZeroFreightIfNoPolicy: true,
-                    IsTestOrder: wantsTestOrder),
+                    IsTestOrder: wantsTestOrder,
+                    SuppressKitchenRealtimeBroadcast: holdForOnlinePayment),
                 ct);
 
             if (checkoutRes.IsFailure)
@@ -3072,38 +3112,110 @@ public static class PitakoV1Endpoints
                 }
                 catch { /* geocodificação best-effort não bloqueia checkout */ }
             }
-            var operatorUser = await guard.TryGetAuthenticatedStoreOperatorAsync(http, tenant.Id, ct);
-            var isAuthorizedOperator = operatorUser is not null &&
-                (operatorUser.HasPermission(SystemModules.Orders, PermissionAction.Edit) ||
-                 operatorUser.HasPermission(SystemModules.Pdv, PermissionAction.Create) ||
-                 operatorUser.HasPermission(SystemModules.Finance, PermissionAction.Edit));
+            var operatorUser = operatorUserPre;
+            var isAuthorizedOperator = isAuthorizedOperatorPre;
 
-            if (isAuthorizedOperator && !wantsTestOrder && !string.IsNullOrWhiteSpace(req.CardLast4) && IsOnlineCardMethod(req.PaymentMethod))
+            string? mpPaymentId = null;
+            string? pixBrCode = null;
+            string? pixQrCodeBase64 = null;
+            string? pixTicketUrl = null;
+            string? cardPaymentStatus = null;
+            string? threeDsUrl = null;
+            string? paymentGatewayMessage = null;
+
+            if (operatorConfirmedPre)
             {
                 await orderSvc.ConfirmPaymentAsync(
                     operatorUser!,
                     order.Id,
                     $"Pagamento online aprovado ({effectivePaymentMethod})",
                     ct);
+                order = await orderRepo.FindByOrderNumberAsync(order.OrderNumber, ct) ?? order;
+                holdForOnlinePayment = false;
+            }
+            else if (!wantsTestOrder && IsOnlineCardMethod(req.PaymentMethod) && !string.IsNullOrWhiteSpace(req.MercadoPagoCardToken) && mpCfg.HasAccessToken)
+            {
+                var webhookUrl = BuildMercadoPagoWebhookUrl(http, tenant.Slug);
+                var cardRes = await mpService.CreateTokenizedCardPaymentForOrderAsync(
+                    tenant,
+                    order,
+                    req.MercadoPagoCardToken!,
+                    req.PaymentMethodId,
+                    req.Installments ?? 1,
+                    req.PayerEmail,
+                    req.PayerDocNumber,
+                    webhookUrl,
+                    ct);
+                mpPaymentId = cardRes.PaymentId;
+                cardPaymentStatus = cardRes.Status;
+                threeDsUrl = cardRes.ThreeDsUrl;
+                paymentGatewayMessage = cardRes.ErrorMessage;
+
+                if (cardRes.IsApproved)
+                {
+                    var gwActor = User.CreateEstablishmentUser(tenant.Id, "Mercado Pago Online", $"mp-gw@{tenant.Slug}.local", "MpGw!2026", EstablishmentRole.Manager).Value;
+                    await orderSvc.ConfirmPaymentAsync(gwActor, order.Id, $"Cartão online aprovado MP #{cardRes.PaymentId}", ct);
+                    order = await orderRepo.FindByOrderNumberAsync(order.OrderNumber, ct) ?? order;
+                    await mpService.ClearOrderAwaitingPaymentAsync(tenant.Id, order.Id, cardRes.PaymentId, ct);
+                    if (holdForOnlinePayment)
+                    {
+                        await realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(
+                            order.TenantId, order.Id, order.OrderNumber, "OrderCreated", order.Status, clock.UtcNow), ct);
+                    }
+                    holdForOnlinePayment = false;
+                }
             }
 
-            var autoAcceptCfg = await Services.KanbanAutoAcceptHelper.LoadConfigAsync(settingRepo, tenant.Id, ct);
-            if (Services.KanbanAutoAcceptHelper.ApplyIfEnabled(
-                order,
-                autoAcceptCfg,
-                forceAcceptFromBinding: false,
-                actorUserId: operatorUser?.Id ?? Guid.Empty,
-                sourceLabel: effectiveChannel.ToString(),
-                utcNow: clock.UtcNow))
+            if (holdForOnlinePayment && !order.IsPaymentConfirmed)
             {
-                await orderRepo.SaveChangesAsync(ct);
-                await realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(
-                    order.TenantId,
-                    order.Id,
-                    order.OrderNumber,
-                    "OrderStatusChanged",
-                    order.Status,
-                    clock.UtcNow), ct);
+                await mpService.MarkOrderAwaitingPaymentAsync(tenant.Id, order.Id, effectivePaymentMethod, order.TotalAmount.Amount, ct);
+            }
+
+            if (!wantsTestOrder && !order.IsPaymentConfirmed && IsPixPaymentMethod(effectivePaymentMethod))
+            {
+                if (mpCfg.HasAccessToken)
+                {
+                    var pixRes = await mpService.CreatePixPaymentForOrderAsync(
+                        tenant,
+                        order,
+                        req.PayerEmail,
+                        BuildMercadoPagoWebhookUrl(http, tenant.Slug),
+                        ct);
+                    if (pixRes.Ok)
+                    {
+                        mpPaymentId = pixRes.PaymentId;
+                        pixBrCode = pixRes.QrCode;
+                        pixQrCodeBase64 = pixRes.QrCodeBase64;
+                        pixTicketUrl = pixRes.TicketUrl;
+                    }
+                }
+                if (string.IsNullOrWhiteSpace(pixBrCode))
+                {
+                    var pixKeyOverride = await PitakoPixPayloadGenerator.ResolveConfiguredPixKeyAsync(settingRepo, tenant.Id, ct);
+                    pixBrCode = PitakoPixPayloadGenerator.BuildBrCode(tenant, order.OrderNumber, order.TotalAmount.Amount, pixKeyOverride);
+                }
+            }
+
+            if (!holdForOnlinePayment || order.IsPaymentConfirmed)
+            {
+                var autoAcceptCfg = await Services.KanbanAutoAcceptHelper.LoadConfigAsync(settingRepo, tenant.Id, ct);
+                if (Services.KanbanAutoAcceptHelper.ApplyIfEnabled(
+                    order,
+                    autoAcceptCfg,
+                    forceAcceptFromBinding: false,
+                    actorUserId: operatorUser?.Id ?? Guid.Empty,
+                    sourceLabel: effectiveChannel.ToString(),
+                    utcNow: clock.UtcNow))
+                {
+                    await orderRepo.SaveChangesAsync(ct);
+                    await realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(
+                        order.TenantId,
+                        order.Id,
+                        order.OrderNumber,
+                        "OrderStatusChanged",
+                        order.Status,
+                        clock.UtcNow), ct);
+                }
             }
 
             return Results.Created($"/api/v1/orders/{order.Id}", new
@@ -3117,6 +3229,14 @@ public static class PitakoV1Endpoints
                 totalAmount = order.TotalAmount.Amount,
                 paymentMethod = order.PaymentMethod,
                 isPaymentConfirmed = order.IsPaymentConfirmed,
+                awaitingPayment = holdForOnlinePayment && !order.IsPaymentConfirmed,
+                mpPaymentId,
+                pixBrCode,
+                pixQrCodeBase64,
+                pixTicketUrl,
+                cardPaymentStatus,
+                threeDsUrl,
+                paymentGatewayMessage,
                 channel = order.Channel.ToString(),
                 fulfillmentMode = order.FulfillmentMode.ToString(),
                 status = order.Status.ToString(),
@@ -4177,6 +4297,34 @@ public static class PitakoV1Endpoints
         (method.Contains("Crédito Online", StringComparison.OrdinalIgnoreCase) ||
          method.Contains("Débito Online", StringComparison.OrdinalIgnoreCase));
 
+    private static bool IsPixPaymentMethod(string? method) =>
+        !string.IsNullOrWhiteSpace(method) &&
+        method.Contains("PIX", StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsOnlinePrepaymentMethod(string? method)
+    {
+        if (string.IsNullOrWhiteSpace(method)) return false;
+        var m = method.Trim();
+        if (m.Contains("Dinheiro", StringComparison.OrdinalIgnoreCase) ||
+            m.Contains("Cash", StringComparison.OrdinalIgnoreCase) ||
+            m.Contains("Entrega", StringComparison.OrdinalIgnoreCase) ||
+            m.Contains("Retirada", StringComparison.OrdinalIgnoreCase) ||
+            m.Contains("Maquininha", StringComparison.OrdinalIgnoreCase) ||
+            m.Contains("Balc", StringComparison.OrdinalIgnoreCase) ||
+            m.Contains("Caixa", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        return IsPixPaymentMethod(m) || IsOnlineCardMethod(m) || m.Contains("Online", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static string BuildMercadoPagoWebhookUrl(HttpContext http, string slug)
+    {
+        var scheme = http.Request.Headers["X-Forwarded-Proto"].FirstOrDefault() ?? http.Request.Scheme;
+        var host = http.Request.Headers["X-Forwarded-Host"].FirstOrDefault() ?? http.Request.Host.Value;
+        return $"{scheme}://{host}/api/v1/public/webhooks/mercadopago/{Uri.EscapeDataString(slug)}";
+    }
+
     private static string BuildFormattedPaymentMethod(PublicCheckoutReq req)
     {
         var baseMethod = string.IsNullOrWhiteSpace(req.PaymentMethod) ? "PIX" : req.PaymentMethod.Trim();
@@ -5036,7 +5184,7 @@ public sealed record CreateStoreUserReq(string FullName, string Email, string Pa
 public sealed record CreateSaasUserReq(string FullName, string Email, string Password, SaasRole Role = SaasRole.Support, IReadOnlyList<string>? AllowedModules = null);
 public sealed record UpdateUserPermissionsReq(IReadOnlyList<string> AllowedModules, bool? IsActive = null, IReadOnlyList<string>? AllowedFeatures = null);
 public sealed record PublicCheckoutItemReq(Guid ProductId, int Quantity = 1, string? Notes = null, Guid? VariationId = null, IReadOnlyList<CatalogModifierSelection>? Modifiers = null);
-public sealed record PublicCheckoutReq(string CustomerName, string? CustomerPhone, FulfillmentMode FulfillmentMode, string? DeliveryAddress = null, string? CartSessionKey = null, string? IdempotencyKey = null, IReadOnlyList<PublicCheckoutItemReq>? Items = null, IReadOnlyList<AcaiCupBuildRequest>? AcaiCups = null, string? Neighborhood = null, string? ZipCode = null, double? DestinationLatitude = null, double? DestinationLongitude = null, decimal? PrecomputedDistanceKm = null, string? PaymentMethod = null, bool LgpdConsentAccepted = true, bool ClearCartAfterCheckout = true, string? CouponCode = null, int? Installments = null, decimal? ChangeForAmount = null, string? CardLast4 = null, string? CardBrand = null, OrderChannel? Channel = null, string? SourceLabel = null, string? TestModeToken = null, bool IsTestOrder = false);
+public sealed record PublicCheckoutReq(string CustomerName, string? CustomerPhone, FulfillmentMode FulfillmentMode, string? DeliveryAddress = null, string? CartSessionKey = null, string? IdempotencyKey = null, IReadOnlyList<PublicCheckoutItemReq>? Items = null, IReadOnlyList<AcaiCupBuildRequest>? AcaiCups = null, string? Neighborhood = null, string? ZipCode = null, double? DestinationLatitude = null, double? DestinationLongitude = null, decimal? PrecomputedDistanceKm = null, string? PaymentMethod = null, bool LgpdConsentAccepted = true, bool ClearCartAfterCheckout = true, string? CouponCode = null, int? Installments = null, decimal? ChangeForAmount = null, string? CardLast4 = null, string? CardBrand = null, OrderChannel? Channel = null, string? SourceLabel = null, string? TestModeToken = null, bool IsTestOrder = false, string? MercadoPagoCardToken = null, string? PaymentMethodId = null, string? PayerEmail = null, string? PayerDocNumber = null);
 public sealed record CreateCategoryReq(string Name, string? Description = null, string? ImageUrl = null, int DisplayOrder = 0, string? SegmentTemplateCode = null, string? RuleNotes = null, CategoryTemplateKind TemplateKind = CategoryTemplateKind.Standard, string? AvailabilityScheduleJson = null);
 public sealed record CreateProductReq(Guid CategoryId, string Name, decimal BasePrice, string? Description = null, string? Sku = null, ProductSaleMode SaleMode = ProductSaleMode.Unit, bool IsFeatured = false, int DisplayOrder = 0, bool IsNew = false, bool IsRecommended = false, ProductPricingStrategy PricingStrategy = ProductPricingStrategy.FixedPlusAddons, string? TagsCsv = null, int? PreparationMinutes = null, string? CustomTemplateKey = null, bool AllowsNotes = true, decimal? PromotionalPrice = null, bool TrackInventory = false, int StockQuantity = 0, bool AutoPauseOnZeroStock = false, int? ServesPeopleCount = null, string? DietaryTagsCsv = null, string? AvailabilityScheduleJson = null, string? Barcode = null);
 public sealed record CreateAcaiCupReq(string Name, int VolumeMl, decimal BasePrice, int FreeToppingsLimit, int MinFreeToppings = 0, string? Description = null, decimal CostPrice = 0m, bool AllowFreeToppings = true, bool AllowPaidAddons = true, int? MaxPaidAddonsPerCup = null, AcaiFreeCountingMode CountingMode = AcaiFreeCountingMode.ByPortion, int DisplayOrder = 0);

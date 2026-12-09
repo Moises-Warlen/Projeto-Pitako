@@ -219,16 +219,79 @@ public sealed class SelfServiceOrderDispatcherAdapter(
         {
             order.ConfirmPayment(Guid.Empty, $"Pagamento confirmado no {request.ChannelCode} ({request.PaymentMethodLabel ?? "Online"})", clock.UtcNow);
         }
-        var autoAcceptCfg = await KanbanAutoAcceptHelper.LoadConfigAsync(settingRepo, request.TenantId, cancellationToken);
-        KanbanAutoAcceptHelper.ApplyIfEnabled(
-            order,
-            autoAcceptCfg,
-            forceAcceptFromBinding: false,
-            actorUserId: Guid.Empty,
-            sourceLabel: request.ChannelCode,
-            utcNow: clock.UtcNow);
+
+        var holdForOnlinePayment = false;
+        if (channel == OrderChannel.SelfServiceTotem &&
+            !request.ConfirmPaymentImmediately &&
+            !request.IsTestOrder &&
+            !order.IsPaymentConfirmed &&
+            !string.Equals(request.PaymentMethodLabel, "Pagar no Caixa", StringComparison.OrdinalIgnoreCase))
+        {
+            var requirePrepay = true;
+            var hasMpToken = false;
+            var opsRow = await settingRepo.FindByKeyAsync($"store_ops:{request.TenantId:N}", cancellationToken);
+            if (opsRow is not null && !string.IsNullOrWhiteSpace(opsRow.Value))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(opsRow.Value);
+                    if (doc.RootElement.TryGetProperty("requirePaymentBeforeKitchenForOnlineOrders", out var reqEl) &&
+                        (reqEl.ValueKind == JsonValueKind.True || reqEl.ValueKind == JsonValueKind.False))
+                    {
+                        requirePrepay = reqEl.GetBoolean();
+                    }
+                    if (doc.RootElement.TryGetProperty("mercadoPagoAccessTokenEncrypted", out var tokEl) &&
+                        tokEl.ValueKind == JsonValueKind.String &&
+                        !string.IsNullOrWhiteSpace(tokEl.GetString()))
+                    {
+                        hasMpToken = true;
+                    }
+                }
+                catch { }
+            }
+            holdForOnlinePayment = requirePrepay && hasMpToken;
+        }
+
+        if (!holdForOnlinePayment)
+        {
+            var autoAcceptCfg = await KanbanAutoAcceptHelper.LoadConfigAsync(settingRepo, request.TenantId, cancellationToken);
+            KanbanAutoAcceptHelper.ApplyIfEnabled(
+                order,
+                autoAcceptCfg,
+                forceAcceptFromBinding: false,
+                actorUserId: Guid.Empty,
+                sourceLabel: request.ChannelCode,
+                utcNow: clock.UtcNow);
+        }
+
         await orderRepo.AddAsync(order, cancellationToken);
         await orderRepo.SaveChangesAsync(cancellationToken);
+
+        if (holdForOnlinePayment)
+        {
+            var gateKey = $"mp_order_gate:{request.TenantId:N}:{order.Id:N}";
+            var gateJson = JsonSerializer.Serialize(new PitakoMercadoPagoService.OrderPaymentGateState
+            {
+                AwaitingPayment = true,
+                PaymentMethod = request.PaymentMethodLabel,
+                Amount = order.TotalAmount.Amount,
+                UpdatedAtUtc = clock.UtcNow
+            }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+            var gateRec = await settingRepo.FindByKeyAsync(gateKey, cancellationToken);
+            if (gateRec is null)
+            {
+                var g = new Pitako.Modules.MasterPanel.Domain.GlobalPlatformSetting(
+                    Guid.NewGuid(), gateKey, gateJson, $"Trava pgto online Totem {order.OrderNumber}", true);
+                g.SetCreatedAudit(clock.UtcNow);
+                await settingRepo.AddAsync(g, cancellationToken);
+            }
+            else
+            {
+                gateRec.UpdateValue(gateJson);
+            }
+            await settingRepo.SaveChangesAsync(cancellationToken);
+        }
 
         // Para pedidos de Totem (autoatendimento direto), baixa estoque de catálogo e ficha técnica imediatamente.
         // Mesa QR baixa no fechamento da comanda do Salão evitando dupla dedução.
@@ -266,13 +329,16 @@ public sealed class SelfServiceOrderDispatcherAdapter(
                 cancellationToken);
         }
 
-        await realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(
-            order.TenantId,
-            order.Id,
-            order.OrderNumber,
-            "OrderPlaced",
-            order.Status,
-            clock.UtcNow), cancellationToken);
+        if (!holdForOnlinePayment)
+        {
+            await realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(
+                order.TenantId,
+                order.Id,
+                order.OrderNumber,
+                "OrderPlaced",
+                order.Status,
+                clock.UtcNow), cancellationToken);
+        }
 
         return Result.Success(new SelfServiceDispatchedOrder(order.Id, order.OrderNumber));
     }

@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Pitako.Api.Security;
+using Pitako.Api.Services;
 using Pitako.Modules.Catalog.Application.Abstractions;
 using Pitako.Modules.Catalog.Application.Services;
 using Pitako.Modules.Catalog.Domain;
@@ -535,6 +536,7 @@ public static partial class PitakoStoreSuiteEndpoints
             IOrderRealtimeNotifier orderRealtimeNotifier,
             IWaiterCallRepository callRepo,
             IGlobalSettingRepository settingRepo,
+            PitakoMercadoPagoService mpService,
             IClock clock,
             HttpContext http,
             CancellationToken ct) =>
@@ -568,6 +570,7 @@ public static partial class PitakoStoreSuiteEndpoints
             }
 
             var ops = await LoadStoreOpsStateAsync(settingRepo, tenant.Id, tenant, ct);
+            var mpCfg = await mpService.GetStoreConfigAsync(tenant.Id, ct);
             var amountToPay = req.SplitCount is > 1
                 ? decimal.Round(balance / req.SplitCount.Value, 2, MidpointRounding.ToEven)
                 : balance;
@@ -582,7 +585,10 @@ public static partial class PitakoStoreSuiteEndpoints
                     remainingBalance = balance,
                     pixBrCode = pixCode,
                     pixKeyDisplay = string.IsNullOrWhiteSpace(ops.PixKey) ? tenant.Cnpj.Formatted : ops.PixKey,
-                    message = "QR Code PIX da comanda gerado! Escaneie no app do banco e clique em Confirmar Pagamento."
+                    hasMercadoPagoOnline = mpCfg.HasAccessToken,
+                    hasMercadoPagoPoint = mpCfg.HasAccessToken && !string.IsNullOrWhiteSpace(mpCfg.PointDeviceId),
+                    mercadoPagoPublicKey = mpCfg.PublicKey,
+                    message = "QR Code PIX da comanda gerado! Escaneie no app do banco e aguarde a confirmação."
                 });
             }
 
@@ -640,6 +646,103 @@ public static partial class PitakoStoreSuiteEndpoints
                     ? "Pagamento confirmado e comanda da mesa quitada!"
                     : $"Parcela de R$ {amountToPay:0.00} registrada. Saldo restante: R$ {payRes.Value.RemainingBalance.Amount:0.00}."
             });
+        });
+
+        v1.MapPost("/public/qr/{slug}/{token}/point/intent", async (
+            string slug,
+            string token,
+            QrPointIntentReq req,
+            ITenantRepository tenantRepo,
+            ITenantContextSetter setter,
+            QrTableSelfServiceService qrSvc,
+            IGlobalSettingRepository settingRepo,
+            PitakoMercadoPagoService mpService,
+            CancellationToken ct) =>
+        {
+            var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
+            if (tenant is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+            if (tenant.Status is TenantStatus.Suspended or TenantStatus.Cancelled)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Store.Inactive", "Estabelecimento inativo."));
+
+            setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
+            var serviceChargeCfg = await PitakoOperationsEndpoints.DiningServiceChargeConfigHelper.LoadAsync(settingRepo, tenant.Id, ct);
+            var sessRes = await qrSvc.StartOrResumeByQrTokenAsync(
+                token,
+                defaultServiceChargePercent: serviceChargeCfg.Enabled ? serviceChargeCfg.Percent : 0m,
+                cancellationToken: ct);
+            if (sessRes.IsFailure)
+                return ApiSecurityGuard.ProblemFromError(sessRes.Error);
+
+            var tab = sessRes.Value.OpenTab;
+            var balance = tab.RemainingBalance.Amount;
+            if (balance <= 0m)
+                return ApiSecurityGuard.ProblemFromError(Error.Conflict("DiningTab.AlreadyPaid", "Comanda da mesa já está quitada."));
+
+            var amountToPay = req.SplitCount is > 1
+                ? decimal.Round(balance / req.SplitCount.Value, 2, MidpointRounding.ToEven)
+                : balance;
+
+            var intentRes = await mpService.CreatePointPaymentIntentAsync(
+                tenant,
+                deviceIdOverride: null,
+                amountToPay,
+                req.PaymentType,
+                $"Mesa {sessRes.Value.Table.TableCode} · {tab.TabCode}",
+                kind: "tab",
+                orderId: null,
+                orderNumber: null,
+                tabId: tab.Id,
+                ct);
+
+            return intentRes.Ok
+                ? Results.Ok(intentRes)
+                : ApiSecurityGuard.ProblemFromError(Error.Conflict("Point.Unavailable", intentRes.ErrorMessage ?? "Não foi possível enviar cobrança para a maquininha Point."));
+        });
+
+        v1.MapGet("/public/qr/{slug}/{token}/point/intent/{intentId}", async (
+            string slug,
+            string token,
+            string intentId,
+            ITenantRepository tenantRepo,
+            ITenantContextSetter setter,
+            DiningHallManagementService diningSvc,
+            IDiningTableRepository tableRepo,
+            ICashRegisterRepository regRepo,
+            PdvCashierService pdvSvc,
+            CatalogManagementService catalogSvc,
+            IInventoryOrderDeductionService inventoryDeduction,
+            IOrderRepository orderRepo,
+            IOrderRealtimeNotifier orderRealtimeNotifier,
+            IWaiterCallRepository callRepo,
+            IGlobalSettingRepository settingRepo,
+            PitakoMercadoPagoService mpService,
+            IClock clock,
+            CancellationToken ct) =>
+        {
+            var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
+            if (tenant is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+            setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
+
+            var st = await mpService.GetPointPaymentIntentStatusAsync(tenant.Id, intentId, ct);
+            if (!st.Found)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Point.IntentNotFound", st.ErrorMessage ?? "Cobrança Point não encontrada."));
+
+            if (st.IsApproved && st.TabId.HasValue && st.Amount > 0m)
+            {
+                var gwActor = User.CreateEstablishmentUser(tenant.Id, "Maquininha Point Mesa", $"point-mesa@{tenant.Slug}.local", "PointMesa!2026", EstablishmentRole.Manager).Value;
+                var payRes = await diningSvc.RegisterTabPaymentAsync(gwActor, st.TabId.Value, st.Amount, ct);
+                if (payRes.IsSuccess)
+                {
+                    var methodCode = st.PaymentType == "debit_card" ? 3 : st.PaymentType == "qr" ? 2 : 4;
+                    await PitakoOperationsEndpoints.SettleDiningTabEffectsAsync(
+                        payRes.Value, gwActor, st.Amount, methodCode, null, null,
+                        tableRepo, regRepo, pdvSvc, catalogSvc, inventoryDeduction, orderRepo, orderRealtimeNotifier, callRepo, settingRepo, clock, ct);
+                }
+            }
+
+            return Results.Ok(st);
         });
 
         v1.MapPost("/security/audit-logs/clear", async (
@@ -1005,4 +1108,5 @@ public static partial class PitakoStoreSuiteEndpoints
     public sealed record QuickTechPkgDto(Guid? SupplyItemId, string Description, decimal Quantity, string UnitCode, decimal CostAmount);
     public sealed record QuickTechSheetReq(string? Name, decimal? YieldQuantity, string? YieldUnitCode, string? Notes, IReadOnlyList<QuickTechIngDto> Ingredients, IReadOnlyList<QuickTechPkgDto> Packagings, Guid? ProductId = null);
     public sealed record QrPayTableReq(string PaymentMethod, int? SplitCount = null, bool ConfirmImmediatePayment = false);
+    public sealed record QrPointIntentReq(string PaymentType = "credit_card", int? SplitCount = null);
 }

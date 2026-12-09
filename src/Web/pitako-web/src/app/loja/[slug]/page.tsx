@@ -88,6 +88,10 @@ export default function PublicStorefrontPage() {
   const [trackedOrder, setTrackedOrder] = useState<OrderTrackingResponse | null>(null);
   const [blockedReason, setBlockedReason] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [paymentConfig, setPaymentConfig] = useState<{
+    mercadoPagoPublicKey?: string | null;
+    requirePaymentBeforeKitchenForOnlineOrders?: boolean;
+  } | null>(null);
 
   // Estado para montador clássico de açaí (compatibilidade garantida)
   const [selectedCupId, setSelectedCupId] = useState<string>("");
@@ -127,11 +131,17 @@ export default function PublicStorefrontPage() {
     }
 
     async function load() {
-      const [storeRes, menuRes, cartRes] = await Promise.all([
+      const [storeRes, menuRes, cartRes, payCfgRes] = await Promise.all([
         apiFetch<PublicStoreInfo>(`/api/v1/public/store/${slug}/`),
         apiFetch<PublicMenuResponse>(`/api/v1/public/store/${slug}/menu`),
-        apiFetch<SmartCartResponse>(`/api/v1/public/store/${slug}/cart/${sKey}`)
+        apiFetch<SmartCartResponse>(`/api/v1/public/store/${slug}/cart/${sKey}`),
+        apiFetch<{ mercadoPagoPublicKey?: string | null; requirePaymentBeforeKitchenForOnlineOrders?: boolean }>(
+          `/api/v1/public/store/${slug}/payment-config`
+        )
       ]);
+      if (payCfgRes.ok && payCfgRes.data) {
+        setPaymentConfig(payCfgRes.data);
+      }
 
       if (storeRes.status === 403 || menuRes.status === 403) {
         setBlockedReason(
@@ -471,11 +481,19 @@ export default function PublicStorefrontPage() {
     changeForAmount?: number;
     cardLast4?: string;
     cardBrand?: string;
+    mercadoPagoCardToken?: string;
+    paymentMethodId?: string;
+    payerDocNumber?: string;
     lgpdConsentAccepted: boolean;
   }) {
     if (!sessionKey) return "Sessão inválida.";
     const idempotencyKey = `web-${sessionKey}-${Date.now()}`;
-    const res = await apiFetch<{ orderNumber: string }>(
+    const res = await apiFetch<{
+      orderNumber: string;
+      pixBrCode?: string | null;
+      pixQrCodeBase64?: string | null;
+      awaitingPayment?: boolean;
+    }>(
       `/api/v1/public/store/${slug}/checkout`,
       {
         method: "POST",
@@ -493,6 +511,9 @@ export default function PublicStorefrontPage() {
           changeForAmount: payload.changeForAmount,
           cardLast4: payload.cardLast4,
           cardBrand: payload.cardBrand,
+          mercadoPagoCardToken: payload.mercadoPagoCardToken,
+          paymentMethodId: payload.paymentMethodId,
+          payerDocNumber: payload.payerDocNumber,
           channel: orderSourceChannel,
           testModeToken: testModeToken || undefined,
           isTestOrder: Boolean(testModeToken),
@@ -510,7 +531,14 @@ export default function PublicStorefrontPage() {
     const track = await apiFetch<OrderTrackingResponse>(
       `/api/v1/public/store/${slug}/orders/${encodeURIComponent(res.data.orderNumber)}?phone=${encodeURIComponent(payload.customerPhone)}`
     );
-    if (track.ok && track.data) setTrackedOrder(track.data);
+    if (track.ok && track.data) {
+      setTrackedOrder({
+        ...track.data,
+        pixBrCode: res.data.pixBrCode || track.data.pixBrCode,
+        pixQrCodeBase64: res.data.pixQrCodeBase64 ?? track.data.pixQrCodeBase64,
+        awaitingPayment: res.data.awaitingPayment ?? track.data.awaitingPayment
+      });
+    }
     if (typeof window !== "undefined") {
       window.localStorage.setItem(`pitako_last_order_${slug}`, res.data.orderNumber);
       window.localStorage.setItem(`pitako_last_order_phone_${slug}`, payload.customerPhone);
@@ -1380,6 +1408,8 @@ export default function PublicStorefrontPage() {
         cart={cart}
         storeTradeName={storeInfo?.tradeName || theme.tradeName}
         isTestMode={Boolean(testModeToken)}
+        mercadoPagoPublicKey={paymentConfig?.mercadoPagoPublicKey}
+        requirePaymentBeforeKitchen={paymentConfig?.requirePaymentBeforeKitchenForOnlineOrders}
         allowDelivery={menu?.delivery ? menu.delivery.isDeliveryEnabled : true}
         allowPickup={menu?.delivery ? menu.delivery.allowPickup : true}
         onEditCartItem={handleOpenEditCartItem}

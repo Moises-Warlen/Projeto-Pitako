@@ -101,12 +101,38 @@ app.MapPost("/print", async (LocalDirectPrintReq req, HttpContext http, Cancella
         raw,
         req.PlainText,
         req.Copies ?? 1,
+        req.OpenDrawer == true,
         ct);
 
     runtimeState.RecordJobOutcome(res.Ok);
     return res.Ok
         ? Results.Ok(new { printed = true, message = res.Message })
         : Results.UnprocessableEntity(new { printed = false, message = res.Message });
+});
+
+app.MapPost("/drawer/open", async (LocalDrawerOpenReq? req, HttpContext http, CancellationToken ct) =>
+{
+    if (!HasValidLocalSecret(http, cfg.LocalBridgeSecret))
+        return Results.Unauthorized();
+
+    var localPrinters = EscPosPrinterDispatcher.ListInstalledPrinters();
+    var localSerial = LocalScaleReader.ListSerialPorts();
+    var connKind = req?.ConnectionKind ?? cfg.DefaultPrinterConnectionKind ?? "UsbSpooler";
+    var endpoint = req?.EndpointOrPort ?? cfg.DefaultPrinterEndpointOrPort
+        ?? localPrinters.FirstOrDefault()
+        ?? "USB001";
+
+    if (!runtimeState.IsHardwareEndpointAllowed(endpoint, cfg, localPrinters, localSerial))
+    {
+        return Results.Json(
+            new { opened = false, message = "Destino da gaveta não autorizado pela configuração local do agente." },
+            statusCode: StatusCodes.Status403Forbidden);
+    }
+
+    var res = await EscPosPrinterDispatcher.OpenCashDrawerAsync(connKind, endpoint, ct);
+    return res.Ok
+        ? Results.Ok(new { opened = true, message = "Pulso ESC/POS enviado para abertura da gaveta." })
+        : Results.UnprocessableEntity(new { opened = false, message = res.Message });
 });
 
 app.MapGet("/scale/weight", async (string? connectionType, string? endpointOrPort, int? baudRate, HttpContext http, CancellationToken ct) =>
@@ -153,4 +179,9 @@ public sealed record LocalDirectPrintReq(
     string? EndpointOrPort,
     string? EscPosBase64,
     string? PlainText,
-    int? Copies = 1);
+    int? Copies = 1,
+    bool? OpenDrawer = false);
+
+public sealed record LocalDrawerOpenReq(
+    string? ConnectionKind = null,
+    string? EndpointOrPort = null);

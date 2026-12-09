@@ -466,7 +466,7 @@ public sealed class SaasBillingGatewayService(
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 
-    private static bool VerifyMercadoPagoOrHmacSignature(
+    internal static bool VerifyMercadoPagoOrHmacSignature(
         IReadOnlyDictionary<string, string> headers,
         string rawBody,
         string secret,
@@ -535,7 +535,7 @@ public sealed class SaasBillingGatewayService(
         return ba.Length == bb.Length && CryptographicOperations.FixedTimeEquals(ba, bb);
     }
 
-    private static bool TryGetHeader(IReadOnlyDictionary<string, string> headers, string name, out string value)
+    internal static bool TryGetHeader(IReadOnlyDictionary<string, string> headers, string name, out string value)
     {
         foreach (var kv in headers)
         {
@@ -549,7 +549,7 @@ public sealed class SaasBillingGatewayService(
         return false;
     }
 
-    private static string? TryGetString(JsonElement el, string prop) =>
+    internal static string? TryGetString(JsonElement el, string prop) =>
         el.ValueKind == JsonValueKind.Object && el.TryGetProperty(prop, out var val) && val.ValueKind != JsonValueKind.Null
             ? val.ToString()
             : null;

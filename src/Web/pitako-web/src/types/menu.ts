@@ -283,7 +283,9 @@ export interface OrderTrackingResponse {
   courierLastLocationAtUtc?: string | null;
   paymentMethod?: string | null;
   isPaymentConfirmed?: boolean;
+  awaitingPayment?: boolean;
   pixBrCode?: string | null;
+  pixQrCodeBase64?: string | null;
   appliedCouponCode?: string | null;
   itemsSubtotal: number;
   itemsDiscount: number;

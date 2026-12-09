@@ -68,6 +68,7 @@ export interface PedidoOrderItem {
   deliveryPinCode?: string | null;
   paymentMethod: string;
   isPaymentConfirmed: boolean;
+  awaitingOnlinePayment?: boolean;
   netDeliveryFee: number;
   totalAmount: number;
   placedAtUtc: string;

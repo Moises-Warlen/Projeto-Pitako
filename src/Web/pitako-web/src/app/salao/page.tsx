@@ -133,6 +133,9 @@ export default function DiningHallPage() {
   const [payCashTendered, setPayCashTendered] = useState("");
   const [payApplyTip, setPayApplyTip] = useState<boolean | null>(null);
   const [payingTab, setPayingTab] = useState(false);
+  const [hasMercadoPagoPoint, setHasMercadoPagoPoint] = useState(false);
+  const [pointTabCharge, setPointTabCharge] = useState<{ intentId: string; amount: number; statusText: string } | null>(null);
+  const [sendingPointTab, setSendingPointTab] = useState(false);
 
   const [resTableId, setResTableId] = useState("");
   const [resName, setResName] = useState("");
@@ -159,11 +162,15 @@ export default function DiningHallPage() {
         storeSlug?: string | null;
         storeBranding?: { storeName?: string; logoUrl?: string | null } | null;
       }>("/api/v1/dining/overview", {}, session.accessToken);
-      const [ovRes, catRes, meRes] = await Promise.all([
+      const [ovRes, catRes, meRes, opsRes] = await Promise.all([
         ovResPromise,
         apiFetch<{ products: CatalogSimpleProd[] }>("/api/v1/catalog/products", {}, session.accessToken),
-        apiFetch<{ establishmentRole?: number | string }>("/api/v1/auth/me", {}, session.accessToken)
+        apiFetch<{ establishmentRole?: number | string }>("/api/v1/auth/me", {}, session.accessToken),
+        apiFetch<{ hasMercadoPagoToken?: boolean; mercadoPagoPointDeviceId?: string | null }>("/api/v1/store/operational-settings", {}, session.accessToken)
       ]);
+      if (opsRes.ok && opsRes.data) {
+        setHasMercadoPagoPoint(Boolean(opsRes.data.hasMercadoPagoToken && opsRes.data.mercadoPagoPointDeviceId));
+      }
       if (meRes.ok && meRes.data) {
         const rv = meRes.data.establishmentRole;
         setIsStoreAdmin(rv === 1 || String(rv ?? "").toLowerCase() === "administrator");
@@ -554,6 +561,80 @@ export default function DiningHallPage() {
       setPayingTab(false);
     }
   }
+
+  async function handleSendTabToPoint() {
+    if (!activeTab || sendingPointTab || !token) return;
+    const rawPay = Number(payAmount.replace(",", "."));
+    const amt = payAmount.trim() && Number.isFinite(rawPay) && rawPay > 0 ? rawPay : activeTabPreviewRemaining;
+    if (amt <= 0) {
+      setMsg("Informe um valor válido maior que R$ 0,00 para cobrar na maquininha Point.");
+      return;
+    }
+    const paymentType = payMethod === 3 ? "debit_card" : payMethod === 2 ? "qr" : "credit_card";
+    setSendingPointTab(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; intentId?: string; errorMessage?: string }>(
+        "/api/v1/payments/point/intent",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            amount: Number(amt.toFixed(2)),
+            paymentType,
+            kind: "tab",
+            tabId: activeTab.id,
+            description: `Comanda ${activeTab.tabCode}`
+          })
+        },
+        token
+      );
+      if (res.ok && res.data?.intentId) {
+        setPointTabCharge({
+          intentId: res.data.intentId,
+          amount: amt,
+          statusText: "Cobrança enviada para a maquininha Point! Aguardando cliente..."
+        });
+      } else {
+        setMsg(res.errorMessage || "Não foi possível enviar cobrança à maquininha Point.");
+      }
+    } finally {
+      setSendingPointTab(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!pointTabCharge?.intentId || !token) return;
+    let active = true;
+    const timer = window.setInterval(async () => {
+      const res = await apiFetch<{
+        state: string;
+        isApproved: boolean;
+        isTerminalFailure: boolean;
+        errorMessage?: string | null;
+      }>(`/api/v1/payments/point/intent/${encodeURIComponent(pointTabCharge.intentId)}`, {}, token);
+      if (!active || !res.ok || !res.data) return;
+      if (res.data.isApproved) {
+        window.clearInterval(timer);
+        setPointTabCharge(null);
+        setPayAmount("");
+        setComandaModalOpen(false);
+        setMsg(`Cobrança de R$ ${pointTabCharge.amount.toFixed(2)} APROVADA na Point! Comanda baixada automaticamente.`);
+        if (typeof window !== "undefined") window.dispatchEvent(new Event("pitako:refresh-alerts"));
+        await reloadAll();
+      } else if (res.data.isTerminalFailure) {
+        window.clearInterval(timer);
+        setPointTabCharge(null);
+        setMsg(res.data.errorMessage || `Transação Point encerrada: ${res.data.state}`);
+      } else {
+        setPointTabCharge((prev) =>
+          prev ? { ...prev, statusText: `Status na Point: ${res.data?.state}...` } : prev
+        );
+      }
+    }, 2000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [pointTabCharge?.intentId, token]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function handleReservation(e: React.FormEvent) {
     e.preventDefault();
@@ -1315,8 +1396,34 @@ export default function DiningHallPage() {
                     >
                       {payingTab ? "Recebendo..." : "Confirmar Recebimento"}
                     </button>
+                    {hasMercadoPagoPoint && (payMethod === 2 || payMethod === 3 || payMethod === 4) && (
+                      <button
+                        type="button"
+                        data-testid="salao-send-point-btn"
+                        disabled={payingTab || sendingPointTab || activeTabPreviewRemaining <= 0 || Boolean(pointTabCharge)}
+                        onClick={() => void handleSendTabToPoint()}
+                        className="rounded-xl bg-sky-600 px-5 py-3 text-xs font-extrabold text-white shadow-sm transition hover:bg-sky-700 disabled:opacity-50"
+                      >
+                        {sendingPointTab ? "Enviando p/ Point..." : "Enviar Valor p/ Maquininha Point"}
+                      </button>
+                    )}
                   </div>
                 </div>
+                {pointTabCharge && (
+                  <div className="mt-2 rounded-xl border border-sky-300 bg-sky-50 p-3 text-xs text-sky-950">
+                    <div className="flex items-center justify-between">
+                      <span className="font-extrabold">Point Ativa · R$ {pointTabCharge.amount.toFixed(2)}</span>
+                      <button
+                        type="button"
+                        onClick={() => setPointTabCharge(null)}
+                        className="rounded border border-sky-300 bg-white px-2 py-0.5 text-[11px] font-bold text-sky-800"
+                      >
+                        Cancelar
+                      </button>
+                    </div>
+                    <p className="mt-1 text-[11px] text-sky-800">{pointTabCharge.statusText}</p>
+                  </div>
+                )}
               </form>
             </div>
           </div>

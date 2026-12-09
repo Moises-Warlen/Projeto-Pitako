@@ -56,22 +56,29 @@ export default function QrTableSelfServicePage({ params }: { params: { slug: str
   const [modalProduct, setModalProduct] = useState<MenuProduct | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [splitCount, setSplitCount] = useState(1);
-  const [pixData, setPixData] = useState<{ pixBrCode?: string | null; amountToPay?: number; pixKeyDisplay?: string; alreadyPaid?: boolean } | null>(null);
+  const [pixData, setPixData] = useState<{ pixBrCode?: string | null; amountToPay?: number; pixKeyDisplay?: string; alreadyPaid?: boolean; hasMercadoPagoPoint?: boolean } | null>(null);
+  const [hasMercadoPagoPoint, setHasMercadoPagoPoint] = useState(false);
+  const [mesaPointIntentId, setMesaPointIntentId] = useState<string | null>(null);
+  const [mesaPointStatus, setMesaPointStatus] = useState<string | null>(null);
   const [requestBillOpen, setRequestBillOpen] = useState(false);
   const [billPayMethod, setBillPayMethod] = useState<"PIX" | "Cartão Crédito" | "Cartão Débito" | "Dinheiro">("PIX");
   const [billNeedChange, setBillNeedChange] = useState(false);
   const [billChangeFor, setBillChangeFor] = useState("");
 
   const loadTableData = useCallback(async () => {
-    const [storeRes, sumRes, menuRes] = await Promise.all([
+    const [storeRes, sumRes, menuRes, payCfgRes] = await Promise.all([
       apiFetch<{
         tradeName: string;
         formattedCnpj: string;
         branding: { logoUrl?: string; primaryColorHex: string; secondaryColorHex: string; accentColorHex: string };
       }>(`/api/v1/public/store/${params.slug}/`),
       apiFetch<QrSummaryDto>(`/api/v1/public/qr/${params.slug}/${params.token}/summary`),
-      apiFetch<PublicMenuResponse>(`/api/v1/public/store/${params.slug}/menu`)
+      apiFetch<PublicMenuResponse>(`/api/v1/public/store/${params.slug}/menu`),
+      apiFetch<{ hasMercadoPagoPoint?: boolean }>(`/api/v1/public/store/${params.slug}/payment-config`)
     ]);
+    if (payCfgRes.ok && payCfgRes.data) {
+      setHasMercadoPagoPoint(Boolean(payCfgRes.data.hasMercadoPagoPoint));
+    }
 
     const storeData = storeRes.ok && storeRes.data ? storeRes.data : null;
     const sumData = sumRes.ok && sumRes.data ? sumRes.data : null;
@@ -157,6 +164,49 @@ export default function QrTableSelfServicePage({ params }: { params: { slug: str
     setModalProduct(null);
     setFeedback("Pedido enviado direto para sua mesa e cozinha!");
   }
+
+  async function handleTablePointPay(paymentType: "credit_card" | "debit_card" | "qr") {
+    setMesaPointStatus("Enviando valor da comanda para a maquininha Point...");
+    const res = await apiFetch<{ ok: boolean; intentId?: string; amount?: number; errorMessage?: string }>(
+      `/api/v1/public/qr/${params.slug}/${params.token}/point/intent`,
+      {
+        method: "POST",
+        body: JSON.stringify({ paymentType, splitCount })
+      }
+    );
+    if (res.ok && res.data?.intentId) {
+      setMesaPointIntentId(res.data.intentId);
+      setMesaPointStatus(`Valor enviado (${formatBrl(res.data.amount ?? 0)})! Passe/aproxime o cartão ou PIX na maquininha Point.`);
+    } else {
+      setMesaPointStatus(res.errorMessage || "Não foi possível acionar a maquininha Point.");
+    }
+  }
+
+  useEffect(() => {
+    if (!mesaPointIntentId) return;
+    let active = true;
+    const timer = window.setInterval(async () => {
+      const res = await apiFetch<{ state: string; isApproved: boolean; isTerminalFailure: boolean; amount: number }>(
+        `/api/v1/public/qr/${params.slug}/${params.token}/point/intent/${encodeURIComponent(mesaPointIntentId)}`
+      );
+      if (!active || !res.ok || !res.data) return;
+      if (res.data.isApproved) {
+        window.clearInterval(timer);
+        setMesaPointIntentId(null);
+        setMesaPointStatus(null);
+        setFeedback(`Pagamento de ${formatBrl(res.data.amount)} aprovado na maquininha Point! Comanda atualizada.`);
+        await loadTableData();
+      } else if (res.data.isTerminalFailure) {
+        window.clearInterval(timer);
+        setMesaPointIntentId(null);
+        setMesaPointStatus(`Transação cancelada na maquininha (${res.data.state}).`);
+      }
+    }, 2500);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [mesaPointIntentId, params.slug, params.token, loadTableData]);
 
   async function handleTablePay(method: string, confirmImmediatePayment: boolean) {
     const res = await apiFetch<{
@@ -411,6 +461,31 @@ export default function QrTableSelfServicePage({ params }: { params: { slug: str
                     <CreditCard className="h-3.5 w-3.5" /> Quitar Cartão
                   </button>
                 </div>
+                {hasMercadoPagoPoint && (
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={Boolean(mesaPointIntentId)}
+                      onClick={() => void handleTablePointPay("credit_card")}
+                      className="inline-flex items-center justify-center gap-1 rounded-xl bg-sky-600 py-2 font-extrabold text-white hover:bg-sky-700 disabled:opacity-50"
+                    >
+                      <CreditCard className="h-3.5 w-3.5" /> Crédito na Point
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(mesaPointIntentId)}
+                      onClick={() => void handleTablePointPay("debit_card")}
+                      className="inline-flex items-center justify-center gap-1 rounded-xl bg-sky-700 py-2 font-extrabold text-white hover:bg-sky-800 disabled:opacity-50"
+                    >
+                      <CreditCard className="h-3.5 w-3.5" /> Débito na Point
+                    </button>
+                  </div>
+                )}
+                {mesaPointStatus && (
+                  <p className="rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-[11px] font-bold text-sky-900">
+                    {mesaPointStatus}
+                  </p>
+                )}
               </div>
             )}
 

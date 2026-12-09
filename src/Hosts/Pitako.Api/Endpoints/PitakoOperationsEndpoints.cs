@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Pitako.Api.Security;
+using Pitako.Api.Services;
 using Pitako.Modules.AcaiBuilder.Domain;
 using Pitako.Modules.Catalog.Application.Abstractions;
 using Pitako.Modules.Catalog.Application.Services;
@@ -53,6 +54,7 @@ public static class PitakoOperationsEndpoints
         MapPdvExtendedEndpoints(v1);
         MapOrdersPixAndDeliveryRouteEndpoints(v1);
         MapMarketplacesExtendedEndpoints(v1);
+        MapPaymentGatewayAndPointEndpoints(v1);
     }
 
     private static void MapTotemEndpoints(RouteGroupBuilder v1)
@@ -219,8 +221,16 @@ public static class PitakoOperationsEndpoints
             ITenantRepository tenantRepo,
             ITenantContextSetter setter,
             TotemSelfServiceService svc,
+            IOrderRepository orderRepo,
+            OrderManagementService orderSvc,
+            IOrderRealtimeNotifier realtimeNotifier,
             IGlobalSettingRepository settingRepo,
+            PitakoMercadoPagoService mpService,
+            IWhatsAppChannelConfigRepository channelRepo,
+            IWhatsAppConversationRepository convRepo,
             IWhatsAppSecretProtector protector,
+            IConfiguration configuration,
+            IInboxRealtimeNotifier inboxNotifier,
             AuthenticationService authSvc,
             IClock clock,
             HttpContext http,
@@ -246,27 +256,237 @@ public static class PitakoOperationsEndpoints
             if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
 
             var r = res.Value;
-            var pixKeyOverride = !wantsTestOrder && req.PaymentChoice == TotemPaymentChoice.PixOnTotem
-                ? await PitakoPixPayloadGenerator.ResolveConfiguredPixKeyAsync(settingRepo, tenant.Id, ct)
-                : null;
-            var pixCode = !wantsTestOrder && req.PaymentChoice == TotemPaymentChoice.PixOnTotem
-                ? PitakoPixPayloadGenerator.BuildBrCode(tenant, r.DispatchedOrderNumber, r.Session.ItemsSubtotal.Amount, pixKeyOverride)
-                : null;
-            var isPaymentConfirmed = wantsTestOrder || req.PaymentChoice is TotemPaymentChoice.OnlineCreditCard or TotemPaymentChoice.OnlineDebitCard;
+            var mpCfg = await mpService.GetStoreConfigAsync(tenant.Id, ct);
+            var order = await orderRepo.FindByOrderNumberAsync(r.DispatchedOrderNumber, ct);
+
+            string? mpPaymentId = null;
+            string? pixCode = null;
+            string? pixQrCodeBase64 = null;
+            string? threeDsUrl = null;
+            string? cardPaymentStatus = null;
+
+            if (!wantsTestOrder && order is not null && !order.IsPaymentConfirmed)
+            {
+                if (req.PaymentChoice is TotemPaymentChoice.OnlineCreditCard or TotemPaymentChoice.OnlineDebitCard &&
+                    !string.IsNullOrWhiteSpace(req.MercadoPagoCardToken) &&
+                    mpCfg.HasAccessToken)
+                {
+                    var cardRes = await mpService.CreateTokenizedCardPaymentForOrderAsync(
+                        tenant,
+                        order,
+                        req.MercadoPagoCardToken!,
+                        req.PaymentMethodId,
+                        clampedInstallments,
+                        req.PayerEmail,
+                        req.PayerDocNumber,
+                        PitakoV1Endpoints.BuildMercadoPagoWebhookUrl(http, tenant.Slug),
+                        ct);
+                    mpPaymentId = cardRes.PaymentId;
+                    cardPaymentStatus = cardRes.Status;
+                    threeDsUrl = cardRes.ThreeDsUrl;
+                    if (cardRes.IsApproved)
+                    {
+                        var gwActor = User.CreateEstablishmentUser(tenant.Id, "Totem Online MP", $"totem-mp@{tenant.Slug}.local", "TotemMp!2026", EstablishmentRole.Manager).Value;
+                        await ReleaseOrderAfterPaymentConfirmedAsync(
+                            tenant, order, gwActor, $"Cartão Totem aprovado MP #{cardRes.PaymentId}", cardRes.PaymentId,
+                            tenantRepo, orderSvc, orderRepo, settingRepo, realtimeNotifier, mpService, channelRepo, convRepo, protector, configuration, inboxNotifier, clock, ct);
+                        order = await orderRepo.FindByOrderNumberAsync(r.DispatchedOrderNumber, ct) ?? order;
+                    }
+                }
+                else if (req.PaymentChoice == TotemPaymentChoice.PixOnTotem)
+                {
+                    if (mpCfg.HasAccessToken)
+                    {
+                        var pixRes = await mpService.CreatePixPaymentForOrderAsync(
+                            tenant,
+                            order,
+                            req.PayerEmail,
+                            PitakoV1Endpoints.BuildMercadoPagoWebhookUrl(http, tenant.Slug),
+                            ct);
+                        if (pixRes.Ok)
+                        {
+                            mpPaymentId = pixRes.PaymentId;
+                            pixCode = pixRes.QrCode;
+                            pixQrCodeBase64 = pixRes.QrCodeBase64;
+                        }
+                    }
+                    if (string.IsNullOrWhiteSpace(pixCode))
+                    {
+                        var pixKeyOverride = await PitakoPixPayloadGenerator.ResolveConfiguredPixKeyAsync(settingRepo, tenant.Id, ct);
+                        pixCode = PitakoPixPayloadGenerator.BuildBrCode(tenant, r.DispatchedOrderNumber, r.Session.ItemsSubtotal.Amount, pixKeyOverride);
+                    }
+                }
+            }
+            else if (!wantsTestOrder && req.PaymentChoice == TotemPaymentChoice.PixOnTotem)
+            {
+                var pixKeyOverride = await PitakoPixPayloadGenerator.ResolveConfiguredPixKeyAsync(settingRepo, tenant.Id, ct);
+                pixCode = PitakoPixPayloadGenerator.BuildBrCode(tenant, r.DispatchedOrderNumber, r.Session.ItemsSubtotal.Amount, pixKeyOverride);
+            }
+
+            var isPaymentConfirmed = wantsTestOrder || (order?.IsPaymentConfirmed ?? false);
+            var awaitingPayment = !isPaymentConfirmed &&
+                req.PaymentChoice != TotemPaymentChoice.PayAtCashier &&
+                mpCfg.HasAccessToken &&
+                mpCfg.RequirePaymentBeforeKitchenForOnlineOrders;
 
             return Results.Ok(new
             {
+                orderId = order?.Id,
                 r.PickupCallCode,
                 r.DispatchedOrderNumber,
                 fulfillmentChoice = r.Session.FulfillmentChoice.ToString(),
                 itemsSubtotal = r.Session.ItemsSubtotal.Amount,
                 paymentChoice = wantsTestOrder ? "TestMode" : r.Session.PaymentChoice?.ToString(),
                 isPaymentConfirmed,
+                awaitingPayment,
                 isTestOrder = wantsTestOrder,
                 installments = wantsTestOrder ? 1 : clampedInstallments,
                 pixBrCode = pixCode,
+                pixQrCodeBase64,
+                mpPaymentId,
+                cardPaymentStatus,
+                threeDsUrl,
+                hasMercadoPagoPoint = mpCfg.HasAccessToken && !string.IsNullOrWhiteSpace(mpCfg.PointDeviceId),
+                hasMercadoPagoOnline = mpCfg.HasAccessToken,
+                mercadoPagoPublicKey = mpCfg.PublicKey,
                 storeBranding = r.StoreBranding
             });
+        });
+
+        pubTotem.MapGet("/orders/{orderNumber}/payment-status", async (
+            string slug,
+            string orderNumber,
+            ITenantRepository tenantRepo,
+            ITenantContextSetter setter,
+            IOrderRepository orderRepo,
+            OrderManagementService orderSvc,
+            IGlobalSettingRepository settingRepo,
+            IOrderRealtimeNotifier realtimeNotifier,
+            PitakoMercadoPagoService mpService,
+            IWhatsAppChannelConfigRepository channelRepo,
+            IWhatsAppConversationRepository convRepo,
+            IWhatsAppSecretProtector protector,
+            IConfiguration configuration,
+            IInboxRealtimeNotifier inboxNotifier,
+            IClock clock,
+            CancellationToken ct) =>
+        {
+            var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
+            if (tenant is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+            setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
+
+            var order = await orderRepo.FindByOrderNumberAsync(orderNumber, ct);
+            if (order is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Order.NotFound", "Pedido não encontrado."));
+
+            if (!order.IsPaymentConfirmed)
+            {
+                var mpCheck = await mpService.CheckOrderPixStatusAsync(tenant, order, ct);
+                if (mpCheck.IsApproved)
+                {
+                    var gwActor = User.CreateEstablishmentUser(tenant.Id, "Mercado Pago PIX", $"mp-pix@{tenant.Slug}.local", "MpPix!2026", EstablishmentRole.Manager).Value;
+                    await ReleaseOrderAfterPaymentConfirmedAsync(
+                        tenant, order, gwActor, $"PIX MP #{mpCheck.PaymentId} aprovado no Totem", mpCheck.PaymentId,
+                        tenantRepo, orderSvc, orderRepo, settingRepo, realtimeNotifier, mpService, channelRepo, convRepo, protector, configuration, inboxNotifier, clock, ct);
+                    order = await orderRepo.FindByOrderNumberAsync(orderNumber, ct) ?? order;
+                }
+            }
+
+            return Results.Ok(new
+            {
+                order.OrderNumber,
+                isPaymentConfirmed = order.IsPaymentConfirmed,
+                status = order.Status.ToString()
+            });
+        });
+
+        pubTotem.MapPost("/sessions/{sessionToken}/point/intent", async (
+            string slug,
+            string sessionToken,
+            TotemPointIntentReq req,
+            ITenantRepository tenantRepo,
+            ITenantContextSetter setter,
+            ITotemOrderSessionRepository sessionRepo,
+            IOrderRepository orderRepo,
+            PitakoMercadoPagoService mpService,
+            CancellationToken ct) =>
+        {
+            var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
+            if (tenant is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+            if (tenant.Status is TenantStatus.Suspended or TenantStatus.Cancelled)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Store.Inactive", "Estabelecimento inativo."));
+
+            setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
+            var sess = await sessionRepo.FindBySessionTokenAsync(sessionToken.Trim(), ct);
+            if (sess is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Totem.SessionNotFound", "Sessão do totem não encontrada."));
+
+            var order = !string.IsNullOrWhiteSpace(sess.DispatchedOrderNumber)
+                ? await orderRepo.FindByOrderNumberAsync(sess.DispatchedOrderNumber, ct)
+                : null;
+            var amount = order?.TotalAmount.Amount ?? sess.ItemsSubtotal.Amount;
+            if (amount <= 0m)
+                return ApiSecurityGuard.ProblemFromError(Error.Validation("Payment.ZeroAmount", "Valor da sessão do Totem inválido."));
+
+            var res = await mpService.CreatePointPaymentIntentAsync(
+                tenant,
+                deviceIdOverride: null,
+                amount,
+                req.PaymentType,
+                $"Totem {order?.OrderNumber ?? sess.PickupCallCode ?? tenant.TradeName}",
+                kind: "order",
+                orderId: order?.Id,
+                orderNumber: order?.OrderNumber,
+                tabId: null,
+                ct);
+
+            return res.Ok
+                ? Results.Ok(res)
+                : ApiSecurityGuard.ProblemFromError(Error.Conflict("Point.Unavailable", res.ErrorMessage ?? "Não foi possível enviar para a maquininha Point."));
+        });
+
+        pubTotem.MapGet("/point/intent/{intentId}", async (
+            string slug,
+            string intentId,
+            ITenantRepository tenantRepo,
+            ITenantContextSetter setter,
+            IOrderRepository orderRepo,
+            OrderManagementService orderSvc,
+            IGlobalSettingRepository settingRepo,
+            IOrderRealtimeNotifier realtimeNotifier,
+            PitakoMercadoPagoService mpService,
+            IWhatsAppChannelConfigRepository channelRepo,
+            IWhatsAppConversationRepository convRepo,
+            IWhatsAppSecretProtector protector,
+            IConfiguration configuration,
+            IInboxRealtimeNotifier inboxNotifier,
+            IClock clock,
+            CancellationToken ct) =>
+        {
+            var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
+            if (tenant is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+            setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
+
+            var st = await mpService.GetPointPaymentIntentStatusAsync(tenant.Id, intentId, ct);
+            if (!st.Found)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Point.IntentNotFound", st.ErrorMessage ?? "Cobrança não encontrada."));
+
+            if (st.IsApproved && st.OrderId.HasValue)
+            {
+                var order = await orderRepo.FindByIdAsync(st.OrderId.Value, ct);
+                if (order is not null && !order.IsPaymentConfirmed)
+                {
+                    var gwActor = User.CreateEstablishmentUser(tenant.Id, "Maquininha Point Totem", $"point-totem@{tenant.Slug}.local", "PointTotem!2026", EstablishmentRole.Manager).Value;
+                    await ReleaseOrderAfterPaymentConfirmedAsync(
+                        tenant, order, gwActor, $"Aprovado na Maquininha Point ({st.PaymentType}) #{st.MpPaymentId ?? intentId}", st.MpPaymentId,
+                        tenantRepo, orderSvc, orderRepo, settingRepo, realtimeNotifier, mpService, channelRepo, convRepo, protector, configuration, inboxNotifier, clock, ct);
+                }
+            }
+
+            return Results.Ok(st);
         });
     }
 
@@ -2107,12 +2327,17 @@ public static class PitakoOperationsEndpoints
             IOrderRepository orderRepo,
             IMarketplaceInboundEventRepository inboundRepo,
             IMarketplaceStoreBindingRepository bindingRepo,
+            PitakoMercadoPagoService mpService,
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (_, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Orders, ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Orders, ct);
             if (err is not null) return err;
 
+            var tenantId = user!.TenantId ?? Guid.Empty;
+            var awaitingIds = tenantId != Guid.Empty
+                ? await mpService.ListAwaitingPaymentOrderIdsAsync(tenantId, ct)
+                : [];
             var list = await orderRepo.ListRecentAllAsync(500, ct);
             var recentInbound = await inboundRepo.ListRecentAsync(500, ct);
             var storeBindings = await bindingRepo.ListAllAsync(ct);
@@ -2245,6 +2470,7 @@ public static class PitakoOperationsEndpoints
                     deliveryPinCode = o.DeliveryPinCode,
                     o.PaymentMethod,
                     o.IsPaymentConfirmed,
+                    awaitingOnlinePayment = !o.IsPaymentConfirmed && awaitingIds.Contains(o.Id),
                     itemsSubtotal = o.ItemsSubtotal.Amount,
                     itemsDiscount = o.ItemsDiscount.Amount,
                     netDeliveryFee = o.NetDeliveryFee.Amount,
@@ -2263,7 +2489,10 @@ public static class PitakoOperationsEndpoints
             ConfirmOrderPaymentReq? req,
             ApiSecurityGuard guard,
             OrderManagementService svc,
+            IOrderRepository orderRepo,
             ITenantRepository tenantRepo,
+            IOrderRealtimeNotifier realtimeNotifier,
+            PitakoMercadoPagoService mpService,
             IWhatsAppChannelConfigRepository channelRepo,
             IWhatsAppConversationRepository convRepo,
             IGlobalSettingRepository settingRepo,
@@ -2276,23 +2505,23 @@ public static class PitakoOperationsEndpoints
         {
             var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, SystemModules.Orders, ct);
             if (err is not null) return err;
+
+            var tenant = user!.TenantId.HasValue ? await tenantRepo.FindByIdAsync(user.TenantId.Value, ct) : null;
+            var order = await orderRepo.FindByIdAsync(id, ct);
+            if (order is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Order.NotFound", "Pedido não encontrado."));
+
+            if (tenant is not null)
+            {
+                await ReleaseOrderAfterPaymentConfirmedAsync(
+                    tenant, order, user, req?.Notes ?? "Pagamento confirmado manualmente pelo operador", null,
+                    tenantRepo, svc, orderRepo, settingRepo, realtimeNotifier, mpService, channelRepo, convRepo, protector, configuration, inboxNotifier, clock, ct);
+                order = await orderRepo.FindByIdAsync(id, ct) ?? order;
+                return Results.Ok(new { order.Id, order.OrderNumber, order.IsPaymentConfirmed });
+            }
+
             var res = await svc.ConfirmPaymentAsync(user!, id, req?.Notes, ct);
             if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
-
-            await PitakoStoreSuiteEndpoints.TryNotifyCustomerOrderUpdateAsync(
-                user!.TenantId!.Value,
-                res.Value,
-                $"Pagamento confirmado para seu pedido #{res.Value.OrderNumber.TrimStart('#')}! Já estamos cuidando dele para você.",
-                tenantRepo,
-                channelRepo,
-                convRepo,
-                clock.UtcNow,
-                ct,
-                settingRepo,
-                protector,
-                configuration,
-                inboxNotifier);
-
             return Results.Ok(new { res.Value.Id, res.Value.OrderNumber, res.Value.IsPaymentConfirmed });
         });
 
@@ -2304,6 +2533,8 @@ public static class PitakoOperationsEndpoints
             ITenantContextSetter setter,
             IOrderRepository orderRepo,
             IGlobalSettingRepository settingRepo,
+            PitakoMercadoPagoService mpService,
+            HttpContext http,
             CancellationToken ct) =>
         {
             var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
@@ -2326,14 +2557,39 @@ public static class PitakoOperationsEndpoints
             if (!phoneVerified)
                 return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Order.PhoneVerificationRequired", "Informe os 4 últimos dígitos do telefone do pedido para visualizar o PIX."));
 
+            string? pixCode = null;
+            string? pixQrCodeBase64 = null;
+            string? mpPaymentId = null;
+            string? pixTicketUrl = null;
+
+            var mpCfg = await mpService.GetStoreConfigAsync(tenant.Id, ct);
+            if (mpCfg.HasAccessToken && !order.IsPaymentConfirmed)
+            {
+                var mpPix = await mpService.CreatePixPaymentForOrderAsync(
+                    tenant, order, null, PitakoV1Endpoints.BuildMercadoPagoWebhookUrl(http, tenant.Slug), ct);
+                if (mpPix.Ok)
+                {
+                    mpPaymentId = mpPix.PaymentId;
+                    pixCode = mpPix.QrCode;
+                    pixQrCodeBase64 = mpPix.QrCodeBase64;
+                    pixTicketUrl = mpPix.TicketUrl;
+                }
+            }
+
             var pixKeyOverride = await PitakoPixPayloadGenerator.ResolveConfiguredPixKeyAsync(settingRepo, tenant.Id, ct);
-            var pixCode = PitakoPixPayloadGenerator.BuildBrCode(tenant, order.OrderNumber, order.TotalAmount.Amount, pixKeyOverride);
+            if (string.IsNullOrWhiteSpace(pixCode))
+                pixCode = PitakoPixPayloadGenerator.BuildBrCode(tenant, order.OrderNumber, order.TotalAmount.Amount, pixKeyOverride);
+
             return Results.Ok(new
             {
                 order.OrderNumber,
                 amount = order.TotalAmount.Amount,
                 isPaymentConfirmed = order.IsPaymentConfirmed,
                 pixBrCode = pixCode,
+                pixQrCodeBase64,
+                pixTicketUrl,
+                mpPaymentId,
+                hasMercadoPagoOnline = mpCfg.HasAccessToken,
                 pixKeyDisplay = !string.IsNullOrWhiteSpace(pixKeyOverride) ? pixKeyOverride : tenant.Cnpj.Formatted
             });
         }).RequireRateLimiting("public-order-tracking");
@@ -2346,7 +2602,14 @@ public static class PitakoOperationsEndpoints
             ITenantContextSetter setter,
             IOrderRepository orderRepo,
             OrderManagementService orderSvc,
+            IOrderRealtimeNotifier realtimeNotifier,
+            IGlobalSettingRepository settingRepo,
+            PitakoMercadoPagoService mpService,
+            IWhatsAppChannelConfigRepository channelRepo,
+            IWhatsAppConversationRepository convRepo,
             IWhatsAppSecretProtector protector,
+            IConfiguration configuration,
+            IInboxRealtimeNotifier inboxNotifier,
             AuthenticationService authSvc,
             IClock clock,
             HttpContext http,
@@ -2376,25 +2639,44 @@ public static class PitakoOperationsEndpoints
 
                 if (isAuthorizedOperator)
                 {
-                    await orderSvc.ConfirmPaymentAsync(operatorUser!, order.Id, "Confirmação manual PIX pelo operador", ct);
+                    await ReleaseOrderAfterPaymentConfirmedAsync(
+                        tenant, order, operatorUser!, "Confirmação manual PIX pelo operador", null,
+                        tenantRepo, orderSvc, orderRepo, settingRepo, realtimeNotifier, mpService, channelRepo, convRepo, protector, configuration, inboxNotifier, clock, ct);
                     order = await orderRepo.FindByOrderNumberAsync(orderNumber, ct) ?? order;
                 }
                 else if (isSandboxTestOrder)
                 {
                     var testActor = User.CreateEstablishmentUser(tenant.Id, "Modo Teste PIX", $"pix-teste@{tenant.Slug}.local", "PixConfirm!2026", EstablishmentRole.Manager).Value;
-                    await orderSvc.ConfirmPaymentAsync(testActor, order.Id, "Confirmação simulada PIX (Modo Teste)", ct);
+                    await ReleaseOrderAfterPaymentConfirmedAsync(
+                        tenant, order, testActor, "Confirmação simulada PIX (Modo Teste)", null,
+                        tenantRepo, orderSvc, orderRepo, settingRepo, realtimeNotifier, mpService, channelRepo, convRepo, protector, configuration, inboxNotifier, clock, ct);
                     order = await orderRepo.FindByOrderNumberAsync(orderNumber, ct) ?? order;
                 }
                 else
                 {
-                    return Results.Ok(new
+                    var mpPix = await mpService.CheckOrderPixStatusAsync(tenant, order, ct);
+                    if (mpPix.IsApproved)
                     {
-                        order.OrderNumber,
-                        isPaymentConfirmed = false,
-                        requiresConfirmation = true,
-                        status = "Aguardando confirmação da loja ou conciliação bancária",
-                        message = "PIX ainda aguardando conferência pela loja ou gateway configurado."
-                    });
+                        var gwActor = User.CreateEstablishmentUser(tenant.Id, "Mercado Pago PIX", $"mp-pix@{tenant.Slug}.local", "MpPix!2026", EstablishmentRole.Manager).Value;
+                        await ReleaseOrderAfterPaymentConfirmedAsync(
+                            tenant, order, gwActor, $"PIX aprovado Mercado Pago #{mpPix.PaymentId}", mpPix.PaymentId,
+                            tenantRepo, orderSvc, orderRepo, settingRepo, realtimeNotifier, mpService, channelRepo, convRepo, protector, configuration, inboxNotifier, clock, ct);
+                        order = await orderRepo.FindByOrderNumberAsync(orderNumber, ct) ?? order;
+                    }
+                    else
+                    {
+                        return Results.Ok(new
+                        {
+                            order.OrderNumber,
+                            isPaymentConfirmed = false,
+                            requiresConfirmation = true,
+                            mpPaymentId = mpPix.PaymentId,
+                            pixStatus = mpPix.Status,
+                            pixQrCodeBase64 = mpPix.QrCodeBase64,
+                            status = "Aguardando confirmação da loja ou conciliação bancária",
+                            message = "PIX ainda aguardando conferência pela loja ou gateway configurado."
+                        });
+                    }
                 }
             }
 
@@ -2410,7 +2692,14 @@ public static class PitakoOperationsEndpoints
             ITenantContextSetter setter,
             IOrderRepository orderRepo,
             OrderManagementService orderSvc,
+            IOrderRealtimeNotifier realtimeNotifier,
+            IGlobalSettingRepository settingRepo,
+            PitakoMercadoPagoService mpService,
+            IWhatsAppChannelConfigRepository channelRepo,
+            IWhatsAppConversationRepository convRepo,
             IWhatsAppSecretProtector protector,
+            IConfiguration configuration,
+            IInboxRealtimeNotifier inboxNotifier,
             AuthenticationService authSvc,
             IClock clock,
             HttpContext http,
@@ -2436,23 +2725,71 @@ public static class PitakoOperationsEndpoints
             var isSandboxTestOrder = order.OrderNumber.StartsWith("TESTE-", StringComparison.OrdinalIgnoreCase) &&
                 await PitakoTestModeHelper.ValidateAsync(testModeHeader, tenant.Id, http, protector, authSvc, clock, ct);
 
-            if (!isAuthorizedOperator && !isSandboxTestOrder)
-            {
-                return ApiSecurityGuard.ProblemFromError(Error.Forbidden(
-                    "Payment.OnlineGatewayRequired",
-                    "Confirmação de cartão online requer gateway integrado ou operador autenticado da loja."));
-            }
-
             var cleanLast4 = new string((req.CardLast4 ?? "").Where(char.IsDigit).ToArray());
             if (cleanLast4.Length > 4) cleanLast4 = cleanLast4[^4..];
             var installments = req.PaymentType.Contains("Débito", StringComparison.OrdinalIgnoreCase) ? 1 : Math.Clamp(req.Installments, 1, 12);
             var brand = string.IsNullOrWhiteSpace(req.CardBrand) ? "Cartão" : req.CardBrand.Trim();
             var label = $"{req.PaymentType} ({brand} ****{(cleanLast4.Length == 4 ? cleanLast4 : "0000")}{(installments > 1 ? $" · {installments}x" : "")})";
 
+            if (!isAuthorizedOperator && !isSandboxTestOrder)
+            {
+                var mpCfg = await mpService.GetStoreConfigAsync(tenant.Id, ct);
+                if (!mpCfg.HasAccessToken || string.IsNullOrWhiteSpace(req.MercadoPagoCardToken))
+                {
+                    return ApiSecurityGuard.ProblemFromError(Error.Forbidden(
+                        "Payment.OnlineGatewayRequired",
+                        "Confirmação de cartão online requer tokenização Mercado Pago ou operador autenticado da loja."));
+                }
+
+                var cardRes = await mpService.CreateTokenizedCardPaymentForOrderAsync(
+                    tenant,
+                    order,
+                    req.MercadoPagoCardToken!,
+                    req.PaymentMethodId,
+                    installments,
+                    req.PayerEmail,
+                    req.PayerDocNumber,
+                    PitakoV1Endpoints.BuildMercadoPagoWebhookUrl(http, tenant.Slug),
+                    ct);
+
+                if (!cardRes.Ok)
+                    return ApiSecurityGuard.ProblemFromError(Error.Validation("Payment.CardFailed", cardRes.ErrorMessage ?? "Pagamento no cartão não autorizado."));
+
+                if (!cardRes.IsApproved)
+                {
+                    return Results.Ok(new
+                    {
+                        order.OrderNumber,
+                        isPaymentConfirmed = false,
+                        mpPaymentId = cardRes.PaymentId,
+                        paymentStatus = cardRes.Status,
+                        statusDetail = cardRes.StatusDetail,
+                        threeDsUrl = cardRes.ThreeDsUrl,
+                        status = $"Pagamento {cardRes.Status}: {cardRes.StatusDetail ?? "aguardando processamento"}"
+                    });
+                }
+
+                var gwActor = User.CreateEstablishmentUser(tenant.Id, "Mercado Pago Cartão", $"mp-card@{tenant.Slug}.local", "MpCard!2026", EstablishmentRole.Manager).Value;
+                await ReleaseOrderAfterPaymentConfirmedAsync(
+                    tenant, order, gwActor, $"Cartão MP #{cardRes.PaymentId} aprovado ({label})", cardRes.PaymentId,
+                    tenantRepo, orderSvc, orderRepo, settingRepo, realtimeNotifier, mpService, channelRepo, convRepo, protector, configuration, inboxNotifier, clock, ct);
+
+                return Results.Ok(new
+                {
+                    order.OrderNumber,
+                    isPaymentConfirmed = true,
+                    mpPaymentId = cardRes.PaymentId,
+                    paymentMethod = label,
+                    status = "Pagamento Online Aprovado"
+                });
+            }
+
             if (!order.IsPaymentConfirmed)
             {
                 var actor = operatorUser ?? User.CreateEstablishmentUser(tenant.Id, "Modo Teste Cartão", $"card-teste@{tenant.Slug}.local", "CardPay!2026", EstablishmentRole.Manager).Value;
-                await orderSvc.ConfirmPaymentAsync(actor, order.Id, $"Pagamento online aprovado ({label})", ct);
+                await ReleaseOrderAfterPaymentConfirmedAsync(
+                    tenant, order, actor, $"Pagamento online aprovado ({label})", null,
+                    tenantRepo, orderSvc, orderRepo, settingRepo, realtimeNotifier, mpService, channelRepo, convRepo, protector, configuration, inboxNotifier, clock, ct);
             }
 
             return Results.Ok(new { order.OrderNumber, isPaymentConfirmed = true, paymentMethod = label, status = "Pagamento Online Aprovado" });
@@ -4232,6 +4569,336 @@ public static class PitakoOperationsEndpoints
         })
     };
 
+    private static void MapPaymentGatewayAndPointEndpoints(RouteGroupBuilder v1)
+    {
+        v1.MapPost("/public/webhooks/mercadopago/{slug}", async (
+            string slug,
+            ITenantRepository tenantRepo,
+            ITenantContextSetter setter,
+            IOrderRepository orderRepo,
+            OrderManagementService orderSvc,
+            DiningHallManagementService diningSvc,
+            IDiningTabRepository tabRepo,
+            IDiningTableRepository tableRepo,
+            ICashRegisterRepository regRepo,
+            PdvCashierService pdvSvc,
+            CatalogManagementService catalogSvc,
+            IInventoryOrderDeductionService inventoryDeduction,
+            IWaiterCallRepository callRepo,
+            IOrderRealtimeNotifier realtimeNotifier,
+            IGlobalSettingRepository settingRepo,
+            PitakoMercadoPagoService mpService,
+            IWhatsAppChannelConfigRepository channelRepo,
+            IWhatsAppConversationRepository convRepo,
+            IWhatsAppSecretProtector protector,
+            IConfiguration configuration,
+            IInboxRealtimeNotifier inboxNotifier,
+            IClock clock,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var tenant = await tenantRepo.FindBySlugAsync(slug.Trim().ToLowerInvariant(), ct);
+            if (tenant is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+            if (tenant.Status is TenantStatus.Suspended or TenantStatus.Cancelled)
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Store.Inactive", "Estabelecimento inativo."));
+
+            setter.SetTenant(tenant.Id, TenantResolutionSource.PublicStoreSlug);
+
+            string rawBody;
+            using (var reader = new StreamReader(http.Request.Body, Encoding.UTF8))
+                rawBody = await reader.ReadToEndAsync(ct);
+
+            var headers = http.Request.Headers
+                .ToDictionary(k => k.Key, v => v.Value.ToString(), StringComparer.OrdinalIgnoreCase);
+
+            var res = await mpService.VerifyWebhookAndResolveOrderAsync(tenant, rawBody, headers, ct);
+            if (!res.SignatureValid)
+                return Results.Unauthorized();
+
+            if (!res.AuthoritativeApproved)
+            {
+                return Results.Ok(new
+                {
+                    received = true,
+                    approved = false,
+                    status = res.Status,
+                    paymentId = res.PaymentId
+                });
+            }
+
+            if (res.OrderId.HasValue)
+            {
+                var order = await orderRepo.FindByIdAsync(res.OrderId.Value, ct);
+                if (order is not null && !order.IsPaymentConfirmed)
+                {
+                    var gwActor = User.CreateEstablishmentUser(tenant.Id, "Webhook Mercado Pago", $"mp-wh@{tenant.Slug}.local", "MpWh!2026", EstablishmentRole.Manager).Value;
+                    await ReleaseOrderAfterPaymentConfirmedAsync(
+                        tenant, order, gwActor,
+                        $"Webhook Mercado Pago aprovado #{res.PaymentId} ({res.PaymentMethodId ?? "online"})",
+                        res.PaymentId,
+                        tenantRepo, orderSvc, orderRepo, settingRepo, realtimeNotifier, mpService, channelRepo, convRepo, protector, configuration, inboxNotifier, clock, ct);
+                }
+            }
+            else if (res.TabId.HasValue)
+            {
+                var tab = await tabRepo.FindByIdAsync(res.TabId.Value, ct);
+                if (tab is not null && tab.RemainingBalance.Amount > 0m)
+                {
+                    var gwActor = User.CreateEstablishmentUser(tenant.Id, "Webhook Mercado Pago", $"mp-wh@{tenant.Slug}.local", "MpWh!2026", EstablishmentRole.Manager).Value;
+                    var payAmount = tab.RemainingBalance.Amount;
+                    var payRes = await diningSvc.RegisterTabPaymentAsync(gwActor, tab.Id, payAmount, ct);
+                    if (payRes.IsSuccess)
+                    {
+                        var methodCode = string.Equals(res.PaymentMethodId, "pix", StringComparison.OrdinalIgnoreCase) ? 2 : 4;
+                        await SettleDiningTabEffectsAsync(
+                            payRes.Value, gwActor, payAmount, methodCode, null, null,
+                            tableRepo, regRepo, pdvSvc, catalogSvc, inventoryDeduction, orderRepo, realtimeNotifier, callRepo, settingRepo, clock, ct);
+                    }
+                }
+            }
+
+            return Results.Ok(new
+            {
+                received = true,
+                approved = true,
+                paymentId = res.PaymentId,
+                orderId = res.OrderId,
+                tabId = res.TabId
+            });
+        });
+
+        var point = v1.MapGroup("/payments/point");
+
+        point.MapGet("/devices", async (
+            ApiSecurityGuard guard,
+            PitakoMercadoPagoService mpService,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, ct: ct);
+            if (err is not null) return err;
+            if (!CanOperatePoint(user!))
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Point.Forbidden", "Sem permissão para listar maquininhas Point."));
+
+            var (ok, devices, errorMessage) = await mpService.ListPointDevicesAsync(user!.TenantId!.Value, ct);
+            return ok
+                ? Results.Ok(new { devices })
+                : ApiSecurityGuard.ProblemFromError(Error.Conflict("Point.DevicesError", errorMessage ?? "Falha ao listar maquininhas Point."));
+        });
+
+        point.MapPost("/intent", async (
+            CreatePointIntentReq req,
+            ApiSecurityGuard guard,
+            ITenantRepository tenantRepo,
+            IDiningTabRepository tabRepo,
+            IOrderRepository orderRepo,
+            PitakoMercadoPagoService mpService,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, ct: ct);
+            if (err is not null) return err;
+            if (!CanOperatePoint(user!))
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Point.Forbidden", "Sem permissão para enviar cobrança para maquininha Point."));
+
+            var tenant = await tenantRepo.FindByIdAsync(user!.TenantId!.Value, ct);
+            if (tenant is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+
+            var kind = string.IsNullOrWhiteSpace(req.Kind) ? "pdv" : req.Kind.Trim().ToLowerInvariant();
+            var amount = req.Amount;
+            string? orderNumber = null;
+
+            if (kind == "tab" && req.TabId.HasValue)
+            {
+                var tab = await tabRepo.FindByIdAsync(req.TabId.Value, ct);
+                if (tab is null)
+                    return ApiSecurityGuard.ProblemFromError(Error.NotFound("DiningTab.NotFound", "Comanda não encontrada."));
+                if (tab.RemainingBalance.Amount <= 0m)
+                    return ApiSecurityGuard.ProblemFromError(Error.Conflict("DiningTab.AlreadyPaid", "Comanda já está quitada."));
+                amount = amount > 0m ? Math.Min(amount, tab.RemainingBalance.Amount) : tab.RemainingBalance.Amount;
+            }
+            else if (kind == "order" && req.OrderId.HasValue)
+            {
+                var order = await orderRepo.FindByIdAsync(req.OrderId.Value, ct);
+                if (order is null)
+                    return ApiSecurityGuard.ProblemFromError(Error.NotFound("Order.NotFound", "Pedido não encontrado."));
+                amount = order.TotalAmount.Amount;
+                orderNumber = order.OrderNumber;
+            }
+
+            if (amount <= 0m)
+                return ApiSecurityGuard.ProblemFromError(Error.Validation("Point.InvalidAmount", "Informe um valor maior que zero."));
+
+            var res = await mpService.CreatePointPaymentIntentAsync(
+                tenant,
+                req.DeviceId,
+                amount,
+                req.PaymentType,
+                req.Description,
+                kind,
+                req.OrderId,
+                orderNumber,
+                req.TabId,
+                ct);
+
+            return res.Ok
+                ? Results.Ok(res)
+                : ApiSecurityGuard.ProblemFromError(Error.Conflict("Point.IntentError", res.ErrorMessage ?? "Não foi possível enviar cobrança para maquininha Point."));
+        });
+
+        point.MapGet("/intent/{intentId}", async (
+            string intentId,
+            ApiSecurityGuard guard,
+            ITenantRepository tenantRepo,
+            IOrderRepository orderRepo,
+            OrderManagementService orderSvc,
+            DiningHallManagementService diningSvc,
+            IDiningTabRepository tabRepo,
+            IDiningTableRepository tableRepo,
+            ICashRegisterRepository regRepo,
+            PdvCashierService pdvSvc,
+            CatalogManagementService catalogSvc,
+            IInventoryOrderDeductionService inventoryDeduction,
+            IWaiterCallRepository callRepo,
+            IOrderRealtimeNotifier realtimeNotifier,
+            IGlobalSettingRepository settingRepo,
+            PitakoMercadoPagoService mpService,
+            IWhatsAppChannelConfigRepository channelRepo,
+            IWhatsAppConversationRepository convRepo,
+            IWhatsAppSecretProtector protector,
+            IConfiguration configuration,
+            IInboxRealtimeNotifier inboxNotifier,
+            IClock clock,
+            HttpContext http,
+            CancellationToken ct) =>
+        {
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Establishment, ct: ct);
+            if (err is not null) return err;
+            if (!CanOperatePoint(user!))
+                return ApiSecurityGuard.ProblemFromError(Error.Forbidden("Point.Forbidden", "Sem permissão para consultar maquininha Point."));
+
+            var tenant = await tenantRepo.FindByIdAsync(user!.TenantId!.Value, ct);
+            if (tenant is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Store.NotFound", "Loja não encontrada."));
+
+            var st = await mpService.GetPointPaymentIntentStatusAsync(tenant.Id, intentId, ct);
+            if (!st.Found)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Point.IntentNotFound", st.ErrorMessage ?? "Cobrança Point não encontrada."));
+
+            if (st.IsApproved)
+            {
+                if (st.OrderId.HasValue)
+                {
+                    var order = await orderRepo.FindByIdAsync(st.OrderId.Value, ct);
+                    if (order is not null && !order.IsPaymentConfirmed)
+                    {
+                        await ReleaseOrderAfterPaymentConfirmedAsync(
+                            tenant, order, user, $"Aprovado na Maquininha Point ({st.PaymentType}) #{st.MpPaymentId ?? intentId}", st.MpPaymentId,
+                            tenantRepo, orderSvc, orderRepo, settingRepo, realtimeNotifier, mpService, channelRepo, convRepo, protector, configuration, inboxNotifier, clock, ct);
+                    }
+                }
+                else if (st.TabId.HasValue && st.Amount > 0m)
+                {
+                    var payRes = await diningSvc.RegisterTabPaymentAsync(user, st.TabId.Value, st.Amount, ct);
+                    if (payRes.IsSuccess)
+                    {
+                        var methodCode = st.PaymentType == "debit_card" ? 3 : st.PaymentType == "qr" ? 2 : 4;
+                        await SettleDiningTabEffectsAsync(
+                            payRes.Value, user, st.Amount, methodCode, null, null,
+                            tableRepo, regRepo, pdvSvc, catalogSvc, inventoryDeduction, orderRepo, realtimeNotifier, callRepo, settingRepo, clock, ct);
+                    }
+                }
+            }
+
+            return Results.Ok(st);
+        });
+    }
+
+    private static bool CanOperatePoint(User user) =>
+        user.HasPermission(SystemModules.Pdv, PermissionAction.Create) ||
+        user.HasPermission(SystemModules.Orders, PermissionAction.Edit) ||
+        user.HasPermission(SystemModules.DiningHall, PermissionAction.Edit) ||
+        user.HasPermission(SystemModules.Finance, PermissionAction.Edit) ||
+        user.HasPermission(SystemModules.Tenants, PermissionAction.Edit);
+
+    internal static async Task ReleaseOrderAfterPaymentConfirmedAsync(
+        Tenant tenant,
+        Order order,
+        User actor,
+        string confirmNotes,
+        string? mpPaymentId,
+        ITenantRepository tenantRepo,
+        OrderManagementService orderSvc,
+        IOrderRepository orderRepo,
+        IGlobalSettingRepository settingRepo,
+        IOrderRealtimeNotifier realtimeNotifier,
+        PitakoMercadoPagoService mpService,
+        IWhatsAppChannelConfigRepository channelRepo,
+        IWhatsAppConversationRepository convRepo,
+        IWhatsAppSecretProtector protector,
+        IConfiguration configuration,
+        IInboxRealtimeNotifier inboxNotifier,
+        IClock clock,
+        CancellationToken ct)
+    {
+        var gate = await mpService.GetOrderGateStateAsync(tenant.Id, order.Id, ct);
+        var wasHeld = gate is { AwaitingPayment: true };
+
+        if (!order.IsPaymentConfirmed)
+        {
+            await orderSvc.ConfirmPaymentAsync(actor, order.Id, confirmNotes, ct);
+            order = await orderRepo.FindByIdAsync(order.Id, ct) ?? order;
+        }
+
+        await mpService.ClearOrderAwaitingPaymentAsync(tenant.Id, order.Id, mpPaymentId, ct);
+
+        if (wasHeld)
+        {
+            await realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(
+                order.TenantId,
+                order.Id,
+                order.OrderNumber,
+                order.Channel == OrderChannel.SelfServiceTotem ? "OrderPlaced" : "OrderCreated",
+                order.Status,
+                clock.UtcNow), ct);
+
+            var autoAcceptCfg = await Services.KanbanAutoAcceptHelper.LoadConfigAsync(settingRepo, tenant.Id, ct);
+            if (Services.KanbanAutoAcceptHelper.ApplyIfEnabled(
+                order,
+                autoAcceptCfg,
+                forceAcceptFromBinding: false,
+                actorUserId: actor.Id,
+                sourceLabel: order.Channel.ToString(),
+                utcNow: clock.UtcNow))
+            {
+                await orderRepo.SaveChangesAsync(ct);
+                await realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(
+                    order.TenantId,
+                    order.Id,
+                    order.OrderNumber,
+                    "OrderStatusChanged",
+                    order.Status,
+                    clock.UtcNow), ct);
+            }
+        }
+
+        await PitakoStoreSuiteEndpoints.TryNotifyCustomerOrderUpdateAsync(
+            tenant.Id,
+            order,
+            $"Pagamento confirmado para seu pedido #{order.OrderNumber.TrimStart('#')}! Já estamos cuidando dele para você.",
+            tenantRepo,
+            channelRepo,
+            convRepo,
+            clock.UtcNow,
+            ct,
+            settingRepo,
+            protector,
+            configuration,
+            inboxNotifier);
+    }
+
     private static IResult ToHttp<T>(Result<T> result, int successCode = StatusCodes.Status200OK) =>
         result.IsFailure ? ApiSecurityGuard.ProblemFromError(result.Error) : Results.Json(result.Value, statusCode: successCode);
 
@@ -4339,8 +5006,11 @@ internal static class PitakoPixPayloadGenerator
 public sealed record RegisterTotemReq(string TerminalCode, string DisplayName, TotemFulfillmentChoice DefaultChoice = TotemFulfillmentChoice.CounterPickup, bool RequireCustomerName = false, bool RequireTableOrPagerNumber = false, int IdleTimeoutSeconds = 120);
 public sealed record StartTotemSessionReq(string? TerminalCode = null, TotemFulfillmentChoice? Choice = null, string? CustomerName = null, string? PagerOrTableTag = null);
 public sealed record UpdateTotemFulfillmentReq(TotemFulfillmentChoice Choice);
-public sealed record ConfirmTotemCheckoutReq(TotemPaymentChoice PaymentChoice, string? IdempotencyKey = null, int Installments = 1, string? CardLast4 = null, string? CardBrand = null, string? TestModeToken = null, bool IsTestOrder = false, TotemFulfillmentChoice? FulfillmentChoice = null);
-public sealed record PayOnlineCardPublicReq(string PaymentType, int Installments = 1, string? CardLast4 = null, string? CardBrand = null);
+public sealed record ConfirmTotemCheckoutReq(TotemPaymentChoice PaymentChoice, string? IdempotencyKey = null, int Installments = 1, string? CardLast4 = null, string? CardBrand = null, string? TestModeToken = null, bool IsTestOrder = false, TotemFulfillmentChoice? FulfillmentChoice = null, string? MercadoPagoCardToken = null, string? PaymentMethodId = null, string? PayerEmail = null, string? PayerDocNumber = null);
+public sealed record PayOnlineCardPublicReq(string PaymentType, int Installments = 1, string? CardLast4 = null, string? CardBrand = null, string? MercadoPagoCardToken = null, string? PaymentMethodId = null, string? PayerEmail = null, string? PayerDocNumber = null);
+public sealed record TotemPointIntentReq(string PaymentType = "credit_card");
+public sealed record CreatePointIntentReq(decimal Amount, string PaymentType = "credit_card", string? Kind = "pdv", Guid? OrderId = null, Guid? TabId = null, string? DeviceId = null, string? Description = null);
+public sealed record QrOnlineCardReq(string PaymentType, string MercadoPagoCardToken, string? PaymentMethodId = null, int Installments = 1, int? SplitCount = null, string? PayerEmail = null, string? PayerDocNumber = null);
 
 internal static class PitakoTestModeHelper
 {
