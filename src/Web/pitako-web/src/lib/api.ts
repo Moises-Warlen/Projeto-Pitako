@@ -1,6 +1,13 @@
 export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL?.trim().replace(/[,;\s/]+$/g, "") || "http://localhost:5000";
 
+export function toLocalDateInputValue(d: Date = new Date()): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 export function resolveMediaUrl(url?: string | null): string | null {
   if (!url) return null;
   const trimmed = url.trim();
@@ -8,7 +15,7 @@ export function resolveMediaUrl(url?: string | null): string | null {
   if (trimmed.startsWith("/api/")) return `${API_BASE_URL}${trimmed}`;
   if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return trimmed;
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
-  if (/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[a-z0-9+/=\s]+$/i.test(trimmed)) return trimmed;
+  if (/^data:image\/(?:png|jpeg|jpg|webp|gif|svg\+xml);base64,[a-z0-9+/=\s]+$/i.test(trimmed)) return trimmed;
   return null;
 }
 
@@ -86,6 +93,9 @@ export function clearSession(): void {
   inMemoryRefreshToken = null;
   if (typeof window === "undefined") return;
   window.localStorage.removeItem(SESSION_KEY);
+  void import("./localAgentBridge")
+    .then((m) => m.clearLocalAgentBridgeSecret())
+    .catch(() => {});
 }
 
 export async function refreshAuthSession(): Promise<AuthSession | null> {

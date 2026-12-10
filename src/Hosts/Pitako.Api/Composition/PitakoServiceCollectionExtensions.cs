@@ -101,7 +101,10 @@ public static class PitakoServiceCollectionExtensions
         if (string.IsNullOrWhiteSpace(rawPostgres))
             rawPostgres = Environment.GetEnvironmentVariable("DATABASE_URL");
 
-        var postgresConn = NormalizePostgresConnectionString(rawPostgres);
+        var normalizedPostgres = NormalizePostgresConnectionString(rawPostgres);
+        var postgresConn = string.IsNullOrWhiteSpace(normalizedPostgres)
+            ? normalizedPostgres
+            : AppendNpgsqlPoolDefaults(normalizedPostgres);
 
         var sqliteConn = configuration.GetConnectionString("PitakoSqlite")
             ?? "Data Source=pitako_local.db";
@@ -1100,5 +1103,16 @@ public static class PitakoServiceCollectionExtensions
 
         var trustFlag = sslMode is "VerifyCA" or "VerifyFull" ? string.Empty : "Trust Server Certificate=true;";
         return $"Host={uri.Host};Port={port};Database={database};Username={username};Password={password};SSL Mode={sslMode};{trustFlag}";
+    }
+
+    internal static string AppendNpgsqlPoolDefaults(string conn)
+    {
+        var result = conn.TrimEnd().TrimEnd(';');
+        if (!conn.Contains("Max Pool Size", StringComparison.OrdinalIgnoreCase) &&
+            !conn.Contains("MaxPoolSize", StringComparison.OrdinalIgnoreCase))
+        {
+            result += ";MinPoolSize=0;MaxPoolSize=30;Multiplexing=false";
+        }
+        return result + ";";
     }
 }

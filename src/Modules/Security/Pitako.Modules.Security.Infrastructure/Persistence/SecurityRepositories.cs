@@ -17,7 +17,8 @@ public sealed class EfUserRepository : IUserRepository
         _dbContext.Users
             .Include(u => u.ModulePermissions)
             .Include(u => u.Sessions)
-            .Include(u => u.PasswordResetTokens);
+            .Include(u => u.PasswordResetTokens)
+            .AsSplitQuery();
 
     public Task<User?> FindByEmailAsync(UserScope scope, Guid? tenantId, string normalizedEmail, CancellationToken cancellationToken = default) =>
         AggregateQuery().FirstOrDefaultAsync(

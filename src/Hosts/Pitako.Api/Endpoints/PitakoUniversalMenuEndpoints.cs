@@ -139,7 +139,7 @@ public static class PitakoUniversalMenuEndpoints
 
     private static void MapPublicCartQuoteFreightTrackingEndpoints(RouteGroupBuilder v1)
     {
-        var pub = v1.MapGroup("/public/store/{slug}");
+        var pub = v1.MapGroup("/public/store/{slug}").RequireRateLimiting("public-interactive");
 
         pub.MapPost("/cart/quote", async (
             string slug,

@@ -580,7 +580,90 @@ public sealed class MultiModuleTenantDataLifecycleGateway(
         if (bundle.TenantId != tenantId)
             return Result.Failure(Error.Forbidden("Backup.CrossTenantRestoreForbidden", "Backup não pertence ao estabelecimento ativo."));
 
-        await Task.CompletedTask;
+        if (string.IsNullOrWhiteSpace(bundle.DataPayloadJson))
+            return Result.Failure(Error.Validation("Backup.EmptyPayload", "Arquivo de backup não contém payload JSON válido."));
+
+        try
+        {
+            using var doc = JsonDocument.Parse(bundle.DataPayloadJson);
+            var root = doc.RootElement;
+            if (root.TryGetProperty("tenantId", out var tidProp) &&
+                tidProp.ValueKind == JsonValueKind.String &&
+                Guid.TryParse(tidProp.GetString(), out var payloadTenantId) &&
+                payloadTenantId != tenantId)
+            {
+                return Result.Failure(Error.Forbidden("Backup.CrossTenantRestoreForbidden", "Payload do backup pertence a outro estabelecimento."));
+            }
+
+            if (bundle.IncludesCatalog && root.TryGetProperty("categories", out var catsEl) && catsEl.ValueKind == JsonValueKind.Array)
+            {
+                var existingCats = (await categoryRepo.ListOrderedAsync(cancellationToken))
+                    .ToDictionary(c => c.Name.Trim().ToUpperInvariant(), c => c);
+                var existingById = existingCats.Values.ToDictionary(c => c.Id, c => c);
+                var restoredCatIdMap = new Dictionary<Guid, Guid>();
+
+                foreach (var cEl in catsEl.EnumerateArray())
+                {
+                    var name = cEl.TryGetProperty("Name", out var np) ? np.GetString() : (cEl.TryGetProperty("name", out var np2) ? np2.GetString() : null);
+                    if (string.IsNullOrWhiteSpace(name)) continue;
+                    var order = cEl.TryGetProperty("DisplayOrder", out var dp) && dp.TryGetInt32(out var ord) ? ord : 0;
+                    Guid.TryParse(cEl.TryGetProperty("Id", out var idp) ? idp.GetString() : null, out var srcCatId);
+
+                    var key = name.Trim().ToUpperInvariant();
+                    if ((srcCatId != Guid.Empty && existingById.TryGetValue(srcCatId, out var cat)) ||
+                        existingCats.TryGetValue(key, out cat))
+                    {
+                        if (srcCatId != Guid.Empty) restoredCatIdMap[srcCatId] = cat.Id;
+                        continue;
+                    }
+
+                    var catRes = Category.Create(tenantId, name.Trim(), null, null, order);
+                    if (catRes.IsSuccess)
+                    {
+                        await categoryRepo.AddAsync(catRes.Value, cancellationToken);
+                        existingCats[key] = catRes.Value;
+                        if (srcCatId != Guid.Empty) restoredCatIdMap[srcCatId] = catRes.Value.Id;
+                    }
+                }
+                await categoryRepo.SaveChangesAsync(cancellationToken);
+
+                if (root.TryGetProperty("products", out var prodsEl) && prodsEl.ValueKind == JsonValueKind.Array)
+                {
+                    var existingProds = (await productRepo.ListAllOrderedAsync(cancellationToken))
+                        .ToDictionary(p => p.Name.Trim().ToUpperInvariant(), p => p);
+                    foreach (var pEl in prodsEl.EnumerateArray())
+                    {
+                        var pName = pEl.TryGetProperty("Name", out var np) ? np.GetString() : (pEl.TryGetProperty("name", out var np2) ? np2.GetString() : null);
+                        if (string.IsNullOrWhiteSpace(pName) || existingProds.ContainsKey(pName.Trim().ToUpperInvariant()))
+                            continue;
+
+                        Guid.TryParse(pEl.TryGetProperty("CategoryId", out var cp) ? cp.GetString() : null, out var srcCatId);
+                        var targetCatId = restoredCatIdMap.TryGetValue(srcCatId, out var mappedId)
+                            ? mappedId
+                            : (existingCats.Values.FirstOrDefault()?.Id ?? Guid.Empty);
+                        if (targetCatId == Guid.Empty) continue;
+
+                        var price = pEl.TryGetProperty("Price", out var pp) && pp.TryGetDecimal(out var dec) ? dec : 0m;
+                        var sku = pEl.TryGetProperty("Sku", out var sp) ? sp.GetString() : null;
+                        var moneyRes = Money.Create(Math.Max(0m, price));
+                        if (moneyRes.IsFailure) continue;
+
+                        var prodRes = Product.Create(tenantId, targetCatId, pName.Trim(), moneyRes.Value, null, sku, ProductSaleMode.Unit, false, existingProds.Count + 1);
+                        if (prodRes.IsSuccess)
+                        {
+                            await productRepo.AddAsync(prodRes.Value, cancellationToken);
+                            existingProds[pName.Trim().ToUpperInvariant()] = prodRes.Value;
+                        }
+                    }
+                    await productRepo.SaveChangesAsync(cancellationToken);
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            return Result.Failure(Error.Validation("Backup.InvalidJson", "Payload JSON do backup está corrompido."));
+        }
+
         return Result.Success();
     }
 
@@ -589,11 +672,9 @@ public sealed class MultiModuleTenantDataLifecycleGateway(
         string subjectIdentifier,
         CancellationToken cancellationToken = default)
     {
-        var orders = await orderRepo.ListKanbanActiveAsync(cancellationToken);
+        var orders = await orderRepo.ListBySubjectTrackedAsync(subjectIdentifier, cancellationToken);
         var normalized = subjectIdentifier.Trim();
         var matched = orders
-            .Where(o => string.Equals(o.CustomerIdentifier, normalized, StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(o.CustomerPhone, normalized, StringComparison.OrdinalIgnoreCase))
             .Select(o => new { o.OrderNumber, o.PlacedAtUtc, Total = o.TotalAmount.Amount, o.Status })
             .ToList();
 
@@ -613,13 +694,18 @@ public sealed class MultiModuleTenantDataLifecycleGateway(
         string anonymousToken,
         CancellationToken cancellationToken = default)
     {
-        var orders = await orderRepo.ListKanbanActiveAsync(cancellationToken);
         var normalized = subjectIdentifier.Trim();
-        var affected = orders.Count(o =>
-            string.Equals(o.CustomerIdentifier, normalized, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(o.CustomerPhone, normalized, StringComparison.OrdinalIgnoreCase));
+        var orders = await orderRepo.ListBySubjectTrackedAsync(normalized, cancellationToken);
+        var affected = 0;
+        foreach (var order in orders)
+        {
+            order.AnonymizeCustomerPii(anonymousToken);
+            affected++;
+        }
 
-        await Task.CompletedTask;
+        if (affected > 0)
+            await orderRepo.SaveChangesAsync(cancellationToken);
+
         return Result.Success(affected);
     }
 }

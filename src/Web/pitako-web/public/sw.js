@@ -77,7 +77,9 @@ self.addEventListener("fetch", (event) => {
       .catch(async () => {
         const directMatch = await caches.match(event.request);
         if (directMatch) return directMatch;
-        return caches.match(url.pathname);
+        const pathMatch = await caches.match(url.pathname);
+        if (pathMatch) return pathMatch;
+        return new Response("Offline", { status: 503, headers: { "Content-Type": "text/plain; charset=utf-8" } });
       })
   );
 });

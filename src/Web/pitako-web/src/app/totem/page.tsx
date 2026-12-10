@@ -111,6 +111,10 @@ export default function SelfServiceTotemPage() {
       apiFetch<PublicMenuResponse>(`/api/v1/public/store/${targetSlug}/menu`)
     ]);
 
+    if (storeRes.status === 403 || menuRes.status === 403) {
+      setErrorMsg(storeRes.errorMessage || menuRes.errorMessage || "Estabelecimento suspenso ou inativo no momento.");
+    }
+
     if (storeRes.ok && storeRes.data) {
       if (typeof document !== "undefined") document.title = `${storeRes.data.tradeName} | Totem`;
       setTheme({
@@ -140,16 +144,19 @@ export default function SelfServiceTotemPage() {
     const timer = setInterval(() => {
       setIdleSeconds((s) => {
         if (s <= 1) {
-          if (totemSession && !receipt) {
-            setTotemSession(null);
-          }
+          setTotemSession(null);
+          setReceipt(null);
+          setTotemPointIntentId(null);
+          setTotemPointStatus(null);
+          setCustomerName("");
+          setModalProduct(null);
           return TOTEM_IDLE_SECONDS;
         }
         return s - 1;
       });
     }, 1000);
     return () => clearInterval(timer);
-  }, [totemSession, receipt]);
+  }, []);
 
   async function selectFulfillmentChoice(nextChoice: 1 | 2) {
     setFulfillmentChoice(nextChoice);
@@ -578,22 +585,41 @@ export default function SelfServiceTotemPage() {
                 </div>
 
                 <div className="grid gap-3.5 sm:grid-cols-2">
-                  {visibleProducts.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => setModalProduct(p)}
-                      className="flex items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 text-left shadow-sm transition hover:border-slate-400 hover:shadow-md"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <h3 className="text-base font-extrabold text-slate-900">{p.name}</h3>
-                        {p.description && <p className="mt-0.5 line-clamp-2 text-xs text-slate-500">{p.description}</p>}
-                        <p className="mt-2 font-mono text-sm font-extrabold text-emerald-700">{formatBrl(p.effectivePrice)}</p>
-                        <span className="mt-1 inline-block text-[11px] font-bold text-slate-600">+ Toque para montar</span>
-                      </div>
-                      <ProductMediaFrame src={p.primaryImageUrl} alt={p.name} className="h-20 w-20 shrink-0 rounded-xl" iconSize={24} />
-                    </button>
-                  ))}
+                  {visibleProducts.map((p) => {
+                    const soldOut = p.isInStock === false;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        disabled={soldOut}
+                        onClick={() => {
+                          if (!soldOut) setModalProduct(p);
+                        }}
+                        className={`flex items-center justify-between gap-3 rounded-2xl border p-4 text-left shadow-sm transition ${
+                          soldOut
+                            ? "cursor-not-allowed border-slate-200 bg-slate-100/80 opacity-65"
+                            : "border-slate-200 bg-white hover:border-slate-400 hover:shadow-md"
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-base font-extrabold text-slate-900">{p.name}</h3>
+                            {soldOut && (
+                              <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-extrabold text-rose-800">
+                                Esgotado
+                              </span>
+                            )}
+                          </div>
+                          {p.description && <p className="mt-0.5 line-clamp-2 text-xs text-slate-500">{p.description}</p>}
+                          <p className="mt-2 font-mono text-sm font-extrabold text-emerald-700">{formatBrl(p.effectivePrice)}</p>
+                          <span className="mt-1 inline-block text-[11px] font-bold text-slate-600">
+                            {soldOut ? "Indisponível no momento" : "+ Toque para montar"}
+                          </span>
+                        </div>
+                        <ProductMediaFrame src={p.primaryImageUrl} alt={p.name} className="h-20 w-20 shrink-0 rounded-xl" iconSize={24} />
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 

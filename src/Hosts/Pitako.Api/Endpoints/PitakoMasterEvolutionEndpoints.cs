@@ -767,10 +767,13 @@ internal static class PitakoMasterEvolutionEndpoints
 
             if (!verified.SignatureValid)
             {
+                var baseRejId = string.IsNullOrWhiteSpace(verified.ExternalEventId) ? payloadHash[..24] : verified.ExternalEventId;
+                var uniqueRejId = $"{baseRejId}:rej:{Guid.NewGuid():N}";
+                if (uniqueRejId.Length > 155) uniqueRejId = uniqueRejId[..155];
                 await webhookRepo.AddAsync(new BillingWebhookEvent(
                     Guid.NewGuid(),
                     provider,
-                    string.IsNullOrWhiteSpace(verified.ExternalEventId) ? payloadHash[..24] : verified.ExternalEventId,
+                    uniqueRejId,
                     payloadHash,
                     signatureValid: false,
                     verified.EventType,
@@ -944,7 +947,7 @@ internal static class PitakoMasterEvolutionEndpoints
                 invoiceId = matchedInvId,
                 reactivatedStores
             });
-        });
+        }).RequireRateLimiting("webhook-ingress");
 
         // =========================================================================
         // ETAPA 5 — FINANCEIRO EXCLUSIVO DO SAAS (CR/CP, FLUXO, DRE & AUDITORIA)
@@ -1173,19 +1176,39 @@ internal static class PitakoMasterEvolutionEndpoints
 
             var pStart = res.Value.PeriodStartUtc;
             var pEnd = res.Value.PeriodEndUtc;
-            // Carrega projecao minima e filtra DateTimeOffset em memoria para compatibilidade com SQLite e PostgreSQL.
-            var rawOrders = await ordersDb.Orders
-                .IgnoreQueryFilters()
-                .AsNoTracking()
-                .Select(o => new { o.TenantId, o.CreatedAtUtc, Gross = (double)o.TotalAmount.Amount })
-                .ToListAsync(ct);
+            Dictionary<Guid, (int OrdersCount, double GrossVolume)> aggByTenant;
+            if (ordersDb.Database.IsNpgsql())
+            {
+                var sqlAgg = await ordersDb.Orders
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .Where(o => o.CreatedAtUtc >= pStart && o.CreatedAtUtc < pEnd)
+                    .GroupBy(o => o.TenantId)
+                    .Select(g => new
+                    {
+                        TenantId = g.Key,
+                        OrdersCount = g.Count(),
+                        GrossVolume = g.Sum(x => (double)x.TotalAmount.Amount)
+                    })
+                    .ToListAsync(ct);
+                aggByTenant = sqlAgg.ToDictionary(x => x.TenantId, x => (x.OrdersCount, x.GrossVolume));
+            }
+            else
+            {
+                // SQLite nao traduz DateTimeOffset>= em WHERE; usa projecao minima e agrupa em memoria.
+                var rawOrders = await ordersDb.Orders
+                    .IgnoreQueryFilters()
+                    .AsNoTracking()
+                    .Select(o => new { o.TenantId, o.CreatedAtUtc, Gross = (double)o.TotalAmount.Amount })
+                    .ToListAsync(ct);
 
-            var aggByTenant = rawOrders
-                .Where(o => o.CreatedAtUtc >= pStart && o.CreatedAtUtc < pEnd)
-                .GroupBy(o => o.TenantId)
-                .ToDictionary(
-                    g => g.Key,
-                    g => new { OrdersCount = g.Count(), GrossVolume = g.Sum(x => x.Gross) });
+                aggByTenant = rawOrders
+                    .Where(o => o.CreatedAtUtc >= pStart && o.CreatedAtUtc < pEnd)
+                    .GroupBy(o => o.TenantId)
+                    .ToDictionary(
+                        g => g.Key,
+                        g => (g.Count(), g.Sum(x => x.Gross)));
+            }
             var allUsage = tenants
                 .Where(t => string.IsNullOrWhiteSpace(storeSearch) ||
                     t.TradeName.Contains(storeSearch.Trim(), StringComparison.OrdinalIgnoreCase) ||
@@ -1193,7 +1216,7 @@ internal static class PitakoMasterEvolutionEndpoints
                     t.SegmentCode.Contains(storeSearch.Trim(), StringComparison.OrdinalIgnoreCase))
                 .Select(t =>
                 {
-                    aggByTenant.TryGetValue(t.Id, out var stat);
+                    var hasStat = aggByTenant.TryGetValue(t.Id, out var stat);
                     return new
                     {
                         tenantId = t.Id,
@@ -1201,8 +1224,8 @@ internal static class PitakoMasterEvolutionEndpoints
                         t.Slug,
                         t.SegmentCode,
                         status = t.Status.ToString(),
-                        ordersCount = stat?.OrdersCount ?? 0,
-                        grossOrdersVolume = stat is null ? 0m : decimal.Round((decimal)stat.GrossVolume, 2)
+                        ordersCount = hasStat ? stat.OrdersCount : 0,
+                        grossOrdersVolume = !hasStat ? 0m : decimal.Round((decimal)stat.GrossVolume, 2)
                     };
                 })
                 .OrderByDescending(x => x.ordersCount)

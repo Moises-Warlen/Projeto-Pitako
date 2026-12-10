@@ -1537,7 +1537,7 @@ public static partial class PitakoStoreSuiteEndpoints
             {
                 convLock.Release();
             }
-        });
+        }).RequireRateLimiting("webhook-ingress");
 
         wa.MapPost("/campaigns", async (
             CreateCampaignReq req,
@@ -1681,8 +1681,11 @@ public static partial class PitakoStoreSuiteEndpoints
                 : http.Request.Headers["X-Pitako-Chat-Token"].FirstOrDefault();
 
             var cleanPhone = NormalizeDigits(req.CustomerPhone);
-            if (string.IsNullOrWhiteSpace(cleanPhone))
-                cleanPhone = $"web-{Guid.NewGuid().ToString("N")[..12]}";
+            if (cleanPhone.Length < 8)
+            {
+                var suffixDigits = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString();
+                cleanPhone = string.IsNullOrWhiteSpace(cleanPhone) ? $"web{suffixDigits}" : $"web{cleanPhone}{suffixDigits[^8..]}";
+            }
 
             var channels = await channelRepo.ListAllAsync(ct);
             var channel = channels.FirstOrDefault();
@@ -1765,6 +1768,8 @@ public static partial class PitakoStoreSuiteEndpoints
             if (conv is null)
             {
                 var st = WhatsAppConversation.Start(tenant.Id, channel.Id, cleanPhone, string.IsNullOrWhiteSpace(req.CustomerName) ? "Cliente Vitrine" : req.CustomerName.Trim(), clock.UtcNow);
+                if (st.IsFailure)
+                    return ApiSecurityGuard.ProblemFromError(st.Error);
                 conv = st.Value;
                 await convRepo.AddAsync(conv, ct);
             }

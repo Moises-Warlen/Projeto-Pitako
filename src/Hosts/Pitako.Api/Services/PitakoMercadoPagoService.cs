@@ -462,9 +462,10 @@ public sealed class PitakoMercadoPagoService(
 
         try
         {
+            var tokenDigest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(cleanToken)))[..12].ToLowerInvariant();
             using var req = new HttpRequestMessage(HttpMethod.Post, "https://api.mercadopago.com/v1/payments");
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cfg.AccessToken);
-            req.Headers.TryAddWithoutValidation("X-Idempotency-Key", $"ptk-card-{order.Id:N}-{clock.UtcNow.ToUnixTimeSeconds()}");
+            req.Headers.TryAddWithoutValidation("X-Idempotency-Key", $"ptk-card-{order.Id:N}-{tokenDigest}");
             req.Content = JsonContent.Create(body);
 
             using var resp = await transport.SendAsync(req, ct);
@@ -537,8 +538,8 @@ public sealed class PitakoMercadoPagoService(
             return new MpWebhookResolution(false, false, false, null, null, null, null, "malformed_json", null, "JSON do webhook inválido.");
         }
 
-        if (string.IsNullOrWhiteSpace(paymentId))
-            return new MpWebhookResolution(true, false, false, null, null, null, null, "ignored", null, "Webhook sem data.id de pagamento.");
+        if (string.IsNullOrWhiteSpace(paymentId) || !IsSafePaymentIdentifier(paymentId))
+            return new MpWebhookResolution(true, false, false, null, null, null, null, "ignored", null, "Webhook sem data.id de pagamento válido.");
 
         // Reconsulta obrigatória na API oficial do Mercado Pago para confirmar status real e evitar spoofing
         var query = await QueryPaymentAsync(cfg.AccessToken, paymentId, ct);
@@ -909,5 +910,17 @@ public sealed class PitakoMercadoPagoService(
         if (tEmail.Contains('@', StringComparison.Ordinal) && tEmail.Contains('.', StringComparison.Ordinal))
             return tEmail;
         return "pagamentos@pitako.app";
+    }
+
+    private static bool IsSafePaymentIdentifier(string value)
+    {
+        var v = value.Trim();
+        if (v.Length is < 3 or > 64) return false;
+        foreach (var ch in v)
+        {
+            if (!char.IsAsciiLetterOrDigit(ch) && ch != '-' && ch != '_')
+                return false;
+        }
+        return true;
     }
 }

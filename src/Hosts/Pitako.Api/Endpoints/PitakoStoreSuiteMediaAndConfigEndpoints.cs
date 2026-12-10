@@ -120,12 +120,24 @@ public static partial class PitakoStoreSuiteEndpoints
             if (parts.Length < 2 || !int.TryParse(parts[1], out var chunkCount) || chunkCount <= 0)
                 return Results.NotFound();
 
+            var prefix = $"media:{cleanId}:c";
+            var chunkRecords = await settingRepo.ListByPrefixAsync(prefix, ct);
+            var indexedChunks = new Dictionary<int, string>(chunkRecords.Count);
+            foreach (var rec in chunkRecords)
+            {
+                if (rec.Key.StartsWith(prefix, StringComparison.Ordinal) &&
+                    int.TryParse(rec.Key[prefix.Length..], out var idx))
+                {
+                    indexedChunks[idx] = rec.Value;
+                }
+            }
+
             var sb = new StringBuilder();
             for (var i = 0; i < chunkCount; i++)
             {
-                var c = await settingRepo.FindByKeyAsync($"media:{cleanId}:c{i}", ct);
-                if (c is null) return Results.NotFound();
-                sb.Append(c.Value);
+                if (!indexedChunks.TryGetValue(i, out var val))
+                    return Results.NotFound();
+                sb.Append(val);
             }
 
             try
@@ -142,7 +154,7 @@ public static partial class PitakoStoreSuiteEndpoints
             {
                 return Results.NotFound();
             }
-        });
+        }).RequireRateLimiting("public-interactive");
 
         v1.MapGet("/public/segment-art/{segment}/{key}", (string segment, string key, HttpContext http) =>
         {
@@ -151,7 +163,7 @@ public static partial class PitakoStoreSuiteEndpoints
             http.Response.Headers["X-Content-Type-Options"] = "nosniff";
             http.Response.Headers["Content-Security-Policy"] = "default-src 'none'; sandbox";
             return Results.Content(svg, "image/svg+xml", Encoding.UTF8);
-        });
+        }).RequireRateLimiting("public-interactive");
     }
 
     private static void MapProductFullConfigAndQrPayEndpoints(RouteGroupBuilder v1)
@@ -445,7 +457,7 @@ public static partial class PitakoStoreSuiteEndpoints
                         {
                             var pkgPrice = decimal.Round(row.UnitPriceAmount.Value * Math.Max(1m, sup.ContentQuantityPerPackage), 2, MidpointRounding.ToEven);
                             if (Math.Abs(sup.PurchasePrice.Amount - pkgPrice) > 0.01m)
-                                await invSvc.UpdateSupplyPriceAsync(user, supplyId, pkgPrice, sup.SupplierName, "Ajuste na ficha técnica", ct);
+                                await invSvc.UpdateSupplyPriceAsync(user!, supplyId, pkgPrice, sup.SupplierName, "Ajuste na ficha técnica", ct);
                         }
                     }
                 }
@@ -454,7 +466,7 @@ public static partial class PitakoStoreSuiteEndpoints
                     var uCode = string.IsNullOrWhiteSpace(row.UnitCode) ? "g" : row.UnitCode.Trim().ToLowerInvariant();
                     var unitPrice = Math.Max(0.001m, row.UnitPriceAmount ?? 0.05m);
                     var created = await invSvc.CreateSupplyItemAsync(
-                        user,
+                        user!,
                         row.NewSupplyName.Trim(),
                         decimal.Round(unitPrice * 1000m, 2, MidpointRounding.ToEven),
                         1m,
@@ -646,7 +658,7 @@ public static partial class PitakoStoreSuiteEndpoints
                     ? "Pagamento confirmado e comanda da mesa quitada!"
                     : $"Parcela de R$ {amountToPay:0.00} registrada. Saldo restante: R$ {payRes.Value.RemainingBalance.Amount:0.00}."
             });
-        });
+        }).RequireRateLimiting("public-interactive");
 
         v1.MapPost("/public/qr/{slug}/{token}/point/intent", async (
             string slug,
@@ -698,7 +710,7 @@ public static partial class PitakoStoreSuiteEndpoints
             return intentRes.Ok
                 ? Results.Ok(intentRes)
                 : ApiSecurityGuard.ProblemFromError(Error.Conflict("Point.Unavailable", intentRes.ErrorMessage ?? "Não foi possível enviar cobrança para a maquininha Point."));
-        });
+        }).RequireRateLimiting("public-interactive");
 
         v1.MapGet("/public/qr/{slug}/{token}/point/intent/{intentId}", async (
             string slug,
@@ -743,7 +755,7 @@ public static partial class PitakoStoreSuiteEndpoints
             }
 
             return Results.Ok(st);
-        });
+        }).RequireRateLimiting("public-interactive");
 
         v1.MapPost("/security/audit-logs/clear", async (
             ApiSecurityGuard guard,

@@ -276,9 +276,10 @@ export function ProductCustomizationModal({
           : m.selectedTotal + delta;
 
       if (rule.maxSelections > 0 && projectedCount > rule.maxSelections) {
+        const limitLabel = rule.freeAllowance > 0 ? rule.freeAllowance : rule.maxSelections;
         setErrorMsg(
           monteInclusosLock
-            ? `"${group.name}" permite no máximo 3 opções sem custo adicional.`
+            ? `"${group.name}" permite no máximo ${limitLabel} opções sem custo adicional.`
             : `"${group.name}" permite no máximo ${rule.maxSelections} escolha(s) neste tamanho.`
         );
         return;
@@ -521,7 +522,9 @@ export function ProductCustomizationModal({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="text-sm font-extrabold text-slate-900">
-                        {group.name}: {monteInclusosLock ? usedCount : m.selectedTotal} de {rule.freeAllowance > 0 ? rule.freeAllowance : rule.maxSelections}
+                        {rule.freeAllowance > 0 || rule.maxSelections > 0
+                          ? `${group.name}: ${monteInclusosLock ? usedCount : m.selectedTotal} de ${rule.freeAllowance > 0 ? rule.freeAllowance : rule.maxSelections}`
+                          : `${group.name}: ${monteInclusosLock ? usedCount : m.selectedTotal} selecionado(s)`}
                       </h3>
                       <p className="text-xs text-slate-500">
                         {rule.freeAllowance > 0

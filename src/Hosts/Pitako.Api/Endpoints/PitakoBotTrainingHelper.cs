@@ -954,11 +954,11 @@ internal static class PitakoBotTrainingHelper
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            return new EvolutionConnectOutcome(false, null, null, null, false, $"A Bridge ({bridgeUrl}) demorou mais de 75s para responder (hibernando no Render). Abra {bridgeUrl} no navegador para acordar ou aguarde 30s e clique em 'Conectar via QR Code' novamente.");
+            return new EvolutionConnectOutcome(false, null, null, null, false, "A Evolution API demorou mais de 75s para responder. Aguarde 30s e clique em 'Conectar via QR Code' novamente.");
         }
-        catch (Exception ex)
+        catch
         {
-            return new EvolutionConnectOutcome(false, null, null, null, false, $"Não foi possível conectar na Bridge ({bridgeUrl}): {ex.Message}");
+            return new EvolutionConnectOutcome(false, null, null, null, false, "Não foi possível comunicar com o servidor da Bridge WhatsApp no momento.");
         }
     }
 
@@ -1701,8 +1701,15 @@ internal static class PitakoBotTrainingHelper
                         return (false, null, $"{primary.DisplayName} ({(int)res.StatusCode})");
                     }
                     using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));
-                    var text = doc.RootElement.GetProperty("content")[0].GetProperty("text").GetString();
-                    return (!string.IsNullOrWhiteSpace(text), text, $"{primary.DisplayName} ({modelId})");
+                    if (doc.RootElement.TryGetProperty("content", out var contArr) &&
+                        contArr.ValueKind == JsonValueKind.Array &&
+                        contArr.GetArrayLength() > 0 &&
+                        contArr[0].TryGetProperty("text", out var txtProp))
+                    {
+                        var text = txtProp.GetString();
+                        if (!string.IsNullOrWhiteSpace(text))
+                            return (true, text, $"{primary.DisplayName} ({modelId})");
+                    }
                 }
                 return (false, null, $"{primary.DisplayName} (Erro)");
             }
@@ -1739,8 +1746,16 @@ internal static class PitakoBotTrainingHelper
                         }
 
                         using var doc = JsonDocument.Parse(await res.Content.ReadAsStringAsync(ct));
-                        var text = doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString();
-                        return (!string.IsNullOrWhiteSpace(text), text, $"{spec.DisplayName} ({modelId})");
+                        if (doc.RootElement.TryGetProperty("choices", out var choicesArr) &&
+                            choicesArr.ValueKind == JsonValueKind.Array &&
+                            choicesArr.GetArrayLength() > 0 &&
+                            choicesArr[0].TryGetProperty("message", out var msgObj) &&
+                            msgObj.TryGetProperty("content", out var msgCont))
+                        {
+                            var text = msgCont.GetString();
+                            if (!string.IsNullOrWhiteSpace(text))
+                                return (true, text, $"{spec.DisplayName} ({modelId})");
+                        }
                     }
                 }
                 return (false, null, $"{primary.DisplayName} (Erro)");
@@ -1794,9 +1809,16 @@ internal static class PitakoBotTrainingHelper
                             }
 
                             using var doc = JsonDocument.Parse(await activeRes.Content.ReadAsStringAsync(ct));
-                            if (doc.RootElement.TryGetProperty("candidates", out var cands) && cands.GetArrayLength() > 0)
+                            if (doc.RootElement.TryGetProperty("candidates", out var cands) &&
+                                cands.ValueKind == JsonValueKind.Array &&
+                                cands.GetArrayLength() > 0 &&
+                                cands[0].TryGetProperty("content", out var contEl) &&
+                                contEl.TryGetProperty("parts", out var partsEl) &&
+                                partsEl.ValueKind == JsonValueKind.Array &&
+                                partsEl.GetArrayLength() > 0 &&
+                                partsEl[0].TryGetProperty("text", out var gemTxt))
                             {
-                                var text = cands[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString();
+                                var text = gemTxt.GetString();
                                 if (!string.IsNullOrWhiteSpace(text))
                                     return (true, text, $"Google Gemini ({modelId})");
                             }

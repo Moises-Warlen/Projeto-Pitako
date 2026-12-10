@@ -227,9 +227,13 @@ public static class EscPosPrinterDispatcher
         if (installed.Count == 0)
             return new DispatchPrintResult(false, "Nenhuma impressora instalada encontrada no Windows.");
 
-        var resolvedName = installed.FirstOrDefault(p => p.Equals(printerNameOrAlias, StringComparison.OrdinalIgnoreCase))
-            ?? installed.FirstOrDefault(p => p.Contains(printerNameOrAlias, StringComparison.OrdinalIgnoreCase))
-            ?? (printerNameOrAlias.StartsWith("USB", StringComparison.OrdinalIgnoreCase) && installed.Count == 1 ? installed[0] : null);
+        var target = (printerNameOrAlias ?? string.Empty).Trim();
+        var resolvedName = string.IsNullOrWhiteSpace(target)
+            ? (installed.Count == 1 ? installed[0] : null)
+            : installed.FirstOrDefault(p => p.Equals(target, StringComparison.OrdinalIgnoreCase))
+              ?? installed.FirstOrDefault(p => p.StartsWith(target, StringComparison.OrdinalIgnoreCase))
+              ?? installed.FirstOrDefault(p => p.Contains(target, StringComparison.OrdinalIgnoreCase))
+              ?? (target.StartsWith("USB", StringComparison.OrdinalIgnoreCase) && installed.Count == 1 ? installed[0] : null);
 
         if (string.IsNullOrWhiteSpace(resolvedName))
         {

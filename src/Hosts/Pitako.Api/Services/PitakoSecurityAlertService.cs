@@ -479,6 +479,17 @@ public sealed partial class PitakoSecurityAlertService(
                 {
                     continue;
                 }
+                if (_cooldownTracker.Count > 2000)
+                {
+                    var cutoff = now.AddHours(-2);
+                    foreach (var kv in _cooldownTracker)
+                    {
+                        if (kv.Value < cutoff || _cooldownTracker.Count > 2500)
+                            _cooldownTracker.TryRemove(kv.Key, out _);
+                        if (_cooldownTracker.Count <= 1000)
+                            break;
+                    }
+                }
                 _cooldownTracker[cdKey] = now;
             }
 
@@ -543,8 +554,9 @@ public sealed partial class PitakoSecurityAlertService(
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Erro ao enviar alerta no Telegram para chat {ChatId}.", chatId);
-            return (false, ex.Message);
+            var safeMsg = ex.Message.Replace(botToken, "***BOT_TOKEN***", StringComparison.Ordinal);
+            logger.LogWarning("Erro ao enviar alerta no Telegram para chat {ChatId}: {Message}", chatId, safeMsg);
+            return (false, safeMsg);
         }
     }
 

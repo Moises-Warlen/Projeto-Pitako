@@ -968,6 +968,7 @@ export function AdminOperationalSettingsPanel({
   const [autoOpenCashDrawerOnCash, setAutoOpenCashDrawerOnCash] = useState(true);
   const [waGatewayUrl, setWaGatewayUrl] = useState("");
   const [waGatewayToken, setWaGatewayToken] = useState("");
+  const [waGatewayTokenMasked, setWaGatewayTokenMasked] = useState<string | null>(null);
 
   // Política oficial de Delivery & Frete (/api/v1/delivery/policy)
   const [policyId, setPolicyId] = useState<string | null>(null);
@@ -1097,7 +1098,8 @@ export function AdminOperationalSettingsPanel({
       setRequirePaymentBeforeKitchen(d.requirePaymentBeforeKitchenForOnlineOrders !== false);
       setAutoOpenCashDrawerOnCash(d.autoOpenCashDrawerOnCashPayment !== false);
       setWaGatewayUrl(d.whatsappGatewayUrl || "");
-      if (d.whatsappGatewayTokenMasked) setWaGatewayToken(d.whatsappGatewayTokenMasked);
+      setWaGatewayTokenMasked(d.whatsappGatewayTokenMasked || null);
+      setWaGatewayToken("");
     });
   }, [token]);
 
@@ -1127,7 +1129,7 @@ export function AdminOperationalSettingsPanel({
           requirePaymentBeforeKitchenForOnlineOrders: requirePaymentBeforeKitchen,
           autoOpenCashDrawerOnCashPayment: autoOpenCashDrawerOnCash,
           whatsappGatewayUrl: waGatewayUrl || null,
-          whatsappGatewayToken: waGatewayToken || null,
+          whatsappGatewayToken: waGatewayToken.trim() && !waGatewayToken.includes("*") ? waGatewayToken.trim() : null,
           autoAcceptKanbanOrders,
           autoAcceptIncludeMarketplaces,
           autoAcceptTargetStatus,
@@ -1139,6 +1141,7 @@ export function AdminOperationalSettingsPanel({
     if (res.ok) {
       setMpToken("");
       setMpWebhookSecret("");
+      setWaGatewayToken("");
       onNotify("Configurações da loja, pagamentos, Point, gaveta e gateways salvas com sucesso!");
       await onReload();
     } else onNotify(res.errorMessage || "Erro ao salvar configurações.");
@@ -1584,7 +1587,11 @@ export function AdminOperationalSettingsPanel({
                 autoComplete="off"
                 value={waGatewayToken}
                 onChange={(e) => setWaGatewayToken(e.target.value)}
-                placeholder="Token ou Chave do Gateway"
+                placeholder={
+                  waGatewayTokenMasked
+                    ? `Atual: ${waGatewayTokenMasked} (deixe vazio p/ manter)`
+                    : "Token ou Chave do Gateway"
+                }
                 className="mt-1 w-full rounded-xl border border-slate-200 px-3 py-2 font-mono"
               />
             </div>

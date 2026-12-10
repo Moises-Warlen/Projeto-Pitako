@@ -564,9 +564,16 @@ public static class PitakoWhatsAppMediaAndSecurityHelper
                             }
 
                             using var doc = JsonDocument.Parse(await activeResp.Content.ReadAsStringAsync(ct));
-                            if (doc.RootElement.TryGetProperty("candidates", out var cands) && cands.GetArrayLength() > 0)
+                            if (doc.RootElement.TryGetProperty("candidates", out var cands) &&
+                                cands.ValueKind == JsonValueKind.Array &&
+                                cands.GetArrayLength() > 0 &&
+                                cands[0].TryGetProperty("content", out var contentEl) &&
+                                contentEl.TryGetProperty("parts", out var partsEl) &&
+                                partsEl.ValueKind == JsonValueKind.Array &&
+                                partsEl.GetArrayLength() > 0 &&
+                                partsEl[0].TryGetProperty("text", out var textEl))
                             {
-                                var transcript = cands[0].GetProperty("content").GetProperty("parts")[0].GetProperty("text").GetString();
+                                var transcript = textEl.GetString();
                                 if (!string.IsNullOrWhiteSpace(transcript))
                                 {
                                     var (pt, ctok) = ExtractGeminiUsageTokens(doc.RootElement);
@@ -682,19 +689,20 @@ public static class PitakoWhatsAppMediaAndSecurityHelper
         var cleanKey = apiKey.Trim();
         return IsVertexExpressKey(cleanKey)
             ? $"https://aiplatform.googleapis.com/v1/publishers/google/models/{modelId}:generateContent?key={Uri.EscapeDataString(cleanKey)}"
-            : $"https://generativelanguage.googleapis.com/v1beta/models/{modelId}:generateContent?key={Uri.EscapeDataString(cleanKey)}";
+            : $"https://generativelanguage.googleapis.com/v1beta/models/{modelId}:generateContent";
     }
 
     internal static string[] BuildGeminiGenerateContentUrls(string apiKey, string modelId)
     {
         var cleanKey = apiKey.Trim();
-        var aiStudioUrl = $"https://generativelanguage.googleapis.com/v1beta/models/{modelId}:generateContent?key={Uri.EscapeDataString(cleanKey)}";
+        var aiStudioHeaderUrl = $"https://generativelanguage.googleapis.com/v1beta/models/{modelId}:generateContent";
         if (IsVertexExpressKey(cleanKey))
         {
+            var aiStudioFallbackUrl = $"https://generativelanguage.googleapis.com/v1beta/models/{modelId}:generateContent?key={Uri.EscapeDataString(cleanKey)}";
             var vertexExpressUrl = $"https://aiplatform.googleapis.com/v1/publishers/google/models/{modelId}:generateContent?key={Uri.EscapeDataString(cleanKey)}";
-            return [vertexExpressUrl, aiStudioUrl];
+            return [vertexExpressUrl, aiStudioFallbackUrl];
         }
-        return [aiStudioUrl];
+        return [aiStudioHeaderUrl];
     }
 
     internal static HttpRequestMessage CreateGeminiPostRequest(string url, string apiKey, string jsonPayload)

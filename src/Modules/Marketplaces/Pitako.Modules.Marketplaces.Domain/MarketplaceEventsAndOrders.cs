@@ -123,16 +123,27 @@ public sealed class MarketplaceInboundEvent : TenantScopedAggregateRoot
         if (string.IsNullOrWhiteSpace(externalMerchantId))
             return Result.Failure<MarketplaceInboundEvent>(Error.Validation("Marketplace.ExternalMerchantRequired", "ExternalMerchantId é obrigatório."));
 
+        var safeRaw = string.IsNullOrWhiteSpace(rawPayloadJson) ? "{}" : rawPayloadJson;
+        if (safeRaw.Length > 16000) safeRaw = safeRaw[..16000];
+        var safeEventId = externalEventId.Trim();
+        if (safeEventId.Length > 120) safeEventId = safeEventId[..120];
+        var safeOrderId = string.IsNullOrWhiteSpace(externalOrderId) ? safeEventId : externalOrderId.Trim();
+        if (safeOrderId.Length > 120) safeOrderId = safeOrderId[..120];
+        var safeMerchantId = externalMerchantId.Trim();
+        if (safeMerchantId.Length > 120) safeMerchantId = safeMerchantId[..120];
+        var safeEventType = string.IsNullOrWhiteSpace(eventType) ? "ORDER_EVENT" : eventType.Trim().ToUpperInvariant();
+        if (safeEventType.Length > 80) safeEventType = safeEventType[..80];
+
         return Result.Success(new MarketplaceInboundEvent(
             Guid.NewGuid(),
             tenantId,
             provider,
             storeBindingId == Guid.Empty ? null : storeBindingId,
-            externalEventId.Trim(),
-            string.IsNullOrWhiteSpace(externalOrderId) ? externalEventId.Trim() : externalOrderId.Trim(),
-            externalMerchantId.Trim(),
-            string.IsNullOrWhiteSpace(eventType) ? "ORDER_EVENT" : eventType.Trim().ToUpperInvariant(),
-            string.IsNullOrWhiteSpace(rawPayloadJson) ? "{}" : rawPayloadJson,
+            safeEventId,
+            safeOrderId,
+            safeMerchantId,
+            safeEventType,
+            safeRaw,
             signatureVerified,
             receivedAtUtc));
     }
@@ -143,10 +154,15 @@ public sealed class MarketplaceInboundEvent : TenantScopedAggregateRoot
         DateTimeOffset processedAtUtc)
     {
         ArgumentNullException.ThrowIfNull(payload);
-        NormalizedCustomerName = payload.CustomerName;
+        var custName = string.IsNullOrWhiteSpace(payload.CustomerName) ? null : payload.CustomerName.Trim();
+        if (custName is { Length: > 160 }) custName = custName[..160];
+        var safeItemsJson = string.IsNullOrWhiteSpace(serializedItemsJson) ? "[]" : serializedItemsJson;
+        if (safeItemsJson.Length > 12000) safeItemsJson = safeItemsJson[..12000];
+
+        NormalizedCustomerName = custName;
         NormalizedFulfillment = payload.FulfillmentKind;
         NormalizedTotal = Money.Create(Math.Max(0m, payload.TotalAmount)).Value;
-        NormalizedItemsJson = string.IsNullOrWhiteSpace(serializedItemsJson) ? "[]" : serializedItemsJson;
+        NormalizedItemsJson = safeItemsJson;
         SyncStatus = MarketplaceOrderSyncStatus.Normalized;
         FailureReason = null;
         ProcessedAtUtc = processedAtUtc;

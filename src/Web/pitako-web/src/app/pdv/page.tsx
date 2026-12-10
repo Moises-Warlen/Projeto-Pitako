@@ -435,9 +435,16 @@ export default function PdvPage() {
   } | null>(null);
 
   // Sales History state
+  const localTodayYmd = () => {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  };
   const [periodPreset, setPeriodPreset] = useState<"today" | "this_week" | "this_month" | "previous_month" | "custom">("today");
-  const [customStartDate, setCustomStartDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [customEndDate, setCustomEndDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [customStartDate, setCustomStartDate] = useState(() => localTodayYmd());
+  const [customEndDate, setCustomEndDate] = useState(() => localTodayYmd());
   const [historySearch, setHistorySearch] = useState("");
   const [filterCustomer, setFilterCustomer] = useState("all");
   const [filterCpf, setFilterCpf] = useState("");
@@ -802,7 +809,7 @@ export default function PdvPage() {
   );
 
   function handleResetHistoryFilters() {
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = localTodayYmd();
     setPeriodPreset("today");
     setCustomStartDate(todayStr);
     setCustomEndDate(todayStr);
@@ -1074,17 +1081,21 @@ export default function PdvPage() {
         setMsg({ type: "info", text: fresh.message });
         return;
       }
+      if (!p) {
+        setMsg({ type: "err", text: "Selecione um produto por kg antes de capturar o peso da balança." });
+        return;
+      }
       const tare = fresh.defaultTareGrams || 0;
       const netKg = Math.max(0.001, (fresh.weightGrams - tare) / 1000);
-      const unitKgPrice = p ? resolveProductDisplay(p).displayPrice : 64.9;
+      const unitKgPrice = resolveProductDisplay(p).displayPrice;
       const lineTotal = Number((netKg * unitKgPrice).toFixed(2));
-      const label = p ? p.name : "Produto Pesado (Balança)";
+      const label = p.name;
       setBasket((prev) => [
         ...prev,
         {
           id: `scale-${Date.now()}`,
-          productId: p?.id,
-          imgSrc: p ? resolveMediaUrl(p.primaryImageUrl) : null,
+          productId: p.id,
+          imgSrc: resolveMediaUrl(p.primaryImageUrl),
           title: label,
           detail: `${netKg.toFixed(3)} kg · Balança automática (tara ${tare}g)`,
           quantity: 1,
@@ -1348,7 +1359,7 @@ export default function PdvPage() {
     const discount = receipt ? receipt.discountAmount : discountVal;
     const net = receipt ? receipt.netTotalAmount : basketNet;
     const mode: number = receipt?.fulfillmentMode ?? fulfillmentMode;
-    const modeText = mode === 2 ? "=== PREPARAR PARA VIAGEM ===" : mode === 1 ? "=== CONSUMIR NO LOCAL ===" : "";
+    const modeText = mode === 2 ? "=== PREPARAR PARA VIAGEM ===" : mode === 3 ? "=== CONSUMIR NO LOCAL ===" : "";
     const out: string[] = [
       storeHeaderName.toUpperCase(),
       `CNPJ: ${branding?.cnpj || "Nao informado"}`,
@@ -1924,7 +1935,7 @@ export default function PdvPage() {
 
   shortcutActionsRef.current.printFirst = () => {
     if (lastReceipt || basket.length > 0) {
-      window.print();
+      void tryPrintReceiptViaLocalAgentOrBrowser(lastReceipt);
     } else {
       setMsg({ type: "info", text: "Monte uma venda ou emita um cupom para imprimir a 1ª via." });
     }
@@ -3441,24 +3452,30 @@ export default function PdvPage() {
                     >
                       <ChevronLeft className="h-3.5 w-3.5" />
                     </button>
-                    {Array.from({ length: Math.min(5, historyData?.totalPages ?? 1) }, (_, idx) => {
-                      const pNum = idx + 1;
-                      const active = (historyData?.page ?? 1) === pNum;
-                      return (
-                        <button
-                          key={pNum}
-                          type="button"
-                          onClick={() => setHistoryPage(pNum)}
-                          className={`h-7 min-w-[28px] rounded-lg px-2 font-bold ${
-                            active
-                              ? "bg-violet-700 text-white"
-                              : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
-                          }`}
-                        >
-                          {pNum}
-                        </button>
-                      );
-                    })}
+                    {(() => {
+                      const totalP = historyData?.totalPages ?? 1;
+                      const curP = historyData?.page ?? 1;
+                      const count = Math.min(5, totalP);
+                      const startP = Math.max(1, Math.min(curP - 2, totalP - count + 1));
+                      return Array.from({ length: count }, (_, idx) => {
+                        const pNum = startP + idx;
+                        const active = curP === pNum;
+                        return (
+                          <button
+                            key={pNum}
+                            type="button"
+                            onClick={() => setHistoryPage(pNum)}
+                            className={`h-7 min-w-[28px] rounded-lg px-2 font-bold ${
+                              active
+                                ? "bg-violet-700 text-white"
+                                : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                            }`}
+                          >
+                            {pNum}
+                          </button>
+                        );
+                      });
+                    })()}
                     <button
                       type="button"
                       disabled={(historyData?.page ?? 1) >= (historyData?.totalPages ?? 1)}
@@ -3690,8 +3707,9 @@ export default function PdvPage() {
                     <button
                       type="button"
                       onClick={() => {
-                        setLastReceipt(buildReceiptFromHistory(selectedSale));
-                        setTimeout(() => window.print(), 120);
+                        const built = buildReceiptFromHistory(selectedSale);
+                        setLastReceipt(built);
+                        void tryPrintReceiptViaLocalAgentOrBrowser(built);
                       }}
                       className="inline-flex flex-1 whitespace-nowrap items-center justify-center gap-1 rounded-xl bg-violet-700 px-2.5 py-2 font-bold text-white shadow-xs hover:bg-violet-800"
                     >
@@ -3745,9 +3763,10 @@ export default function PdvPage() {
               <button
                 type="button"
                 onClick={() => {
-                  setLastReceipt(receiptModalSale);
+                  const targetReceipt = receiptModalSale;
+                  setLastReceipt(targetReceipt);
                   setReceiptModalSale(null);
-                  setTimeout(() => window.print(), 120);
+                  void tryPrintReceiptViaLocalAgentOrBrowser(targetReceipt);
                 }}
                 className="flex-1 rounded-xl bg-violet-700 py-2.5 text-xs font-bold text-white hover:bg-violet-800"
               >

@@ -15,7 +15,7 @@ import {
   ShieldCheck,
   Webhook
 } from "lucide-react";
-import { apiFetch, loadSession } from "@/lib/api";
+import { apiFetch, loadSession, toLocalDateInputValue } from "@/lib/api";
 
 export interface MasterCustomerOption {
   id: string;
@@ -134,8 +134,8 @@ export function MasterBillingTab({
 
   // Emissão manual
   const [issueCustomerId, setIssueCustomerId] = useState("");
-  const [issuePeriod, setIssuePeriod] = useState(() => new Date().toISOString().slice(0, 7));
-  const [issueDueDate, setIssueDueDate] = useState(() => new Date(Date.now() + 10 * 86400000).toISOString().slice(0, 10));
+  const [issuePeriod, setIssuePeriod] = useState(() => toLocalDateInputValue().slice(0, 7));
+  const [issueDueDate, setIssueDueDate] = useState(() => toLocalDateInputValue(new Date(Date.now() + 10 * 86400000)));
 
   // Gateway config
   const [gwProvider, setGwProvider] = useState("ManualPix");

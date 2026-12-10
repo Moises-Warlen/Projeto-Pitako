@@ -229,6 +229,20 @@ internal static class DeliveryGeocodingHelper
     public const string GlobalGoogleMapsMaskedSetting = "maps:google:apikey_masked";
     public const string GlobalGoogleMapsProviderSetting = "maps:geocoding:provider";
 
+    private static readonly HttpClient SharedGeoHttp = new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false,
+        PooledConnectionLifetime = TimeSpan.FromMinutes(10)
+    })
+    {
+        Timeout = TimeSpan.FromSeconds(5)
+    };
+
+    static DeliveryGeocodingHelper()
+    {
+        SharedGeoHttp.DefaultRequestHeaders.UserAgent.ParseAdd("PitakoLogistics/1.0");
+    }
+
     public static async Task<string?> ResolveGoogleMapsKeyAsync(
         IGlobalSettingRepository settingRepo,
         IWhatsAppSecretProtector protector,
@@ -267,17 +281,18 @@ internal static class DeliveryGeocodingHelper
         {
             try
             {
-                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
                 var url = $"https://maps.googleapis.com/maps/api/geocode/json?address={Uri.EscapeDataString(query + ", Brasil")}&key={Uri.EscapeDataString(googleKey)}";
-                var json = await http.GetFromJsonAsync<JsonElement>(url, ct);
+                var json = await SharedGeoHttp.GetFromJsonAsync<JsonElement>(url, ct);
                 if (json.TryGetProperty("status", out var statusProp) &&
                     statusProp.GetString() == "OK" &&
                     json.TryGetProperty("results", out var results) &&
-                    results.GetArrayLength() > 0)
+                    results.ValueKind == JsonValueKind.Array &&
+                    results.GetArrayLength() > 0 &&
+                    results[0].TryGetProperty("geometry", out var geom) &&
+                    geom.TryGetProperty("location", out var loc) &&
+                    loc.TryGetProperty("lat", out var latProp) && latProp.TryGetDouble(out var lat) &&
+                    loc.TryGetProperty("lng", out var lngProp) && lngProp.TryGetDouble(out var lng))
                 {
-                    var loc = results[0].GetProperty("geometry").GetProperty("location");
-                    var lat = loc.GetProperty("lat").GetDouble();
-                    var lng = loc.GetProperty("lng").GetDouble();
                     return (Math.Round(lat, 6), Math.Round(lng, 6), "GoogleMaps");
                 }
             }
@@ -289,15 +304,15 @@ internal static class DeliveryGeocodingHelper
 
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(4) };
-            http.DefaultRequestHeaders.UserAgent.ParseAdd("PitakoLogistics/1.0");
             var url = $"https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=br&q={Uri.EscapeDataString(query)}";
-            var json = await http.GetFromJsonAsync<JsonElement>(url, ct);
+            var json = await SharedGeoHttp.GetFromJsonAsync<JsonElement>(url, ct);
             if (json.ValueKind == JsonValueKind.Array && json.GetArrayLength() > 0)
             {
                 var first = json[0];
-                if (double.TryParse(first.GetProperty("lat").GetString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var lat) &&
-                    double.TryParse(first.GetProperty("lon").GetString(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var lng))
+                var latStr = first.TryGetProperty("lat", out var lp) ? lp.GetString() : null;
+                var lonStr = first.TryGetProperty("lon", out var lnp) ? lnp.GetString() : null;
+                if (double.TryParse(latStr, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var lat) &&
+                    double.TryParse(lonStr, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var lng))
                 {
                     return (Math.Round(lat, 6), Math.Round(lng, 6), "OpenStreetMap");
                 }
@@ -360,7 +375,6 @@ internal static class DeliveryGeocodingHelper
         {
             try
             {
-                using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
                 var dest = waypoints[^1];
                 var via = waypoints.Count > 1
                     ? "&waypoints=" + Uri.EscapeDataString(string.Join("|", waypoints.Take(waypoints.Count - 1).Select(w =>
@@ -369,9 +383,11 @@ internal static class DeliveryGeocodingHelper
                 var origStr = $"{origin.Latitude.ToString(System.Globalization.CultureInfo.InvariantCulture)},{origin.Longitude.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
                 var destStr = $"{dest.Latitude.ToString(System.Globalization.CultureInfo.InvariantCulture)},{dest.Longitude.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
                 var url = $"https://maps.googleapis.com/maps/api/directions/json?origin={origStr}&destination={destStr}{via}&mode=driving&key={Uri.EscapeDataString(googleKey)}";
-                var json = await http.GetFromJsonAsync<JsonElement>(url, ct);
+                var json = await SharedGeoHttp.GetFromJsonAsync<JsonElement>(url, ct);
                 if (json.TryGetProperty("status", out var st) && st.GetString() == "OK" &&
-                    json.TryGetProperty("routes", out var routes) && routes.GetArrayLength() > 0 &&
+                    json.TryGetProperty("routes", out var routes) &&
+                    routes.ValueKind == JsonValueKind.Array &&
+                    routes.GetArrayLength() > 0 &&
                     routes[0].TryGetProperty("overview_polyline", out var poly) &&
                     poly.TryGetProperty("points", out var ptsProp))
                 {
@@ -388,22 +404,27 @@ internal static class DeliveryGeocodingHelper
 
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
-            http.DefaultRequestHeaders.UserAgent.ParseAdd("PitakoLogistics/1.0");
             var coordList = string.Join(";", ordered.Select(p =>
                 $"{p.Longitude.ToString(System.Globalization.CultureInfo.InvariantCulture)},{p.Latitude.ToString(System.Globalization.CultureInfo.InvariantCulture)}"));
             var osrmUrl = $"https://router.project-osrm.org/route/v1/driving/{coordList}?overview=full&geometries=geojson";
-            var json = await http.GetFromJsonAsync<JsonElement>(osrmUrl, ct);
+            var json = await SharedGeoHttp.GetFromJsonAsync<JsonElement>(osrmUrl, ct);
             if (json.TryGetProperty("code", out var codeProp) &&
                 string.Equals(codeProp.GetString(), "Ok", StringComparison.OrdinalIgnoreCase) &&
-                json.TryGetProperty("routes", out var routes) && routes.GetArrayLength() > 0)
+                json.TryGetProperty("routes", out var routes) &&
+                routes.ValueKind == JsonValueKind.Array &&
+                routes.GetArrayLength() > 0 &&
+                routes[0].TryGetProperty("geometry", out var geom) &&
+                geom.TryGetProperty("coordinates", out var coords) &&
+                coords.ValueKind == JsonValueKind.Array)
             {
-                var coords = routes[0].GetProperty("geometry").GetProperty("coordinates");
                 var pts = new List<(double Latitude, double Longitude)>(coords.GetArrayLength());
                 foreach (var c in coords.EnumerateArray())
                 {
-                    if (c.GetArrayLength() >= 2)
-                        pts.Add((Math.Round(c[1].GetDouble(), 6), Math.Round(c[0].GetDouble(), 6)));
+                    if (c.ValueKind == JsonValueKind.Array && c.GetArrayLength() >= 2 &&
+                        c[1].TryGetDouble(out var pLat) && c[0].TryGetDouble(out var pLng))
+                    {
+                        pts.Add((Math.Round(pLat, 6), Math.Round(pLng, 6)));
+                    }
                 }
                 if (pts.Count >= 2)
                     return (pts, "OpenStreetMapOSRM");
@@ -1002,8 +1023,15 @@ public static class PitakoDeliveryFleetEndpoints
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Courier.NotFound", "Entregador não encontrado."));
 
             var summary = await DeliverySettlementCalculator.ComputeAsync([courier], runRepo, hubRepo, orderRepo, req.PeriodStartUtc, req.PeriodEndUtc, courier.Id, null, ct);
-            var row = summary.CourierRows.First();
+            var row = summary.CourierRows.FirstOrDefault();
+            if (row is null)
+                return ApiSecurityGuard.ProblemFromError(Error.NotFound("Delivery.SettlementEmpty", "Nenhum dado de repasse encontrado para este entregador."));
             var currency = courier.FixedCommission.Currency;
+            Money SafeMoney(decimal val)
+            {
+                var r = Money.Create(Math.Max(0m, val), currency);
+                return r.IsSuccess ? r.Value : Money.Zero(currency);
+            }
 
             var settlement = new DeliveryCourierSettlement(
                 Guid.NewGuid(),
@@ -1014,12 +1042,12 @@ public static class PitakoDeliveryFleetEndpoints
                 req.PeriodEndUtc,
                 row.DeliveredStopsCount,
                 row.TotalDistanceKm,
-                Money.Create(row.CommissionTotal, currency).Value,
-                Money.Create(row.ShiftsTotal, currency).Value,
-                Money.Create(row.BonusesTotal, currency).Value,
-                Money.Create(row.DeductionsTotal, currency).Value,
-                Money.Create(row.AdvancesTotal, currency).Value,
-                Money.Create(Math.Max(0m, row.NetPayable), currency).Value,
+                SafeMoney(row.CommissionTotal),
+                SafeMoney(row.ShiftsTotal),
+                SafeMoney(row.BonusesTotal),
+                SafeMoney(row.DeductionsTotal),
+                SafeMoney(row.AdvancesTotal),
+                SafeMoney(row.NetPayable),
                 req.Notes);
 
             await hubRepo.AddSettlementAsync(settlement, ct);
@@ -1249,7 +1277,7 @@ public static class PitakoDeliveryFleetEndpoints
             if (courier is null)
                 return BuildProfileNotLinkedError(user!);
 
-            var tenantId = user.TenantId ?? Guid.Empty;
+            var tenantId = user!.TenantId ?? Guid.Empty;
             var tenant = tenantId != Guid.Empty ? await tenantRepo.FindByIdAsync(tenantId, ct) : null;
             var identity = tenantId != Guid.Empty ? await identityRepo.FindByTenantIdForPublicViewAsync(tenantId, ct) : null;
             var policy = await policyRepo.FindEffectivePolicyAsync(null, ct);
@@ -1419,7 +1447,7 @@ public static class PitakoDeliveryFleetEndpoints
             if (courier is null)
                 return BuildProfileNotLinkedError(user!);
 
-            var res = await svc.SetCourierOperationalStateAsync(user, courier.Id, req.Action, ct);
+            var res = await svc.SetCourierOperationalStateAsync(user!, courier.Id, req.Action, ct);
             if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
             var updated = res.Value;
             await realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(updated.TenantId, updated.Id, updated.FullName, "CourierStatusUpdated", OrderStatus.Ready, clock.UtcNow), ct);
@@ -1456,13 +1484,13 @@ public static class PitakoDeliveryFleetEndpoints
             if (activeRun is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Dispatch.NotFound", "Nenhuma rota aguardando saída."));
 
-            var startRes = await svc.StartRunAsync(user, activeRun.Id, ct);
+            var startRes = await svc.StartRunAsync(user!, activeRun.Id, ct);
             if (startRes.IsFailure) return ApiSecurityGuard.ProblemFromError(startRes.Error);
 
             await realtimeNotifier.NotifyAsync(new OrderRealtimeEvent(activeRun.TenantId, activeRun.Id, activeRun.RunCode, "DispatchRunStarted", OrderStatus.Dispatched, clock.UtcNow), ct);
 
             var hubSettings = await hubRepo.FindSettingsAsync(ct);
-            var tenant = user.TenantId.HasValue ? await tenantRepo.FindByIdAsync(user.TenantId.Value, ct) : null;
+            var tenant = user!.TenantId.HasValue ? await tenantRepo.FindByIdAsync(user.TenantId.Value, ct) : null;
             foreach (var stop in activeRun.Stops.Where(s => s.Status == DeliveryStopStatus.Pending))
             {
                 var ordRes = await orderSvc.TransitionLogisticsOrderStatusAsync(user, stop.OrderId, OrderStatus.Dispatched, $"Saída iniciada por {courier.FullName}", false, ct);
@@ -1496,7 +1524,7 @@ public static class PitakoDeliveryFleetEndpoints
             if (courier is null)
                 return BuildProfileNotLinkedError(user!);
 
-            var res = await svc.RecordGpsPingAsync(user, courier.Id, req.Latitude, req.Longitude, req.ActiveDispatchRunId, req.SpeedKmh, ct);
+            var res = await svc.RecordGpsPingAsync(user!, courier.Id, req.Latitude, req.Longitude, req.ActiveDispatchRunId, req.SpeedKmh, ct);
             if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
 
             return Results.Ok(new { recorded = true, res.Value.Latitude, res.Value.Longitude, res.Value.RecordedAtUtc });
@@ -1520,7 +1548,7 @@ public static class PitakoDeliveryFleetEndpoints
             var synced = 0;
             foreach (var p in (req.Pings ?? []).OrderBy(x => x.RecordedAtUtc ?? DateTimeOffset.UtcNow).Take(50))
             {
-                var res = await svc.RecordGpsPingAsync(user, courier.Id, p.Latitude, p.Longitude, p.ActiveDispatchRunId, p.SpeedKmh, ct);
+                var res = await svc.RecordGpsPingAsync(user!, courier.Id, p.Latitude, p.Longitude, p.ActiveDispatchRunId, p.SpeedKmh, ct);
                 if (res.IsSuccess) synced++;
             }
 
@@ -1556,7 +1584,7 @@ public static class PitakoDeliveryFleetEndpoints
             if (stop is null)
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Dispatch.StopNotFound", "Parada não pertence à sua corrida atual."));
 
-            var settings = await hubRepo.FindSettingsAsync(ct) ?? DeliveryHubSettings.CreateDefault(user.TenantId!.Value);
+            var settings = await hubRepo.FindSettingsAsync(ct) ?? DeliveryHubSettings.CreateDefault(user!.TenantId!.Value);
             var pinVerified = false;
             if (settings.RequireDeliveryPin)
             {
@@ -1569,14 +1597,14 @@ public static class PitakoDeliveryFleetEndpoints
             if (settings.RequireDeliveryPhoto && string.IsNullOrWhiteSpace(req.PhotoUrl))
                 return ApiSecurityGuard.ProblemFromError(Error.Validation("DeliveryPhoto.Required", "Esta loja exige foto comprovante para confirmar a entrega."));
 
-            var resolveRes = await svc.ResolveStopAsync(user, activeRun.Id, stop.Id, true, string.IsNullOrWhiteSpace(req.Notes) ? "Entregue via painel do motoboy" : req.Notes, ct);
+            var resolveRes = await svc.ResolveStopAsync(user!, activeRun.Id, stop.Id, true, string.IsNullOrWhiteSpace(req.Notes) ? "Entregue via painel do motoboy" : req.Notes, ct);
             if (resolveRes.IsFailure) return ApiSecurityGuard.ProblemFromError(resolveRes.Error);
 
-            var ordRes = await orderSvc.TransitionLogisticsOrderStatusAsync(user, stop.OrderId, OrderStatus.Completed, "Entrega confirmada pelo motoboy", true, ct);
+            var ordRes = await orderSvc.TransitionLogisticsOrderStatusAsync(user!, stop.OrderId, OrderStatus.Completed, "Entrega confirmada pelo motoboy", true, ct);
             if (ordRes.IsFailure) return ApiSecurityGuard.ProblemFromError(ordRes.Error);
 
             var confRes = DeliveryConfirmation.Create(
-                user.TenantId!.Value,
+                user!.TenantId!.Value,
                 stop.OrderId,
                 activeRun.Id,
                 courier.Id,
@@ -1595,7 +1623,7 @@ public static class PitakoDeliveryFleetEndpoints
             }
 
             await auditRepo.AddAsync(new SecurityAuditLog(
-                Guid.NewGuid(), SecurityEventType.LogisticsOperation, UserScope.Establishment, user.TenantId, user.Id, null, user.Email, http.Connection.RemoteIpAddress?.ToString(), true, $"Delivery.CourierConfirmed: Entrega {stop.OrderNumberSnapshot} confirmada por {courier.FullName} (PIN={pinVerified})", clock.UtcNow), ct);
+                Guid.NewGuid(), SecurityEventType.LogisticsOperation, UserScope.Establishment, user!.TenantId, user!.Id, null, user!.Email, http.Connection.RemoteIpAddress?.ToString(), true, $"Delivery.CourierConfirmed: Entrega {stop.OrderNumberSnapshot} confirmada por {courier.FullName} (PIN={pinVerified})", clock.UtcNow), ct);
 
             return Results.Ok(new { confirmed = true, stopId = stop.Id, orderNumber = stop.OrderNumberSnapshot, pinVerified, runStatus = resolveRes.Value.Status.ToString() });
         }).RequireRateLimiting("delivery-pin-verify");
@@ -1629,7 +1657,7 @@ public static class PitakoDeliveryFleetEndpoints
                 return ApiSecurityGuard.ProblemFromError(Error.NotFound("Dispatch.StopNotFound", "Parada não pertence à sua corrida atual."));
 
             var occRes = DeliveryOccurrence.Create(
-                user.TenantId!.Value,
+                user!.TenantId!.Value,
                 stop.OrderId,
                 activeRun.Id,
                 stop.Id,

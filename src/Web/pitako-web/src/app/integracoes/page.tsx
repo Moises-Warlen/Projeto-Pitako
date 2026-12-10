@@ -210,40 +210,43 @@ export default function StoreMarketplacesPage() {
       return;
     }
 
-    setToken(session.accessToken);
-    setLoading(true);
-    const [ovRes, catRes, scaleRes] = await Promise.all([
-      apiFetch<OverviewDto>("/api/v1/marketplaces/overview", {}, session.accessToken),
-      apiFetch<{ products: CatalogQuickProduct[] }>("/api/v1/catalog/products", {}, session.accessToken),
-      apiFetch<{ devices: ScaleDeviceDto[]; tarePresets: TarePresetDto[] }>("/api/v1/weighing/devices", {}, session.accessToken),
-    ]);
+    try {
+      setToken(session.accessToken);
+      setLoading(true);
+      const [ovRes, catRes, scaleRes] = await Promise.all([
+        apiFetch<OverviewDto>("/api/v1/marketplaces/overview", {}, session.accessToken),
+        apiFetch<{ products: CatalogQuickProduct[] }>("/api/v1/catalog/products", {}, session.accessToken),
+        apiFetch<{ devices: ScaleDeviceDto[]; tarePresets: TarePresetDto[] }>("/api/v1/weighing/devices", {}, session.accessToken),
+      ]);
 
-    if (ovRes.ok && ovRes.data) {
-      setOverview(ovRes.data);
-      if (ovRes.data.accounts.length > 0 && !bindAccountId) {
-        setBindAccountId(ovRes.data.accounts[0].id);
+      if (ovRes.ok && ovRes.data) {
+        setOverview(ovRes.data);
+        if (ovRes.data.accounts.length > 0) {
+          setBindAccountId((prev) => prev || ovRes.data!.accounts[0].id);
+        }
+        if (ovRes.data.bindings.length > 0) {
+          setMapBindingId((prev) => prev || ovRes.data!.bindings[0].id);
+        }
+        setMsg(null);
+      } else {
+        setMsg({ type: "err", text: ovRes.errorMessage || "Erro ao carregar integrações da loja." });
       }
-      if (ovRes.data.bindings.length > 0 && !mapBindingId) {
-        setMapBindingId(ovRes.data.bindings[0].id);
-      }
-      setMsg(null);
-    } else {
-      setMsg({ type: "err", text: ovRes.errorMessage || "Erro ao carregar integrações da loja." });
-    }
 
-    if (scaleRes.ok && scaleRes.data) {
-      setScaleDevices(scaleRes.data.devices ?? []);
-      setTarePresets(scaleRes.data.tarePresets ?? []);
-    }
-
-    if (catRes.ok && catRes.data?.products) {
-      setCatalogProducts(catRes.data.products);
-      if (catRes.data.products.length > 0 && !mapProductId) {
-        setMapProductId(catRes.data.products[0].id);
+      if (scaleRes.ok && scaleRes.data) {
+        setScaleDevices(scaleRes.data.devices ?? []);
+        setTarePresets(scaleRes.data.tarePresets ?? []);
       }
+
+      if (catRes.ok && catRes.data?.products) {
+        setCatalogProducts(catRes.data.products);
+        if (catRes.data.products.length > 0) {
+          setMapProductId((prev) => prev || catRes.data!.products[0].id);
+        }
+      }
+    } finally {
+      setLoading(false);
     }
-    setLoading(false);
-  }, [bindAccountId, mapBindingId, mapProductId]);
+  }, []);
 
   useEffect(() => {
     void loadData();

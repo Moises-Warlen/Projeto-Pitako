@@ -23,8 +23,17 @@ export interface AdminComboExportDto {
 type ExportTabMode = "all_sheets" | "single_sheet" | "full_catalog";
 type BundleFilter = "both" | "products" | "combos";
 
+function neutralizeSpreadsheetFormula(raw: string): string {
+  const trimmed = raw.trimStart();
+  if (trimmed.length > 0 && /^[=+\-@\t\r]/.test(trimmed)) {
+    return `'${raw}`;
+  }
+  return raw;
+}
+
 function escHtml(raw?: string | null): string {
-  return String(raw ?? "")
+  const safe = neutralizeSpreadsheetFormula(String(raw ?? ""));
+  return safe
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")

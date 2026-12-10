@@ -21,7 +21,7 @@ import {
   UserX,
   Wallet
 } from "lucide-react";
-import { API_BASE_URL, apiFetch, loadSession } from "@/lib/api";
+import { API_BASE_URL, apiFetch, loadSession, toLocalDateInputValue } from "@/lib/api";
 import { ConfirmActionModal } from "@/components/ConfirmActionModal";
 import type { MasterCustomerOption } from "./MasterBillingAndTicketsTabs";
 
@@ -154,7 +154,7 @@ export function MasterSaasFinanceTab({
   const [description, setDescription] = useState("");
   const [counterpartyName, setCounterpartyName] = useState("");
   const [amount, setAmount] = useState("");
-  const [dueDate, setDueDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [dueDate, setDueDate] = useState(() => toLocalDateInputValue());
   const [settleImmediately, setSettleImmediately] = useState(true);
   const [paymentMethod, setPaymentMethod] = useState("PIX Empresarial");
 
@@ -459,9 +459,9 @@ export function MasterBiAndReportsTab({
   const [customStart, setCustomStart] = useState<string>(() => {
     const d = new Date();
     d.setDate(1);
-    return d.toISOString().slice(0, 10);
+    return toLocalDateInputValue(d);
   });
-  const [customEnd, setCustomEnd] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [customEnd, setCustomEnd] = useState<string>(() => toLocalDateInputValue());
   const [chartMode, setChartMode] = useState<"combined" | "area">("combined");
   const [hoveredMonth, setHoveredMonth] = useState<MonthlyFinancialPointDto | null>(null);
   const [datasetType, setDatasetType] = useState("finance_dre");

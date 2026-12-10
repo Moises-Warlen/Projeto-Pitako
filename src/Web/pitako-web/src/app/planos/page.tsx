@@ -329,7 +329,7 @@ export default function PlanosShowcasePage() {
             </p>
           </div>
 
-          <div className="grid gap-6 lg:grid-cols-3">
+          <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-4">
             {SHOWCASE_PLANS.map((plan) => (
               <div
                 key={plan.code}

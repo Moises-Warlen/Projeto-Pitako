@@ -41,7 +41,7 @@ import {
   TransferLogDto,
 } from "@/components/pedidos/DeliveryRoutesModal";
 import { ThermalComandaModal } from "@/components/pedidos/ThermalComandaModal";
-import { apiFetch, loadSession, saveSession } from "@/lib/api";
+import { apiFetch, loadSession, saveSession, toLocalDateInputValue } from "@/lib/api";
 import { ALL_STORE_SPECIAL_FEATURE_CODES } from "@/lib/permissionsCatalog";
 import {
   broadcastOrdersReceivedCount,
@@ -608,7 +608,7 @@ export default function OrdersKanbanPage() {
 
   const filteredOrders = useMemo(() => {
     const now = Date.now();
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = toLocalDateInputValue();
 
     return orders.filter((o) => {
       if (o.awaitingOnlinePayment && !o.isPaymentConfirmed && paymentFilter !== "PENDING") {

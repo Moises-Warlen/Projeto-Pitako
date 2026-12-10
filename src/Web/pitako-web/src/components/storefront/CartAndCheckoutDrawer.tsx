@@ -17,7 +17,7 @@ import {
   Truck,
   X
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   buildInstallmentOptions,
   createMercadoPagoCardToken,
@@ -108,10 +108,14 @@ export function CartAndCheckoutDrawer({
   const [cardCvv, setCardCvv] = useState("");
   const [cardHolderCpf, setCardHolderCpf] = useState("");
   const [changeForInput, setChangeForInput] = useState("");
-  const [lgpdAccepted, setLgpdAccepted] = useState(true);
+  const [lgpdAccepted, setLgpdAccepted] = useState(false);
   const [freightInfo, setFreightInfo] = useState<{ fee: number; summary: string; estimatedMinutes: number; error?: string } | null>(null);
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setFulfillmentMode(allowDelivery ? 1 : 2);
+  }, [allowDelivery]);
 
   if (!open) return null;
 

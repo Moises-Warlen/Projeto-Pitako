@@ -90,6 +90,16 @@ public sealed class PitakoWhatsAppSalesAgentService(
 
     public static SemaphoreSlim GetConversationLock(Guid tenantId, string phoneOrSessionKey)
     {
+        if (ConversationLocks.Count > 4096)
+        {
+            foreach (var item in ConversationLocks)
+            {
+                if (item.Value.CurrentCount > 0)
+                    ConversationLocks.TryRemove(item.Key, out _);
+                if (ConversationLocks.Count <= 2048)
+                    break;
+            }
+        }
         var key = $"{tenantId:N}:{(phoneOrSessionKey ?? "anon").Trim().ToLowerInvariant()}";
         return ConversationLocks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
     }
@@ -269,13 +279,17 @@ public sealed class PitakoWhatsAppSalesAgentService(
         var salesCounts = await orderRepo.GetProductSalesCountsAsync(ct);
 
         var recentOrders = await orderRepo.ListRecentAllAsync(120, ct);
-        var customerOrders = recentOrders
-            .Where(o => string.IsNullOrWhiteSpace(phoneDigits) || phoneDigits == "anon"
-                ? false
-                : NormalizeDigits(o.CustomerPhone).EndsWith(phoneDigits.Length >= 8 ? phoneDigits[^8..] : phoneDigits, StringComparison.Ordinal))
-            .OrderByDescending(o => o.PlacedAtUtc)
-            .Take(10)
-            .ToList();
+        var customerOrders = phoneDigits.Length < 8 || phoneDigits == "anon"
+            ? []
+            : recentOrders
+                .Where(o =>
+                {
+                    var ordDigits = NormalizeDigits(o.CustomerPhone);
+                    return ordDigits.Length >= 8 && ordDigits.EndsWith(phoneDigits[^8..], StringComparison.Ordinal);
+                })
+                .OrderByDescending(o => o.PlacedAtUtc)
+                .Take(10)
+                .ToList();
 
         var pixKeyUnused = pixKey;
         var cartSessionKey = $"wa:{tenant.Id:N}:{phoneDigits}";
@@ -478,7 +492,13 @@ public sealed class PitakoWhatsAppSalesAgentService(
                 var (pt, ctok) = PitakoWhatsAppMediaAndSecurityHelper.ExtractOpenAiUsageTokens(doc.RootElement);
                 await PitakoWhatsAppMediaAndSecurityHelper.RecordAiUsageAsync(settingRepo, ctx.Tenant.Id, pt, ctok, $"{spec.DisplayName} ({modelId})", ctx.UtcNow, ct);
 
-                var msgEl = doc.RootElement.GetProperty("choices")[0].GetProperty("message");
+                if (!doc.RootElement.TryGetProperty("choices", out var choicesEl) ||
+                    choicesEl.ValueKind != JsonValueKind.Array ||
+                    choicesEl.GetArrayLength() == 0 ||
+                    !choicesEl[0].TryGetProperty("message", out var msgEl))
+                {
+                    return (false, null, $"{spec.DisplayName} ({modelId}) sem choices válidas");
+                }
                 if (msgEl.TryGetProperty("tool_calls", out var callsEl) && callsEl.ValueKind == JsonValueKind.Array && callsEl.GetArrayLength() > 0)
                 {
                     var assistantCalls = new List<object>();
@@ -486,9 +506,9 @@ public sealed class PitakoWhatsAppSalesAgentService(
 
                     foreach (var call in callsEl.EnumerateArray())
                     {
-                        var callId = call.GetProperty("id").GetString() ?? Guid.NewGuid().ToString("N");
-                        var fnEl = call.GetProperty("function");
-                        var fnName = fnEl.GetProperty("name").GetString() ?? string.Empty;
+                        var callId = call.TryGetProperty("id", out var callIdEl) ? (callIdEl.GetString() ?? Guid.NewGuid().ToString("N")) : Guid.NewGuid().ToString("N");
+                        if (!call.TryGetProperty("function", out var fnEl)) continue;
+                        var fnName = fnEl.TryGetProperty("name", out var fnNameEl) ? (fnNameEl.GetString() ?? string.Empty) : string.Empty;
                         var rawArgs = fnEl.TryGetProperty("arguments", out var argsEl) ? (argsEl.GetString() ?? "{}") : "{}";
                         assistantCalls.Add(new
                         {
@@ -597,8 +617,8 @@ public sealed class PitakoWhatsAppSalesAgentService(
                     var bType = block.TryGetProperty("type", out var btEl) ? btEl.GetString() : null;
                     if (bType == "tool_use")
                     {
-                        var id = block.GetProperty("id").GetString() ?? Guid.NewGuid().ToString("N");
-                        var name = block.GetProperty("name").GetString() ?? string.Empty;
+                        var id = block.TryGetProperty("id", out var idEl) ? (idEl.GetString() ?? Guid.NewGuid().ToString("N")) : Guid.NewGuid().ToString("N");
+                        var name = block.TryGetProperty("name", out var nameEl) ? (nameEl.GetString() ?? string.Empty) : string.Empty;
                         var input = block.TryGetProperty("input", out var inEl) ? inEl.Clone() : SafeParseJson("{}").RootElement.Clone();
                         toolUses.Add((id, name, input));
                     }
@@ -704,14 +724,21 @@ public sealed class PitakoWhatsAppSalesAgentService(
                     var (pt, ctok) = PitakoWhatsAppMediaAndSecurityHelper.ExtractGeminiUsageTokens(doc.RootElement);
                     await PitakoWhatsAppMediaAndSecurityHelper.RecordAiUsageAsync(settingRepo, ctx.Tenant.Id, pt, ctok, $"Gemini ({modelCandidate})", ctx.UtcNow, ct);
 
-                    if (!doc.RootElement.TryGetProperty("candidates", out var cands) || cands.GetArrayLength() == 0)
+                    if (!doc.RootElement.TryGetProperty("candidates", out var cands) ||
+                        cands.ValueKind != JsonValueKind.Array ||
+                        cands.GetArrayLength() == 0)
                     {
                         ctx.LastLlmFailureDetail = $"Gemini {modelCandidate} sem resposta";
                         return (false, null, ctx.LastLlmFailureDetail);
                     }
 
-                    var contentEl = cands[0].GetProperty("content");
-                    var partsEl = contentEl.GetProperty("parts");
+                    if (!cands[0].TryGetProperty("content", out var contentEl) ||
+                        !contentEl.TryGetProperty("parts", out var partsEl) ||
+                        partsEl.ValueKind != JsonValueKind.Array)
+                    {
+                        ctx.LastLlmFailureDetail = $"Gemini {modelCandidate} sem partes válidas";
+                        return (false, null, ctx.LastLlmFailureDetail);
+                    }
 
                     var functionCalls = new List<(string? Id, string Name, JsonElement Args)>();
                     string? textResponse = null;
@@ -721,7 +748,8 @@ public sealed class PitakoWhatsAppSalesAgentService(
                         if (p.TryGetProperty("functionCall", out var fcEl))
                         {
                             var fcId = fcEl.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
-                            var fnName = fcEl.GetProperty("name").GetString() ?? string.Empty;
+                            var fnName = fcEl.TryGetProperty("name", out var fnNameEl) ? (fnNameEl.GetString() ?? string.Empty) : string.Empty;
+                            if (string.IsNullOrWhiteSpace(fnName)) continue;
                             var args = fcEl.TryGetProperty("args", out var aEl) ? aEl.Clone() : SafeParseJson("{}").RootElement.Clone();
                             functionCalls.Add((fcId, fnName, args));
                         }
@@ -1811,13 +1839,13 @@ public sealed class PitakoWhatsAppSalesAgentService(
     {
         var stObj = await ToolGetOrderStatusAsync(ctx, JsonSerializer.SerializeToElement(new { }), ct);
         using var doc = JsonDocument.Parse(JsonSerializer.Serialize(stObj, JsonOpts));
-        if (doc.RootElement.TryGetProperty("encontrado", out var found) && found.GetBoolean())
+        if (doc.RootElement.TryGetProperty("encontrado", out var found) && found.ValueKind == JsonValueKind.True)
         {
-            var num = doc.RootElement.GetProperty("numeroPedido").GetString();
-            var status = doc.RootElement.GetProperty("status").GetString();
-            var tot = doc.RootElement.GetProperty("total").GetDecimal();
-            var payOk = doc.RootElement.GetProperty("pagamentoConfirmado").GetBoolean();
-            var track = doc.RootElement.GetProperty("linkAcompanhamento").GetString();
+            var num = doc.RootElement.TryGetProperty("numeroPedido", out var np) ? np.GetString() : "#";
+            var status = doc.RootElement.TryGetProperty("status", out var sp) ? sp.GetString() : "Em andamento";
+            var tot = doc.RootElement.TryGetProperty("total", out var tp) && tp.TryGetDecimal(out var td) ? td : 0m;
+            var payOk = doc.RootElement.TryGetProperty("pagamentoConfirmado", out var pp) && pp.ValueKind == JsonValueKind.True;
+            var track = doc.RootElement.TryGetProperty("linkAcompanhamento", out var lp) ? lp.GetString() : menuLink;
             return $"📦 *3 · Rastreio do Pedido {num} — {ctx.Tenant.TradeName}*\n• *Status:* {status}\n• *Total:* R$ {tot.ToString("0.00", PtBr)}\n• *Pagamento:* {(payOk ? "Confirmado ✅" : "Aguardando confirmação / na entrega")}\n\n📲 *Acompanhe ao vivo:* {track}\n\n_(Digite *0* para voltar ao menu.)_";
         }
 
@@ -1917,13 +1945,13 @@ public sealed class PitakoWhatsAppSalesAgentService(
             var confirmJson = JsonSerializer.SerializeToElement(new { confirmacao_explicita_cliente = true });
             var resObj = await ToolConfirmOrderAsync(ctx, confirmJson, ct);
             using var resDoc = JsonDocument.Parse(JsonSerializer.Serialize(resObj, JsonOpts));
-            if (resDoc.RootElement.TryGetProperty("pedidoCriado", out var okEl) && okEl.GetBoolean())
+            if (resDoc.RootElement.TryGetProperty("pedidoCriado", out var okEl) && okEl.ValueKind == JsonValueKind.True)
             {
-                var num = resDoc.RootElement.GetProperty("numeroPedido").GetString();
-                var tot = resDoc.RootElement.GetProperty("total").GetDecimal();
+                var num = resDoc.RootElement.TryGetProperty("numeroPedido", out var np) ? np.GetString() : "#";
+                var tot = resDoc.RootElement.TryGetProperty("total", out var tp) && tp.TryGetDecimal(out var td) ? td : 0m;
                 var pixKey = resDoc.RootElement.TryGetProperty("chavePix", out var pk) ? pk.GetString() : null;
                 var pixCode = resDoc.RootElement.TryGetProperty("pixCopiaECola", out var pc) ? pc.GetString() : null;
-                var track = resDoc.RootElement.GetProperty("linkAcompanhamento").GetString();
+                var track = resDoc.RootElement.TryGetProperty("linkAcompanhamento", out var lp) ? lp.GetString() : link;
 
                 var pixSection = !string.IsNullOrWhiteSpace(pixCode)
                     ? $"\n\n💠 *Dados para pagamento PIX (aguardando pagamento):*\n• Chave PIX: `{pixKey}`\n• PIX Copia e Cola:\n`{pixCode}`\n_(Assim que pagar, pode enviar o comprovante por aqui para nossa equipe conferir!)_"
@@ -2005,13 +2033,13 @@ public sealed class PitakoWhatsAppSalesAgentService(
             var calmPrefix = soundsUpset
                 ? "Fica tranquilo(a), só um minutinho por favor que já verifiquei aqui para te ajudar. "
                 : "Só um minutinho, por favor, vou ver aqui para você! ";
-            if (doc.RootElement.TryGetProperty("encontrado", out var found) && found.GetBoolean())
+            if (doc.RootElement.TryGetProperty("encontrado", out var found) && found.ValueKind == JsonValueKind.True)
             {
-                var num = doc.RootElement.GetProperty("numeroPedido").GetString();
-                var status = doc.RootElement.GetProperty("status").GetString();
-                var tot = doc.RootElement.GetProperty("total").GetDecimal();
-                var payOk = doc.RootElement.GetProperty("pagamentoConfirmado").GetBoolean();
-                var track = doc.RootElement.GetProperty("linkAcompanhamento").GetString();
+                var num = doc.RootElement.TryGetProperty("numeroPedido", out var np) ? np.GetString() : "#";
+                var status = doc.RootElement.TryGetProperty("status", out var sp) ? sp.GetString() : "Em andamento";
+                var tot = doc.RootElement.TryGetProperty("total", out var tp) && tp.TryGetDecimal(out var td) ? td : 0m;
+                var payOk = doc.RootElement.TryGetProperty("pagamentoConfirmado", out var pp) && pp.ValueKind == JsonValueKind.True;
+                var track = doc.RootElement.TryGetProperty("linkAcompanhamento", out var lp) ? lp.GetString() : link;
                 return $"{lead}{calmPrefix}\nSeu pedido *{num}* está com status: *{status}*\n• Total: R$ {tot.ToString("0.00", PtBr)}\n• Pagamento: {(payOk ? "Confirmado ✅" : "Aguardando confirmação / na entrega")}\n📲 Acompanhe: {track}\n\nSe preferir falar diretamente com nosso gerente para resolver mais rápido, basta pedir!";
             }
             if (soundsUpset)
@@ -2078,7 +2106,7 @@ public sealed class PitakoWhatsAppSalesAgentService(
                 ctx.State.PendingPaymentMethod = "PIX";
             var pixInfo = ToolGetPaymentAndPix(ctx);
             using var doc = JsonDocument.Parse(JsonSerializer.Serialize(pixInfo, JsonOpts));
-            var key = doc.RootElement.GetProperty("chavePix").GetString();
+            var key = doc.RootElement.TryGetProperty("chavePix", out var kp) ? kp.GetString() : "Consulte no atendimento";
             var brCode = doc.RootElement.TryGetProperty("codigoPixCopiaEColaAtual", out var br) && br.ValueKind == JsonValueKind.String ? br.GetString() : null;
             var pixLine = !string.IsNullOrWhiteSpace(brCode) ? $"\n• PIX Copia e Cola do carrinho:\n`{brCode}`" : string.Empty;
             return $"{lead}Na *{ctx.Tenant.TradeName}* aceitamos *PIX, Cartão (Crédito/Débito) e Dinheiro* (com troco se precisar).\n• Chave PIX da loja: `{key}`{pixLine}\n\n_(Obs.: pagamentos via PIX passam por conferência da loja após o envio do comprovante.)_\n\nQuer adicionar itens ou fechar seu pedido?";
@@ -2090,12 +2118,12 @@ public sealed class PitakoWhatsAppSalesAgentService(
         {
             var res = await ToolApplyCouponAsync(ctx, JsonSerializer.SerializeToElement(new { codigo_cupom = couponMatch.Groups[1].Value }), ct);
             using var doc = JsonDocument.Parse(JsonSerializer.Serialize(res, JsonOpts));
-            if (doc.RootElement.TryGetProperty("aplicado", out var ok) && ok.GetBoolean())
+            if (doc.RootElement.TryGetProperty("aplicado", out var ok) && ok.ValueKind == JsonValueKind.True)
             {
-                var desc = doc.RootElement.GetProperty("desconto").GetDecimal();
+                var desc = doc.RootElement.TryGetProperty("desconto", out var dp) && dp.TryGetDecimal(out var dDec) ? dDec : 0m;
                 return $"Cupom *{couponMatch.Groups[1].Value.ToUpperInvariant()}* aplicado com sucesso! Desconto de R$ {desc.ToString("0.00", PtBr)}.\n\n{FormatCartText(ctx.Cart)}";
             }
-            var err = doc.RootElement.GetProperty("erro").GetString();
+            var err = doc.RootElement.TryGetProperty("erro", out var ep) ? ep.GetString() : "Cupom inválido";
             return $"Não consegui aplicar esse cupom: {err}";
         }
 
@@ -2141,11 +2169,11 @@ public sealed class PitakoWhatsAppSalesAgentService(
                 endereco_texto = (!isPickup && (norm.Contains("rua", StringComparison.Ordinal) || norm.Contains("av", StringComparison.Ordinal) || norm.Contains("bairro", StringComparison.Ordinal))) ? msg : null
             }), ct);
             using var doc = JsonDocument.Parse(JsonSerializer.Serialize(freightRes, JsonOpts));
-            if (doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.GetBoolean())
+            if (doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True)
             {
-                var fee = doc.RootElement.GetProperty("taxaEntrega").GetDecimal();
-                var mins = doc.RootElement.TryGetProperty("prazoEstimadoMinutos", out var pm) ? pm.GetInt32() : 35;
-                var total = doc.RootElement.TryGetProperty("totalComFrete", out var tc) ? tc.GetDecimal() : (ctx.Cart?.TotalAmount.Amount ?? 0m);
+                var fee = doc.RootElement.TryGetProperty("taxaEntrega", out var fp) && fp.TryGetDecimal(out var fDec) ? fDec : 0m;
+                var mins = doc.RootElement.TryGetProperty("prazoEstimadoMinutos", out var pm) && pm.TryGetInt32(out var pmVal) ? pmVal : 35;
+                var total = doc.RootElement.TryGetProperty("totalComFrete", out var tc) && tc.TryGetDecimal(out var tDec) ? tDec : (ctx.Cart?.TotalAmount.Amount ?? 0m);
                 var modeLabel = isPickup ? "Retirada no balcão (Grátis)" : (fee == 0m ? "Frete Grátis! 🎉" : $"R$ {fee.ToString("0.00", PtBr)}");
                 return $"Calculado para você:\n• *Modalidade:* {(isPickup ? "Retirada" : "Entrega")}\n• *Taxa:* {modeLabel}\n• *Prazo estimado:* ~{mins} min\n• *Total atual do carrinho:* R$ {total.ToString("0.00", PtBr)}\n\nQuer finalizar o pedido ou adicionar mais alguma coisa?";
             }

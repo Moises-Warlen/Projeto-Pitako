@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { StoreBrandShell } from "@/components/StoreBrandShell";
 import { StorePageHeader } from "@/components/StorePageHeader";
-import { apiFetch as rawApiFetch, loadSession } from "@/lib/api";
+import { apiFetch as rawApiFetch, loadSession, toLocalDateInputValue } from "@/lib/api";
 
 async function authedApi<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = loadSession()?.accessToken;
@@ -103,7 +103,7 @@ export default function FinancePage() {
   const [counterpartyName, setCounterpartyName] = useState("");
   const [description, setDescription] = useState("");
   const [amount, setAmount] = useState("150.00");
-  const [dueDate, setDueDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [dueDate, setDueDate] = useState(() => toLocalDateInputValue());
   const [referenceDocument, setReferenceDocument] = useState("");
 
   // Settle modal state

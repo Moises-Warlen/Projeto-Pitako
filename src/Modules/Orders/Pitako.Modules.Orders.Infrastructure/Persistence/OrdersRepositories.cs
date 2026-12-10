@@ -58,8 +58,20 @@ public sealed class EfOrderRepository(OrdersDbContext db) : IOrderRepository
 
     public async Task<IReadOnlyList<Order>> ListRecentAllAsync(int limit = 200, CancellationToken cancellationToken = default)
     {
-        var list = await FullQuery().AsNoTracking().ToListAsync(cancellationToken);
-        return list.OrderByDescending(o => o.PlacedAtUtc).Take(Math.Clamp(limit, 1, 5000)).ToList();
+        var capped = Math.Clamp(limit, 1, 5000);
+        if (db.Database.IsNpgsql())
+        {
+            return await FullQuery()
+                .AsNoTracking()
+                .AsSplitQuery()
+                .OrderByDescending(o => o.PlacedAtUtc)
+                .Take(capped)
+                .ToListAsync(cancellationToken);
+        }
+
+        // SQLite não traduz ORDER BY DateTimeOffset: ordena em memória em dev/testes.
+        var list = await FullQuery().AsNoTracking().AsSplitQuery().ToListAsync(cancellationToken);
+        return list.OrderByDescending(o => o.PlacedAtUtc).Take(capped).ToList();
     }
 
     public async Task<IReadOnlyDictionary<Guid, int>> GetProductSalesCountsAsync(CancellationToken cancellationToken = default)
@@ -67,14 +79,29 @@ public sealed class EfOrderRepository(OrdersDbContext db) : IOrderRepository
         var rows = await db.OrderItems
             .AsNoTracking()
             .Where(i => i.ProductId.HasValue)
-            .Select(i => new { ProductId = i.ProductId!.Value, i.Quantity })
+            .GroupBy(i => i.ProductId!.Value)
+            .Select(g => new { ProductId = g.Key, Quantity = g.Sum(x => x.Quantity) })
             .ToListAsync(cancellationToken);
 
-        return rows.GroupBy(r => r.ProductId).ToDictionary(g => g.Key, g => g.Sum(x => x.Quantity));
+        return rows.ToDictionary(r => r.ProductId, r => r.Quantity);
     }
 
     public Task<bool> HasProductReferencesAsync(Guid tenantId, Guid productId, CancellationToken cancellationToken = default) =>
         db.OrderItems.AnyAsync(i => i.TenantId == tenantId && i.ProductId == productId, cancellationToken);
+
+    public async Task<IReadOnlyList<Order>> ListBySubjectTrackedAsync(string subjectIdentifier, CancellationToken cancellationToken = default)
+    {
+        var normalized = (subjectIdentifier ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(normalized))
+            return [];
+
+        var normalizedLower = normalized.ToLowerInvariant();
+        return await db.Orders
+            .Where(o =>
+                (o.CustomerIdentifier != null && o.CustomerIdentifier.ToLower() == normalizedLower) ||
+                (o.CustomerPhone != null && o.CustomerPhone.ToLower() == normalizedLower))
+            .ToListAsync(cancellationToken);
+    }
 
     public async Task AddAsync(Order order, CancellationToken cancellationToken = default) =>
         await db.Orders.AddAsync(order, cancellationToken);

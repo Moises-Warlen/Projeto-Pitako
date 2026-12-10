@@ -187,12 +187,20 @@ public static class PitakoV1Endpoints
             AuthenticationService authSvc,
             ITenantRepository tenantRepo,
             PlanEntitlementEnforcementService planEnforcement,
+            IConfiguration configuration,
             HttpContext http,
             CancellationToken ct) =>
         {
             var rawRefresh = !string.IsNullOrWhiteSpace(req?.RefreshToken)
                 ? req!.RefreshToken!
                 : http.Request.Cookies["pitako_refresh_token"] ?? string.Empty;
+
+            if (string.IsNullOrWhiteSpace(req?.RefreshToken) &&
+                http.Request.Cookies.ContainsKey("pitako_refresh_token") &&
+                !IsAllowedBrowserOrigin(http, configuration))
+            {
+                return Results.Forbid();
+            }
 
             var res = await authSvc.RefreshSessionAsync(
                 rawRefresh,
@@ -234,6 +242,7 @@ public static class PitakoV1Endpoints
             LogoutSessionReq? req,
             AuthenticationService authSvc,
             Pitako.Api.Realtime.PitakoRealtimeConnectionRegistry realtimeRegistry,
+            IConfiguration configuration,
             HttpContext http,
             CancellationToken ct) =>
         {
@@ -244,6 +253,12 @@ public static class PitakoV1Endpoints
             var rawRefresh = !string.IsNullOrWhiteSpace(req?.RefreshToken)
                 ? req!.RefreshToken
                 : http.Request.Cookies["pitako_refresh_token"];
+
+            if (string.IsNullOrWhiteSpace(rawAccess) && string.IsNullOrWhiteSpace(req?.RefreshToken) &&
+                !IsAllowedBrowserOrigin(http, configuration))
+            {
+                return Results.Forbid();
+            }
 
             var (revoked, sessionId, _, _) = await authSvc.LogoutSessionAsync(
                 rawAccess,
@@ -256,7 +271,7 @@ public static class PitakoV1Endpoints
 
             ClearRefreshTokenCookie(http);
             return Results.Ok(new { loggedOut = true, revoked });
-        });
+        }).RequireRateLimiting("auth-login");
 
         auth.MapGet("/me", async (
             ApiSecurityGuard guard,
@@ -358,7 +373,7 @@ public static class PitakoV1Endpoints
                 maxEstablishments = p.EstablishmentsLimit.MaxAllowed,
                 modules = p.Modules.Select(m => m.ModuleCode).ToArray()
             }));
-        });
+        }).RequireRateLimiting("public-interactive");
 
         auth.MapPost("/password-recovery", async (
             PasswordRecoveryReq req,
@@ -1957,7 +1972,7 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.Security, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
             setter.Clear();
@@ -1986,7 +2001,7 @@ public static class PitakoV1Endpoints
             HttpContext http,
             CancellationToken ct) =>
         {
-            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, ct: ct);
+            var (user, err) = await guard.RequireAuthenticatedUserAsync(http, UserScope.Saas, SystemModules.Security, PermissionAction.Edit, ct);
             if (err is not null) return err;
 
             var res = await userAuth.AdminResetUserPasswordAsync(user!, userId, req.NewPassword, http.Connection.RemoteIpAddress?.ToString(), ct);
@@ -2579,7 +2594,7 @@ public static class PitakoV1Endpoints
             });
         });
 
-        var pub = v1.MapGroup("/public/store/{slug}");
+        var pub = v1.MapGroup("/public/store/{slug}").RequireRateLimiting("public-interactive");
 
         pub.MapGet("/", async (
             string slug,
@@ -3242,7 +3257,7 @@ public static class PitakoV1Endpoints
                 status = order.Status.ToString(),
                 order.PlacedAtUtc
             });
-        });
+        }).RequireRateLimiting("public-checkout");
     }
 
     private static void MapCatalogAndAcaiEndpoints(RouteGroupBuilder v1)
@@ -3881,6 +3896,7 @@ public static class PitakoV1Endpoints
             CouponsManagementService couponSvc,
             CatalogManagementService catalogSvc,
             IProductRepository productRepo,
+            IUserRepository userRepo,
             IInventoryOrderDeductionService inventoryDeduction,
             IGlobalSettingRepository settingRepo,
             IOrderRepository orderRepo,
@@ -3899,6 +3915,14 @@ public static class PitakoV1Endpoints
                 return ApiSecurityGuard.ProblemFromError(Error.Validation(
                     "PdvSale.CouponRequiredForDiscount",
                     "Desconto no PDV só pode ser aplicado mediante cupom promocional válido."));
+            }
+
+            User? approverUser = null;
+            if (req.DiscountApproverUserId.HasValue && req.DiscountApproverUserId.Value != Guid.Empty)
+            {
+                approverUser = await userRepo.FindByIdAsync(req.DiscountApproverUserId.Value, ct);
+                if (approverUser is null || approverUser.TenantId != user!.TenantId)
+                    return ApiSecurityGuard.ProblemFromError(Error.Forbidden("PdvSale.InvalidApprover", "Aprovador de desconto não pertence a este estabelecimento."));
             }
 
             var effectiveDiscount = 0m;
@@ -3952,7 +3976,7 @@ public static class PitakoV1Endpoints
                     req.OrderId,
                     effectiveDiscount,
                     effectiveDiscountReason,
-                    req.DiscountApprover,
+                    approverUser,
                     req.IdempotencyKey,
                     req.CustomerName,
                     req.CustomerCpf,
@@ -3973,18 +3997,20 @@ public static class PitakoV1Endpoints
             {
                 if (catalogStockItems.Count > 0)
                 {
-                    await catalogSvc.ValidateAndDecrementCatalogStockAsync(catalogStockItems, ct);
-
-                    var stockLines = catalogStockItems
-                        .GroupBy(x => x.ProductId)
-                        .Select(g => new OrderStockLineInput(g.Key, g.Sum(x => x.Quantity)))
-                        .ToList();
-                    await inventoryDeduction.DeductForOrderSaleAsync(
-                        user,
-                        settleRes.Value.Sale.Id,
-                        settleRes.Value.Receipt.ReceiptNumber,
-                        stockLines,
-                        ct);
+                    var decRes = await catalogSvc.ValidateAndDecrementCatalogStockAsync(catalogStockItems, ct);
+                    if (decRes.IsSuccess)
+                    {
+                        var stockLines = catalogStockItems
+                            .GroupBy(x => x.ProductId)
+                            .Select(g => new OrderStockLineInput(g.Key, g.Sum(x => x.Quantity)))
+                            .ToList();
+                        await inventoryDeduction.DeductForOrderSaleAsync(
+                            user,
+                            settleRes.Value.Sale.Id,
+                            settleRes.Value.Receipt.ReceiptNumber,
+                            stockLines,
+                            ct);
+                    }
                 }
 
                 await PitakoOperationsEndpoints.PdvSalesRankingHelper.IncrementCountsAsync(
@@ -4084,7 +4110,7 @@ public static class PitakoV1Endpoints
                 token,
                 defaultServiceChargePercent: serviceChargeCfg.Enabled ? serviceChargeCfg.Percent : 0m,
                 cancellationToken: ct));
-        });
+        }).RequireRateLimiting("public-interactive");
 
         v1.MapPost("/public/qr/{slug}/{token}/waiter-call", async (
             string slug,
@@ -4123,7 +4149,7 @@ public static class PitakoV1Endpoints
                     callRes = await qrSvc.CallWaiterAsync(resumed.Value.Session.SessionToken, req.CallType, req.Notes, ct);
             }
             return ToHttp(callRes, StatusCodes.Status201Created);
-        });
+        }).RequireRateLimiting("public-interactive");
     }
 
     private static void MapPrintingMarketplaceWhatsAppEndpoints(RouteGroupBuilder v1)
@@ -4320,9 +4346,37 @@ public static class PitakoV1Endpoints
 
     internal static string BuildMercadoPagoWebhookUrl(HttpContext http, string slug)
     {
-        var scheme = http.Request.Headers["X-Forwarded-Proto"].FirstOrDefault() ?? http.Request.Scheme;
-        var host = http.Request.Headers["X-Forwarded-Host"].FirstOrDefault() ?? http.Request.Host.Value;
+        var cfg = http.RequestServices.GetService<IConfiguration>();
+        var configured = cfg?["PublicApiUrl"]?.Trim().TrimEnd('/');
+        if (!string.IsNullOrWhiteSpace(configured) &&
+            Uri.TryCreate(configured, UriKind.Absolute, out var pubUri) &&
+            (pubUri.Scheme == Uri.UriSchemeHttps || pubUri.Scheme == Uri.UriSchemeHttp))
+        {
+            return $"{pubUri.Scheme}://{pubUri.Authority}/api/v1/public/webhooks/mercadopago/{Uri.EscapeDataString(slug)}";
+        }
+        var scheme = string.Equals(http.Request.Headers["X-Forwarded-Proto"].FirstOrDefault(), "https", StringComparison.OrdinalIgnoreCase)
+            ? "https"
+            : http.Request.Scheme;
+        var host = http.Request.Host.HasValue ? http.Request.Host.Value : "localhost";
         return $"{scheme}://{host}/api/v1/public/webhooks/mercadopago/{Uri.EscapeDataString(slug)}";
+    }
+
+    private static bool IsAllowedBrowserOrigin(HttpContext http, IConfiguration configuration)
+    {
+        var origin = http.Request.Headers.Origin.FirstOrDefault()?.Trim().TrimEnd('/');
+        if (string.IsNullOrWhiteSpace(origin))
+            return true; // Requisições nativas/CLI sem cabeçalho Origin de navegador
+
+        var envCors = (Environment.GetEnvironmentVariable("CORS_ALLOWED_ORIGINS") ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var configCors = configuration.GetSection("Security:AllowedCorsOrigins").Get<string[]>() ?? [];
+        var allowed = envCors.Length > 0 ? envCors : (configCors.Length > 0 ? configCors : ["http://localhost:3000"]);
+        foreach (var item in allowed)
+        {
+            if (string.Equals(origin, item.Trim().TrimEnd('/'), StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
     }
 
     private static string BuildFormattedPaymentMethod(PublicCheckoutReq req)
@@ -5222,7 +5276,7 @@ public sealed record SettlePdvHttpReq(
     Guid? OrderId = null,
     decimal DiscountAmount = 0m,
     string? DiscountReason = null,
-    User? DiscountApprover = null,
+    Guid? DiscountApproverUserId = null,
     string? IdempotencyKey = null,
     IReadOnlyList<PitakoOperationsEndpoints.PdvSoldProductCountReq>? SoldProductCounts = null,
     string? CustomerName = null,

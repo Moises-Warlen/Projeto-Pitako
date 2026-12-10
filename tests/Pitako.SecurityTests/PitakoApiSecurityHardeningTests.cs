@@ -2111,4 +2111,96 @@ public sealed class PitakoApiSecurityHardeningTests : IAsyncLifetime
             Assert.Equal("7894900011517", matched.GetProperty("barcode").GetString());
         }
     }
+
+    [Fact]
+    public async Task PrivilegeEscalation_ChatShortPhone_And_PdvApproverId_ShouldBeEnforced()
+    {
+        var storeLogin = await _client!.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "acai-demo",
+            email = "admin@tropicalexpress.com.br",
+            password = "Store@12345"
+        });
+        storeLogin.EnsureSuccessStatusCode();
+        var adminToken = (await storeLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        // 1. Descobre Id do Administrator e cria um usuário Manager
+        Guid adminUserId;
+        using (var usersGet = new HttpRequestMessage(HttpMethod.Get, "/api/v1/store/users"))
+        {
+            usersGet.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+            var usersArr = await (await _client.SendAsync(usersGet)).Content.ReadFromJsonAsync<JsonElement>();
+            adminUserId = usersArr.EnumerateArray()
+                .First(u => string.Equals(u.GetProperty("email").GetString(), "admin@tropicalexpress.com.br", StringComparison.OrdinalIgnoreCase))
+                .GetProperty("id").GetGuid();
+        }
+
+        const string managerEmail = "gerente.esc@tropicalexpress.com.br";
+        using (var createMgr = new HttpRequestMessage(HttpMethod.Post, "/api/v1/store/users"))
+        {
+            createMgr.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+            createMgr.Content = JsonContent.Create(new
+            {
+                fullName = "Gerente Segurança",
+                email = managerEmail,
+                password = "Manager@12345",
+                role = (int)EstablishmentRole.Manager,
+                allowedModules = new[] { "security", "pdv", "orders" }
+            });
+            var mgrRes = await _client.SendAsync(createMgr);
+            Assert.True(mgrRes.StatusCode is HttpStatusCode.Created or HttpStatusCode.OK or HttpStatusCode.Conflict);
+        }
+
+        var mgrLogin = await _client.PostAsJsonAsync("/api/v1/auth/login-store", new
+        {
+            storeSlug = "acai-demo",
+            email = managerEmail,
+            password = "Manager@12345"
+        });
+        mgrLogin.EnsureSuccessStatusCode();
+        var mgrToken = (await mgrLogin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("accessToken").GetString()!;
+
+        // Manager NÃO pode resetar senha ou desativar Administrator (403)
+        using (var resetReq = new HttpRequestMessage(HttpMethod.Post, $"/api/v1/store/users/{adminUserId}/reset-password"))
+        {
+            resetReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", mgrToken);
+            resetReq.Content = JsonContent.Create(new { newPassword = "Hacked@12345" });
+            Assert.Equal(HttpStatusCode.Forbidden, (await _client.SendAsync(resetReq)).StatusCode);
+        }
+
+        using (var activeReq = new HttpRequestMessage(HttpMethod.Patch, $"/api/v1/store/users/{adminUserId}/status"))
+        {
+            activeReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", mgrToken);
+            activeReq.Content = JsonContent.Create(new { isActive = false });
+            var activeRes = await _client.SendAsync(activeReq);
+            Assert.True(activeRes.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.NotFound or HttpStatusCode.MethodNotAllowed);
+        }
+
+        // 2. Chat da vitrine com telefone vazio ou curto não gera HTTP 500
+        foreach (var phone in new[] { "", "12" })
+        {
+            var chatRes = await _client.PostAsJsonAsync("/api/v1/public/store/acai-demo/chat", new
+            {
+                customerName = "Cliente Chat",
+                customerPhone = phone,
+                message = "oi, cardápio"
+            });
+            Assert.Equal(HttpStatusCode.OK, chatRes.StatusCode);
+        }
+
+        // 3. PDV rejeita DiscountApproverUserId forjado/inexistente com 403
+        using (var pdvReq = new HttpRequestMessage(HttpMethod.Post, "/api/v1/pdv/sales"))
+        {
+            pdvReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminToken);
+            pdvReq.Content = JsonContent.Create(new
+            {
+                cashRegisterSessionId = Guid.NewGuid(),
+                grossAmount = 50m,
+                payments = new[] { new { method = 1, amount = 50m } },
+                discountAmount = 0m,
+                discountApproverUserId = Guid.NewGuid()
+            });
+            Assert.Equal(HttpStatusCode.Forbidden, (await _client.SendAsync(pdvReq)).StatusCode);
+        }
+    }
 }

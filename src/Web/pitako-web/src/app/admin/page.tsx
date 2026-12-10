@@ -10,7 +10,7 @@ import { AdminAcaiConfigDto, AdminAcaiTab, AdminTeamTab } from "@/components/adm
 import { AdminComboExportDto } from "@/components/admin/AdminCatalogAndSheetsExportModal";
 import { AdminCategoryDto, AdminCatalogTab, AdminProductDto } from "@/components/admin/AdminCatalogTab";
 import { AdminBrandingAndStoreTab, AdminCouponDto } from "@/components/admin/AdminCommercialAndStoreTab";
-import { AdminSupplyDto } from "@/components/admin/AdminInventoryTab";
+import { AdminInventoryTab, AdminSupplyDto, AdminTechnicalSheetDto } from "@/components/admin/AdminInventoryTab";
 import { AdminModifierGroupDto, AdminModifiersTab } from "@/components/admin/AdminModifiersTab";
 import { AdminCustomerChatPanel, AdminWhatsAppBotPanel } from "@/components/admin/AdminChatAndBotPanel";
 import {
@@ -52,6 +52,7 @@ type AdminTabKey =
   | "whatsapp"
   | "reports"
   | "modifiers"
+  | "inventory"
   | "acai"
   | "builder"
   | "coupons"
@@ -180,6 +181,7 @@ export default function AdminStorePage() {
   const [modifierGroups, setModifierGroups] = useState<AdminModifierGroupDto[]>([]);
   const [acai, setAcai] = useState<AdminAcaiConfigDto>({ cupSizes: [], baseFlavors: [], freeToppings: [], paidAddons: [] });
   const [supplies, setSupplies] = useState<AdminSupplyDto[]>([]);
+  const [sheets, setSheets] = useState<AdminTechnicalSheetDto[]>([]);
   const [techSheetSummaries, setTechSheetSummaries] = useState<TechnicalSheetSummaryItem[]>([]);
   const [combos, setCombos] = useState<AdminComboExportDto[]>([]);
   const [formattedCnpj, setFormattedCnpj] = useState<string>("");
@@ -221,7 +223,7 @@ export default function AdminStorePage() {
     setToken(session.accessToken);
     if (session.storeSlug) setSlug(session.storeSlug);
 
-    const [meRes, brandRes, catRes, acaiRes, supRes, sheetSummaryRes, couponRes, userRes, comboRes, segRes] = await Promise.all([
+    const [meRes, brandRes, catRes, acaiRes, supRes, sheetRes, sheetSummaryRes, couponRes, userRes, comboRes, segRes] = await Promise.all([
       apiFetch<{ effectiveModules?: string[]; establishmentRole?: number | string; storeSlug?: string }>("/api/v1/auth/me", {}, session.accessToken),
       apiFetch<{
         legalName?: string;
@@ -255,6 +257,7 @@ export default function AdminStorePage() {
       ),
       apiFetch<AdminAcaiConfigDto>("/api/v1/acai/config", {}, session.accessToken),
       apiFetch<AdminSupplyDto[]>("/api/v1/inventory/supplies", {}, session.accessToken),
+      apiFetch<AdminTechnicalSheetDto[]>("/api/v1/inventory/technical-sheets", {}, session.accessToken),
       apiFetch<TechnicalSheetSummaryItem[]>("/api/v1/inventory/technical-sheets/summary", {}, session.accessToken),
       apiFetch<AdminCouponDto[]>("/api/v1/coupons", {}, session.accessToken),
       apiFetch<ManagedUserDto[]>("/api/v1/store/users", {}, session.accessToken),
@@ -335,12 +338,13 @@ export default function AdminStorePage() {
     }
     if (acaiRes.ok && acaiRes.data) setAcai(acaiRes.data);
     if (supRes.ok && supRes.data) setSupplies(supRes.data);
+    if (sheetRes.ok && sheetRes.data) setSheets(sheetRes.data);
     if (sheetSummaryRes.ok && sheetSummaryRes.data) setTechSheetSummaries(sheetSummaryRes.data);
     if (couponRes.ok && couponRes.data) setCoupons(couponRes.data);
     if (userRes.ok && userRes.data) setTeam(userRes.data);
     if (comboRes.ok && comboRes.data) setCombos(comboRes.data);
     if (segRes.ok && Array.isArray(segRes.data)) setSegmentProfiles(segRes.data);
-  }, []);
+  }, [router]);
 
   useEffect(() => {
     void refreshStoreData();
@@ -379,6 +383,7 @@ export default function AdminStorePage() {
     { key: "whatsapp", label: "WhatsApp | IA", moduleCode: "whatsapp" },
     { key: "reports", label: "Relatórios", moduleCode: "reports" },
     { key: "modifiers", label: "Categoria | Adicionais", moduleCode: "catalog" },
+    { key: "inventory", label: "Estoque | Insumos", moduleCode: "inventory" },
     ...(modalityBuilderTab ? [{ ...modalityBuilderTab, moduleCode: modalityBuilderTab.key === "acai" ? "acai" : "catalog" }] : []),
     { key: "coupons", label: "Cupons", moduleCode: "coupons" },
     { key: "printers", label: "Impressoras", moduleCode: "printing" },
@@ -427,6 +432,7 @@ export default function AdminStorePage() {
             <Link
               href={`/loja/${slug}`}
               target="_blank"
+              rel="noopener noreferrer"
               style={{ backgroundColor: "var(--store-accent)" }}
               className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-white shadow-sm"
             >
@@ -436,6 +442,7 @@ export default function AdminStorePage() {
             <Link
               href={`/totem?slug=${slug}`}
               target="_blank"
+              rel="noopener noreferrer"
               className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold text-slate-800 shadow-sm hover:bg-slate-50"
             >
               Totem <ExternalLink className="h-3.5 w-3.5" />
@@ -452,7 +459,13 @@ export default function AdminStorePage() {
       />
 
       {msg && (
-        <div className="mb-5 flex items-center justify-between rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-bold text-emerald-900 print:hidden">
+        <div
+          className={`mb-5 flex items-center justify-between rounded-2xl border px-4 py-3 text-xs font-bold print:hidden ${
+            /erro|falh|inválid/i.test(msg)
+              ? "border-rose-200 bg-rose-50 text-rose-900"
+              : "border-emerald-200 bg-emerald-50 text-emerald-900"
+          }`}
+        >
           <span>{msg}</span>
           <button type="button" onClick={() => setMsg(null)} className="underline">Fechar</button>
         </div>
@@ -543,6 +556,17 @@ export default function AdminStorePage() {
       )}
 
       {tab === "security" && <AdminSecurityFirewallPanel token={token} />}
+
+      {tab === "inventory" && (
+        <AdminInventoryTab
+          token={token}
+          supplies={supplies}
+          sheets={sheets}
+          products={products.map((p) => ({ id: p.id, name: p.name }))}
+          onNotify={notifyAdmin}
+          onReload={handleReloadStoreData}
+        />
+      )}
 
       {tab === "modifiers" && (
         <AdminModifiersTab

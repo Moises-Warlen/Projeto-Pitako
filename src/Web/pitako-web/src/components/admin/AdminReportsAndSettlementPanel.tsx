@@ -2,7 +2,7 @@
 
 import { BarChart3, Bike, Calendar, CheckCircle2, Clock, DollarSign, Download, Flame, MessageCircle, Plus, Printer, Send, TrendingUp } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { API_BASE_URL, apiFetch, resolveMediaUrl } from "@/lib/api";
+import { API_BASE_URL, apiFetch, resolveMediaUrl, toLocalDateInputValue } from "@/lib/api";
 
 async function loadLogoAsDataUrl(url?: string | null): Promise<string | null> {
   const resolved = resolveMediaUrl(url);
@@ -116,9 +116,9 @@ export function AdminReportsAndSettlementPanel({
   const [datePreset, setDatePreset] = useState<"1" | "7" | "15" | "30" | "custom">("7");
   const [startDate, setStartDate] = useState(() => {
     const d = new Date(Date.now() - 6 * 86400_000);
-    return d.toISOString().slice(0, 10);
+    return toLocalDateInputValue(d);
   });
-  const [endDate, setEndDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [endDate, setEndDate] = useState(() => toLocalDateInputValue());
   const [courierId, setCourierId] = useState("");
   const [runStatus, setRunStatus] = useState("");
   const [report, setReport] = useState<ExecutiveReportDto | null>(null);

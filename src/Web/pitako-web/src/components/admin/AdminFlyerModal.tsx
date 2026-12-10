@@ -411,6 +411,7 @@ export function AdminFlyerModal({
             <Link
               href={`/loja/${slug}`}
               target="_blank"
+              rel="noopener noreferrer"
               className="inline-flex items-center gap-1 rounded-xl bg-white/10 px-3 py-1.5 text-xs font-bold text-white hover:bg-white/20"
             >
               Ver Cardápio Online <ExternalLink className="h-3.5 w-3.5" />

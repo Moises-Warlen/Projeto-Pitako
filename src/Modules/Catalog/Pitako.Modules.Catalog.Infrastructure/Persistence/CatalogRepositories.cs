@@ -28,7 +28,8 @@ public sealed class EfProductRepository(CatalogDbContext db) : IProductRepositor
             .Include(p => p.Images)
             .Include(p => p.Variations)
             .Include(p => p.ModifierLinks)
-            .Include(p => p.VariationRules);
+            .Include(p => p.VariationRules)
+            .AsSplitQuery();
 
     public Task<Product?> FindByIdAsync(Guid productId, CancellationToken cancellationToken = default) =>
         FullQuery().FirstOrDefaultAsync(p => p.Id == productId, cancellationToken);

@@ -158,23 +158,24 @@ public static class ReportFormatExporters
         lines.Add(string.Join(" | ", dataset.Columns));
         lines.Add(new string('-', 78));
 
-        foreach (var row in dataset.Rows.Take(38))
-            lines.Add(string.Join(" | ", row));
-
-        var contentSb = new StringBuilder();
-        contentSb.AppendLine("BT");
-        contentSb.AppendLine("/F1 10 Tf");
-        contentSb.AppendLine("40 800 Td");
-        contentSb.AppendLine("14 TL");
-        foreach (var line in lines)
+        if (dataset.Rows.Count == 0)
         {
-            contentSb.Append('(').Append(EscapePdfText(line)).AppendLine(") Tj T*");
+            lines.Add("(Sem registros no periodo informado)");
         }
-        contentSb.AppendLine("ET");
+        else
+        {
+            foreach (var row in dataset.Rows)
+                lines.Add(string.Join(" | ", row));
+        }
+
+        const int linesPerPage = 44;
+        var pageChunks = new List<List<string>>();
+        for (var i = 0; i < lines.Count; i += linesPerPage)
+            pageChunks.Add(lines.Skip(i).Take(linesPerPage).ToList());
+        if (pageChunks.Count == 0)
+            pageChunks.Add(new List<string> { "PITAKO" });
 
         var enc = Encoding.Latin1;
-        var streamBytes = enc.GetBytes(contentSb.ToString());
-
         using var ms = new MemoryStream();
         void WriteAscii(string s) => ms.Write(enc.GetBytes(s));
 
@@ -187,22 +188,44 @@ public static class ReportFormatExporters
             WriteAscii($"{id} 0 obj\n");
         }
 
+        // 1: Catalog, 2: Pages, 3: Shared Font, then pairs (pageId, contentId)
+        var pageCount = pageChunks.Count;
+        var pageIds = Enumerable.Range(0, pageCount).Select(idx => 4 + (idx * 2)).ToArray();
+
         BeginObj(1);
         WriteAscii("<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
 
         BeginObj(2);
-        WriteAscii("<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+        var kidsStr = string.Join(" ", pageIds.Select(pid => $"{pid} 0 R"));
+        WriteAscii($"<< /Type /Pages /Kids [{kidsStr}] /Count {pageCount} >>\nendobj\n");
 
         BeginObj(3);
-        WriteAscii("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj\n");
-
-        BeginObj(4);
         WriteAscii("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>\nendobj\n");
 
-        BeginObj(5);
-        WriteAscii($"<< /Length {streamBytes.Length} >>\nstream\n");
-        ms.Write(streamBytes);
-        WriteAscii("\nendstream\nendobj\n");
+        for (var p = 0; p < pageCount; p++)
+        {
+            var pageObjId = 4 + (p * 2);
+            var contentObjId = pageObjId + 1;
+
+            BeginObj(pageObjId);
+            WriteAscii($"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 3 0 R >> >> /Contents {contentObjId} 0 R >>\nendobj\n");
+
+            var contentSb = new StringBuilder();
+            contentSb.AppendLine("BT");
+            contentSb.AppendLine("/F1 9.5 Tf");
+            contentSb.AppendLine("36 806 Td");
+            contentSb.AppendLine("14 TL");
+            foreach (var line in pageChunks[p])
+                contentSb.Append('(').Append(EscapePdfText(line)).AppendLine(") Tj T*");
+            contentSb.Append('(').Append(EscapePdfText($"Pagina {p + 1} de {pageCount}")).AppendLine(") Tj");
+            contentSb.AppendLine("ET");
+
+            var streamBytes = enc.GetBytes(contentSb.ToString());
+            BeginObj(contentObjId);
+            WriteAscii($"<< /Length {streamBytes.Length} >>\nstream\n");
+            ms.Write(streamBytes);
+            WriteAscii("\nendstream\nendobj\n");
+        }
 
         var xrefOffset = ms.Position;
         WriteAscii($"xref\n0 {offsets.Count + 1}\n");
@@ -242,6 +265,9 @@ public static class ReportFormatExporters
 
     private static string EscapePdfText(string input) =>
         (input ?? string.Empty)
+            .Replace("\r\n", " ", StringComparison.Ordinal)
+            .Replace("\r", " ", StringComparison.Ordinal)
+            .Replace("\n", " ", StringComparison.Ordinal)
             .Replace("\\", "\\\\", StringComparison.Ordinal)
             .Replace("(", "\\(", StringComparison.Ordinal)
             .Replace(")", "\\)", StringComparison.Ordinal);

@@ -21,16 +21,17 @@ public sealed class AgentRuntimeState
             if (!string.IsNullOrWhiteSpace(tradeName))
                 StoreTradeName = tradeName;
             CloudDefaultScale = scale;
-            if (scale is not null && !string.IsNullOrWhiteSpace(scale.EndpointOrPort))
-                AllowedHardwareEndpoints.Add(scale.EndpointOrPort.Trim());
             if (hardwareEndpoints is not null)
             {
+                AllowedHardwareEndpoints.Clear();
                 foreach (var ep in hardwareEndpoints)
                 {
                     if (!string.IsNullOrWhiteSpace(ep))
                         AllowedHardwareEndpoints.Add(ep.Trim());
                 }
             }
+            if (scale is not null && !string.IsNullOrWhiteSpace(scale.EndpointOrPort))
+                AllowedHardwareEndpoints.Add(scale.EndpointOrPort.Trim());
             LastCloudSyncUtc = utcNow;
             LastCloudError = null;
         }

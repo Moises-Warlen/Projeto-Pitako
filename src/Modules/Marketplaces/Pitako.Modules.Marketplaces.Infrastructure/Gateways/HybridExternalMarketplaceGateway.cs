@@ -62,13 +62,15 @@ public sealed class HybridExternalMarketplaceGateway(
                     clientId, clientSecret, targetExternalId ?? string.Empty, "requestCancellation", ExtractString(payloadJson, "reason"), cancellationToken);
 
             case MarketplaceActionKind.ToggleStoreOpenClose:
-                var pause = ExtractBool(payloadJson, "pauseStore");
+                var pause = ExtractBoolOrFallback(payloadJson, "pauseStore", "paused", defaultValue: false);
                 var reason = ExtractString(payloadJson, "reason");
                 return await ifoodClient.ToggleMerchantPauseAsync(
                     clientId, clientSecret, binding.ExternalMerchantId, pause, reason, cancellationToken);
 
             case MarketplaceActionKind.ToggleItemAvailability:
-                var available = ExtractBool(payloadJson, "available");
+                var available = HasJsonProperty(payloadJson, "available")
+                    ? ExtractBool(payloadJson, "available")
+                    : !ExtractBool(payloadJson, "paused");
                 return await ifoodClient.UpdateCatalogItemStatusOrPriceAsync(
                     clientId, clientSecret, binding.ExternalMerchantId, targetExternalId ?? string.Empty, available, null, cancellationToken);
 
@@ -82,6 +84,22 @@ public sealed class HybridExternalMarketplaceGateway(
                     account, binding, action, targetExternalId, payloadJson, cancellationToken);
         }
     }
+
+    private static bool HasJsonProperty(string json, string key)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            return doc.RootElement.TryGetProperty(key, out _);
+        }
+        catch { return false; }
+    }
+
+    private static bool ExtractBoolOrFallback(string json, string primaryKey, string fallbackKey, bool defaultValue) =>
+        HasJsonProperty(json, primaryKey)
+            ? ExtractBool(json, primaryKey)
+            : (HasJsonProperty(json, fallbackKey) ? ExtractBool(json, fallbackKey) : defaultValue);
 
     private static bool ExtractBool(string json, string key)
     {

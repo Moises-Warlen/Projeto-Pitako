@@ -1,7 +1,7 @@
 "use client";
 
 import { Utensils } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { resolveMediaUrl } from "@/lib/api";
 
 export function formatBrl(value: number): string {
@@ -23,6 +23,10 @@ export function ProductMediaFrame({
 }) {
   const [failed, setFailed] = useState(false);
   const resolved = resolveMediaUrl(src);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [resolved]);
 
   if (resolved && !failed) {
     return (

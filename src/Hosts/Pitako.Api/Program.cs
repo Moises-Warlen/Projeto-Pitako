@@ -52,6 +52,7 @@ public static class PitakoApiHostBuilder
             });
         });
 
+        var rateAuditCooldown = new System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset>(StringComparer.Ordinal);
         builder.Services.AddRateLimiter(options =>
         {
             options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -59,14 +60,22 @@ public static class PitakoApiHostBuilder
             {
                 try
                 {
+                    var ip = rejectedCtx.HttpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+                    var path = rejectedCtx.HttpContext.Request.Path.ToString();
                     var sp = rejectedCtx.HttpContext.RequestServices;
+                    var clock = sp.GetService<Pitako.SharedKernel.Time.IClock>();
+                    var now = clock?.UtcNow ?? DateTimeOffset.UtcNow;
+                    var cdKey = $"{ip}:{path}";
+                    if (rateAuditCooldown.TryGetValue(cdKey, out var last) && (now - last).TotalSeconds < 30)
+                        return;
+                    if (rateAuditCooldown.Count > 5000)
+                        rateAuditCooldown.Clear();
+                    rateAuditCooldown[cdKey] = now;
+
                     var auditRepo = sp.GetService<Pitako.Modules.Security.Application.Abstractions.ISecurityAuditRepository>();
                     var secDb = sp.GetService<Pitako.Modules.Security.Infrastructure.Persistence.SecurityDbContext>();
-                    var clock = sp.GetService<Pitako.SharedKernel.Time.IClock>();
                     if (auditRepo is not null && secDb is not null && clock is not null)
                     {
-                        var ip = rejectedCtx.HttpContext.Connection.RemoteIpAddress?.ToString();
-                        var path = rejectedCtx.HttpContext.Request.Path.ToString();
                         await auditRepo.AddAsync(new Pitako.Modules.Security.Domain.SecurityAuditLog(
                             Guid.NewGuid(),
                             Pitako.Modules.Security.Domain.SecurityEventType.LoginRateLimited,
@@ -132,6 +141,33 @@ public static class PitakoApiHostBuilder
             options.AddPolicy("agent-poll", httpContext =>
                 RateLimitPartition.GetFixedWindowLimiter(
                     ResolvePartitionKey(httpContext, "agent-poll"),
+                    _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = 120,
+                        Window = TimeSpan.FromMinutes(1),
+                        QueueLimit = 0
+                    }));
+            options.AddPolicy("public-checkout", httpContext =>
+                RateLimitPartition.GetFixedWindowLimiter(
+                    ResolvePartitionKey(httpContext, "public-checkout"),
+                    _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = 60,
+                        Window = TimeSpan.FromMinutes(1),
+                        QueueLimit = 0
+                    }));
+            options.AddPolicy("public-interactive", httpContext =>
+                RateLimitPartition.GetFixedWindowLimiter(
+                    ResolvePartitionKey(httpContext, "public-interactive"),
+                    _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = 180,
+                        Window = TimeSpan.FromMinutes(1),
+                        QueueLimit = 0
+                    }));
+            options.AddPolicy("webhook-ingress", httpContext =>
+                RateLimitPartition.GetFixedWindowLimiter(
+                    ResolvePartitionKey(httpContext, "webhook-ingress"),
                     _ => new FixedWindowRateLimiterOptions
                     {
                         PermitLimit = 120,

@@ -257,6 +257,13 @@ public sealed class UserAuthorizationService
             return Result.Failure(Error.Forbidden("Security.PermissionEditForbidden", "Permissão insuficiente para ativar/desativar usuários."));
         }
 
+        if (actor.Scope == UserScope.Establishment &&
+            targetUser.EstablishmentRole == EstablishmentRole.Administrator &&
+            actor.EstablishmentRole != EstablishmentRole.Administrator)
+        {
+            return Result.Failure(Error.Forbidden("Security.AdminTargetForbidden", "Somente um Administrador principal da loja pode ativar ou desativar outro Administrador."));
+        }
+
         if (!isActive && targetUser.Id == actor.Id)
             return Result.Failure(Error.Validation("User.SelfDeactivateForbidden", "Você não pode desativar seu próprio usuário."));
 
@@ -295,6 +302,12 @@ public sealed class UserAuthorizationService
             {
                 return Result.Failure(Error.Forbidden("Security.MasterAccessDenied", "Permissão insuficiente para redefinir senha SaaS."));
             }
+
+            if (targetUser.SaasRole == SaasRole.MasterAdministrator &&
+                actor.SaasRole != SaasRole.MasterAdministrator)
+            {
+                return Result.Failure(Error.Forbidden("Security.MasterAdminTargetForbidden", "Somente um Master Administrador pode redefinir a senha de outro Master Administrador."));
+            }
         }
         else if (targetUser.TenantId.HasValue)
         {
@@ -312,6 +325,13 @@ public sealed class UserAuthorizationService
                 !actor.HasPermission(SystemModules.Security, PermissionAction.Edit))
             {
                 return Result.Failure(Error.Forbidden("Security.ResetPasswordForbidden", "Apenas administradores autorizados podem resetar senhas da equipe."));
+            }
+
+            if (actor.Scope == UserScope.Establishment &&
+                targetUser.EstablishmentRole == EstablishmentRole.Administrator &&
+                actor.EstablishmentRole != EstablishmentRole.Administrator)
+            {
+                return Result.Failure(Error.Forbidden("Security.AdminTargetForbidden", "Somente um Administrador principal da loja pode redefinir a senha de outro Administrador."));
             }
         }
 

@@ -285,9 +285,18 @@ public sealed class StoreVisualIdentity : TenantScopedAggregateRoot
         if (normalizedLayout is not ("grid" or "list" or "showcase"))
             return Result.Failure(Error.Validation("Branding.InvalidLayout", "Layout de cardápio inválido (permitido: grid, list, showcase)."));
 
-        DraftLogoUrl = NormalizeOptionalUrl(logoUrl);
-        DraftCoverImageUrl = NormalizeOptionalUrl(coverImageUrl);
-        DraftSlogan = string.IsNullOrWhiteSpace(slogan) ? null : slogan.Trim();
+        var cleanLogo = NormalizeOptionalUrl(logoUrl);
+        var cleanCover = NormalizeOptionalUrl(coverImageUrl);
+        if (cleanLogo is { Length: > 500 })
+            return Result.Failure(Error.Validation("Branding.LogoUrlTooLong", "URL da logo deve ter no máximo 500 caracteres."));
+        if (cleanCover is { Length: > 500 })
+            return Result.Failure(Error.Validation("Branding.CoverUrlTooLong", "URL da capa deve ter no máximo 500 caracteres."));
+        if (operatingHoursJson is { Length: > 2500 })
+            return Result.Failure(Error.Validation("Branding.HoursTooLong", "Configuração de horários excedeu o limite máximo permitido (2500 caracteres)."));
+
+        DraftLogoUrl = cleanLogo;
+        DraftCoverImageUrl = cleanCover;
+        DraftSlogan = TruncateOptional(slogan, 350);
         DraftPrimaryColorHex = paletteResult.Value.PrimaryColorHex;
         DraftSecondaryColorHex = paletteResult.Value.SecondaryColorHex;
         DraftAccentColorHex = paletteResult.Value.AccentColorHex;
@@ -295,11 +304,11 @@ public sealed class StoreVisualIdentity : TenantScopedAggregateRoot
         if (operatingHoursJson is not null)
             DraftOperatingHoursJson = string.IsNullOrWhiteSpace(operatingHoursJson) ? null : operatingHoursJson.Trim();
         if (announcementText is not null)
-            DraftAnnouncementText = string.IsNullOrWhiteSpace(announcementText) ? null : announcementText.Trim();
+            DraftAnnouncementText = TruncateOptional(announcementText, 500);
         if (whatsAppNumber is not null)
-            DraftWhatsAppNumber = string.IsNullOrWhiteSpace(whatsAppNumber) ? null : whatsAppNumber.Trim();
+            DraftWhatsAppNumber = TruncateOptional(whatsAppNumber, 32);
         if (instagramHandle is not null)
-            DraftInstagramHandle = string.IsNullOrWhiteSpace(instagramHandle) ? null : instagramHandle.Trim();
+            DraftInstagramHandle = TruncateOptional(instagramHandle, 80);
 
         if (draftBanners is not null)
         {
@@ -308,14 +317,18 @@ public sealed class StoreVisualIdentity : TenantScopedAggregateRoot
             {
                 if (string.IsNullOrWhiteSpace(banner.Title) || string.IsNullOrWhiteSpace(banner.ImageUrl))
                     return Result.Failure(Error.Validation("Branding.InvalidBanner", "Banner exige título e URL da imagem."));
+                var bannerImg = banner.ImageUrl.Trim();
+                var bannerTarget = NormalizeOptionalUrl(banner.TargetUrl);
+                if (bannerImg.Length > 500 || bannerTarget is { Length: > 500 })
+                    return Result.Failure(Error.Validation("Branding.BannerUrlTooLong", "URL de banner deve ter no máximo 500 caracteres."));
 
                 _banners.Add(new StoreBanner(
                     Guid.NewGuid(),
                     Id,
                     TenantId,
-                    banner.Title.Trim(),
-                    banner.ImageUrl.Trim(),
-                    NormalizeOptionalUrl(banner.TargetUrl),
+                    TruncateOptional(banner.Title, 240) ?? "Banner",
+                    bannerImg,
+                    bannerTarget,
                     banner.DisplayOrder,
                     isDraft: true));
             }
@@ -429,4 +442,12 @@ public sealed class StoreVisualIdentity : TenantScopedAggregateRoot
 
     private static string? NormalizeOptionalUrl(string? url) =>
         string.IsNullOrWhiteSpace(url) ? null : url.Trim();
+
+    private static string? TruncateOptional(string? text, int maxLength)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return null;
+        var trimmed = text.Trim();
+        return trimmed.Length <= maxLength ? trimmed : trimmed[..maxLength];
+    }
 }

@@ -35,7 +35,7 @@ import { SecurityAlertRulesCard } from "@/components/SecurityAlertRulesCard";
 import { MasterSaasUsersTab, MasterStoreUsersModal } from "@/components/master/MasterUsersAndStoreAccess";
 import { MasterBillingTab, MasterTicketsTab } from "@/components/master/MasterBillingAndTicketsTabs";
 import { MasterAuditAndLgpdTab, MasterBiAndReportsTab, MasterSaasFinanceTab } from "@/components/master/MasterFinanceAndBiTabs";
-import { apiFetch, clearSession, loadSession, resolveMediaUrl } from "@/lib/api";
+import { apiFetch, clearSession, loadSession, resolveMediaUrl, toLocalDateInputValue } from "@/lib/api";
 import { getStoreRoleDefaultModules, STORE_PERMISSION_MODULES, STORE_ROLES } from "@/lib/permissionsCatalog";
 
 const MASTER_TOAST_KEY = "pitako_master_toast";
@@ -244,9 +244,9 @@ export default function MasterPanelPage() {
   const [kpiCustomStart, setKpiCustomStart] = useState<string>(() => {
     const d = new Date();
     d.setDate(1);
-    return d.toISOString().slice(0, 10);
+    return toLocalDateInputValue(d);
   });
-  const [kpiCustomEnd, setKpiCustomEnd] = useState<string>(() => new Date().toISOString().slice(0, 10));
+  const [kpiCustomEnd, setKpiCustomEnd] = useState<string>(() => toLocalDateInputValue());
   const [loadingIndicators, setLoadingIndicators] = useState(false);
 
   // 5. E-mail & SMTP
@@ -2361,7 +2361,7 @@ export default function MasterPanelPage() {
                         type="button"
                         onClick={() => {
                           setEditingDueCustomerId(editingDueCustomerId === c.id ? null : c.id);
-                          setDueDateInput(c.dueDateUtc ? c.dueDateUtc.slice(0, 10) : new Date().toISOString().slice(0, 10));
+                          setDueDateInput(c.dueDateUtc ? c.dueDateUtc.slice(0, 10) : toLocalDateInputValue());
                         }}
                         className="rounded-lg border border-zinc-700 px-3 py-1.5 text-xs font-semibold text-zinc-200 hover:bg-zinc-800"
                       >

@@ -26,7 +26,7 @@ public sealed class IFoodHttpApiClient : IIFoodPlatformClient
     private readonly Func<HttpClient> _httpFactory;
     private readonly string _baseUrl;
     private readonly ConcurrentDictionary<string, CachedToken> _tokenCache = new(StringComparer.Ordinal);
-    private readonly SemaphoreSlim _tokenLock = new(1, 1);
+    private readonly ConcurrentDictionary<string, SemaphoreSlim> _tokenLocks = new(StringComparer.Ordinal);
 
     public IFoodHttpApiClient(Func<HttpClient> httpFactory, string? baseUrl = null)
     {
@@ -601,7 +601,8 @@ public sealed class IFoodHttpApiClient : IIFoodPlatformClient
         if (!forceRefresh && _tokenCache.TryGetValue(cacheKey, out var cached) && cached.ExpiresAtUtc > DateTimeOffset.UtcNow.AddSeconds(90))
             return Result.Success(cached.AccessToken);
 
-        await _tokenLock.WaitAsync(cancellationToken);
+        var tokenLock = _tokenLocks.GetOrAdd(cacheKey, _ => new SemaphoreSlim(1, 1));
+        await tokenLock.WaitAsync(cancellationToken);
         try
         {
             if (!forceRefresh && _tokenCache.TryGetValue(cacheKey, out cached) && cached.ExpiresAtUtc > DateTimeOffset.UtcNow.AddSeconds(90))
@@ -639,7 +640,7 @@ public sealed class IFoodHttpApiClient : IIFoodPlatformClient
         }
         finally
         {
-            _tokenLock.Release();
+            tokenLock.Release();
         }
     }
 

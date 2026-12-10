@@ -522,4 +522,17 @@ public sealed class Order : TenantScopedAggregateRoot
 
         return Result.Success();
     }
+
+    public void AnonymizeCustomerPii(string anonymousToken)
+    {
+        var token = string.IsNullOrWhiteSpace(anonymousToken) ? "ANON-LGPD" : anonymousToken.Trim();
+        if (token.Length > 160) token = token[..160];
+        CustomerName = token;
+        CustomerIdentifier = token;
+        CustomerPhone = null;
+        DeliveryAddressSummary = null;
+        DestinationLatitude = null;
+        DestinationLongitude = null;
+        DeliveryPinCode = null;
+    }
 }

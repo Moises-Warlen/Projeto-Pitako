@@ -176,4 +176,88 @@ public sealed class MarketplaceBulkSyncIntegrationTests : IAsyncLifetime
             Assert.Equal(2, failJob.FailedCount);
         }
     }
+
+    [Fact]
+    public async Task HybridExternalMarketplaceGateway_ShouldTranslateBulkSyncPausedJsonToIFoodCalls()
+    {
+        var tenantId = Guid.NewGuid();
+        var acc = MarketplacePartnerAccount.Create(
+            tenantId,
+            MarketplaceProvider.IFood,
+            "Matriz",
+            Guid.NewGuid().ToString(),
+            _protector.Protect("secret-123")).Value;
+        var binding = MarketplaceStoreBinding.Create(tenantId, acc, "merchant-uuid-1", "Loja Centro").Value;
+
+        var stubClient = new RecordingIFoodClient();
+        var gateway = new HybridExternalMarketplaceGateway(stubClient, _protector);
+
+        var pauseStoreRes = await gateway.ExecuteRemoteActionAsync(
+            acc,
+            binding,
+            MarketplaceActionKind.ToggleStoreOpenClose,
+            null,
+            "{\"paused\":true,\"reason\":\"Manutencao\"}");
+        Assert.True(pauseStoreRes.IsSuccess);
+        Assert.Equal(("merchant-uuid-1", true, "Manutencao"), Assert.Single(stubClient.MerchantPauses));
+
+        var pauseItemRes = await gateway.ExecuteRemoteActionAsync(
+            acc,
+            binding,
+            MarketplaceActionKind.ToggleItemAvailability,
+            "SKU-1",
+            "{\"sku\":\"SKU-1\",\"paused\":true}");
+        Assert.True(pauseItemRes.IsSuccess);
+
+        var resumeItemRes = await gateway.ExecuteRemoteActionAsync(
+            acc,
+            binding,
+            MarketplaceActionKind.ToggleItemAvailability,
+            "SKU-1",
+            "{\"sku\":\"SKU-1\",\"paused\":false}");
+        Assert.True(resumeItemRes.IsSuccess);
+
+        Assert.Equal(2, stubClient.ItemUpdates.Count);
+        Assert.Equal(("SKU-1", false), stubClient.ItemUpdates[0]);
+        Assert.Equal(("SKU-1", true), stubClient.ItemUpdates[1]);
+    }
+
+    private sealed class RecordingIFoodClient : IIFoodPlatformClient
+    {
+        public List<(string MerchantId, bool Paused, string? Reason)> MerchantPauses { get; } = [];
+        public List<(string ItemId, bool? Available)> ItemUpdates { get; } = [];
+
+        public Task<Result<string>> AuthenticateAsync(string clientId, string clientSecret, CancellationToken ct = default) =>
+            Task.FromResult(Result.Success("tok"));
+
+        public Task<Result<IReadOnlyList<IFoodMerchantSummary>>> ListMerchantsAsync(string clientId, string clientSecret, CancellationToken ct = default) =>
+            Task.FromResult(Result.Success<IReadOnlyList<IFoodMerchantSummary>>([]));
+
+        public Task<Result<IFoodMerchantSummary>> GetMerchantByIdAsync(string clientId, string clientSecret, string merchantId, CancellationToken ct = default) =>
+            Task.FromResult(Result.Success(new IFoodMerchantSummary(merchantId, "Loja", null, "AVAILABLE")));
+
+        public Task<Result<IReadOnlyList<IFoodPolledEvent>>> PollEventsAsync(string clientId, string clientSecret, IReadOnlyList<string>? merchantIds = null, CancellationToken ct = default) =>
+            Task.FromResult(Result.Success<IReadOnlyList<IFoodPolledEvent>>([]));
+
+        public Task<Result> AcknowledgeEventsAsync(string clientId, string clientSecret, IReadOnlyList<string> eventIds, CancellationToken ct = default) =>
+            Task.FromResult(Result.Success());
+
+        public Task<Result<IFoodOrderHydrationDto>> GetOrderDetailsAsync(string clientId, string clientSecret, string orderId, CancellationToken ct = default) =>
+            Task.FromResult(Result.Failure<IFoodOrderHydrationDto>(Error.NotFound("Test", "unused")));
+
+        public Task<Result<string>> ExecuteOrderStatusTransitionAsync(string clientId, string clientSecret, string orderId, string actionSegment, string? reason = null, CancellationToken ct = default) =>
+            Task.FromResult(Result.Success("ok"));
+
+        public Task<Result<string>> ToggleMerchantPauseAsync(string clientId, string clientSecret, string merchantId, bool pauseStore, string? reason = null, CancellationToken ct = default)
+        {
+            MerchantPauses.Add((merchantId, pauseStore, reason));
+            return Task.FromResult(Result.Success("ok"));
+        }
+
+        public Task<Result<string>> UpdateCatalogItemStatusOrPriceAsync(string clientId, string clientSecret, string merchantId, string externalCode, bool? available, decimal? price, CancellationToken ct = default)
+        {
+            ItemUpdates.Add((externalCode, available));
+            return Task.FromResult(Result.Success("ok"));
+        }
+    }
 }

@@ -1558,7 +1558,10 @@ public sealed class CatalogManagementService : IUniversalCatalogQuoteService
                     ProductPricingStrategy.FlavorAveragePrice or ProductPricingStrategy.FlavorProportional => decimal.Round(expandedFlavorPrices.Average(), 2, MidpointRounding.AwayFromZero),
                     _ => basePrice.Amount
                 };
-                effectiveBasePrice = Money.Create(computed, basePrice.Currency).Value;
+                var baseRes = Money.Create(computed, basePrice.Currency);
+                if (baseRes.IsFailure)
+                    return Result.Failure<CatalogProductQuote>(baseRes.Error);
+                effectiveBasePrice = baseRes.Value;
             }
         }
 
@@ -1618,7 +1621,12 @@ public sealed class CatalogManagementService : IUniversalCatalogQuoteService
                 }
 
                 if (chargedAmountForLine > 0m)
-                    modifierExtra = modifierExtra.Add(Money.Create(chargedAmountForLine, basePrice.Currency).Value);
+                {
+                    var extraRes = Money.Create(chargedAmountForLine, basePrice.Currency);
+                    if (extraRes.IsFailure)
+                        return Result.Failure<CatalogProductQuote>(extraRes.Error);
+                    modifierExtra = modifierExtra.Add(extraRes.Value);
+                }
 
                 var prefix = grp.SelectionKind == ModifierGroupKind.IngredientRemoval
                     ? "Sem "

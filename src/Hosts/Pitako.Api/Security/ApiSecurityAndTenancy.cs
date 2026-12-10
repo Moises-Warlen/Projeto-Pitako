@@ -30,6 +30,8 @@ public sealed class PitakoSecurityHeadersMiddleware(RequestDelegate next)
         context.Response.Headers["Referrer-Policy"] = "no-referrer";
         context.Response.Headers["X-XSS-Protection"] = "0";
         context.Response.Headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=(self)";
+        if (!context.Response.Headers.ContainsKey("Content-Security-Policy"))
+            context.Response.Headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'";
 
         if (context.Request.IsHttps)
             context.Response.Headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains";

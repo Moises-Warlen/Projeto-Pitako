@@ -30,6 +30,11 @@ export function setLocalAgentBridgeSecret(secret?: string | null): void {
   cachedBridgeSecret = secret?.trim() || null;
 }
 
+export function clearLocalAgentBridgeSecret(): void {
+  cachedBridgeSecret = null;
+  inflightSecretFetch = null;
+}
+
 async function resolveLocalBridgeSecret(): Promise<string | null> {
   if (cachedBridgeSecret) return cachedBridgeSecret;
   if (typeof window === "undefined") return null;

@@ -515,7 +515,7 @@ public static class PitakoIFoodEndpoints
                 ignoredDuplicates = res.Value.IgnoredDuplicatesCount,
                 createdOrderNumbers = res.Value.CreatedOrderNumbers
             });
-        });
+        }).RequireRateLimiting("webhook-ingress");
     }
 
     public static string ResolvePublicApiUrl(IConfiguration configuration, HttpContext http)

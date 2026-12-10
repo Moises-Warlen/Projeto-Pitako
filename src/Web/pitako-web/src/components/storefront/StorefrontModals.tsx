@@ -1,7 +1,7 @@
 "use client";
 
 import { Check, CheckCircle2, Clock, Copy, CreditCard, MessageCircle, PackageCheck, QrCode, Search, Truck, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { QrCodeMatrix } from "@/components/QrCodeMatrix";
 import { OrderTrackingResponse, StoreOperatingStatus } from "@/types/menu";
 import { formatBrl } from "./ProductMediaFrame";
@@ -127,6 +127,12 @@ export function OrderTrackingModal({
   const [copiedPix, setCopiedPix] = useState(false);
   const [busy, setBusy] = useState(false);
   const [verifyingPix, setVerifyingPix] = useState(false);
+
+  useEffect(() => {
+    if (initialOrder?.orderNumber) {
+      setSearchCode(initialOrder.orderNumber);
+    }
+  }, [initialOrder?.orderNumber]);
 
   if (!open) return null;
 
@@ -405,7 +411,7 @@ export function OrderTrackingModal({
               <a
                 href={waCopyUrl}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-4 py-3 text-xs font-bold text-white hover:bg-emerald-700"
               >
                 <MessageCircle className="h-4 w-4" /> Receber Cópia no WhatsApp
@@ -413,7 +419,7 @@ export function OrderTrackingModal({
               <a
                 href={waChatUrl}
                 target="_blank"
-                rel="noreferrer"
+                rel="noopener noreferrer"
                 className="inline-flex items-center justify-center gap-2 rounded-2xl border border-slate-300 bg-white px-4 py-3 text-xs font-bold text-slate-800 hover:bg-slate-50"
               >
                 <MessageCircle className="h-4 w-4 text-emerald-600" /> Abrir Chat com a Loja

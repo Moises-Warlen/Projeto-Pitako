@@ -85,7 +85,7 @@ public static class PitakoOperationsEndpoints
             return ToHttp(await svc.RegisterTerminalAsync(user!, req.TerminalCode, req.DisplayName, req.DefaultChoice, req.RequireCustomerName, req.RequireTableOrPagerNumber, req.IdleTimeoutSeconds, null, ct), StatusCodes.Status201Created);
         });
 
-        var pubTotem = v1.MapGroup("/public/totem/{slug}");
+        var pubTotem = v1.MapGroup("/public/totem/{slug}").RequireRateLimiting("public-interactive");
 
         pubTotem.MapPost("/start", async (
             string slug,
@@ -937,7 +937,7 @@ public static class PitakoOperationsEndpoints
                     percent = serviceChargeCfg.Percent
                 }
             });
-        });
+        }).RequireRateLimiting("public-interactive");
 
         v1.MapPost("/public/qr/{slug}/{token}/items", async (string slug, string token, PublicAddCartItemReq req, ITenantRepository tenantRepo, ITenantContextSetter setter, QrTableSelfServiceService qrSvc, IGlobalSettingRepository settingRepo, CancellationToken ct) =>
         {
@@ -978,7 +978,7 @@ public static class PitakoOperationsEndpoints
                     percent = serviceChargeCfg.Percent
                 }
             });
-        });
+        }).RequireRateLimiting("public-interactive");
     }
 
     private static void MapFinanceExtendedEndpoints(RouteGroupBuilder v1)
@@ -1355,16 +1355,25 @@ public static class PitakoOperationsEndpoints
             if (isPdvCreatedOrder && linkedOrder is not null &&
                 linkedOrder.Status is not (OrderStatus.Cancelled or OrderStatus.Completed))
             {
-                var syncActor = user!.HasPermission(SystemModules.Orders, PermissionAction.Cancel)
-                    ? user
-                    : User.CreateEstablishmentUser(
-                        user!.TenantId ?? Guid.Empty,
+                User? syncActor = null;
+                if (user!.HasPermission(SystemModules.Orders, PermissionAction.Cancel))
+                {
+                    syncActor = user;
+                }
+                else if (user.TenantId is Guid actorTid && actorTid != Guid.Empty)
+                {
+                    var synthRes = User.CreateEstablishmentUser(
+                        actorTid,
                         user.FullName,
                         $"pdv-cancel-{user.Id:N}@pitako.local",
                         "PdvCancel!2026",
-                        EstablishmentRole.Manager).Value;
+                        EstablishmentRole.Manager);
+                    if (synthRes.IsSuccess)
+                        syncActor = synthRes.Value;
+                }
 
-                await orderSvc.TransitionKanbanStatusAsync(syncActor, linkedOrder.Id, OrderStatus.Cancelled, reason, ct);
+                if (syncActor is not null)
+                    await orderSvc.TransitionKanbanStatusAsync(syncActor, linkedOrder.Id, OrderStatus.Cancelled, reason, ct);
             }
 
             if ((!sale.OrderId.HasValue || isPdvCreatedOrder) && !string.IsNullOrWhiteSpace(sale.ItemsSnapshotJson))
@@ -2681,7 +2690,7 @@ public static class PitakoOperationsEndpoints
             }
 
             return Results.Ok(new { order.OrderNumber, isPaymentConfirmed = true, status = "Pagamento PIX Confirmado" });
-        });
+        }).RequireRateLimiting("public-interactive");
 
         v1.MapPost("/public/store/{slug}/orders/{orderNumber}/pay-online-card", async (
             string slug,
@@ -2741,6 +2750,17 @@ public static class PitakoOperationsEndpoints
                         "Confirmação de cartão online requer tokenização Mercado Pago ou operador autenticado da loja."));
                 }
 
+                if (order.IsPaymentConfirmed)
+                {
+                    return Results.Ok(new
+                    {
+                        order.OrderNumber,
+                        isPaymentConfirmed = true,
+                        paymentMethod = order.PaymentMethod ?? label,
+                        status = "Pagamento já confirmado anteriormente"
+                    });
+                }
+
                 var cardRes = await mpService.CreateTokenizedCardPaymentForOrderAsync(
                     tenant,
                     order,
@@ -2793,7 +2813,7 @@ public static class PitakoOperationsEndpoints
             }
 
             return Results.Ok(new { order.OrderNumber, isPaymentConfirmed = true, paymentMethod = label, status = "Pagamento Online Aprovado" });
-        });
+        }).RequireRateLimiting("public-checkout");
 
         var delivery = v1.MapGroup("/delivery");
 
@@ -4112,7 +4132,10 @@ public static class PitakoOperationsEndpoints
             var rawBody = await reader.ReadToEndAsync(ct);
 
             var merchantId = http.Request.Headers["X-Merchant-Id"].FirstOrDefault();
-            var eventId = http.Request.Headers["X-Event-Id"].FirstOrDefault() ?? $"wh-{Guid.NewGuid():N}";
+            var rawEventIdHeader = http.Request.Headers["X-Event-Id"].FirstOrDefault();
+            var eventId = !string.IsNullOrWhiteSpace(rawEventIdHeader)
+                ? rawEventIdHeader.Trim()
+                : $"wh-sha-{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawBody ?? string.Empty)))[..24].ToLowerInvariant()}";
             var signature = http.Request.Headers["X-Hub-Signature-256"].FirstOrDefault()
                 ?? http.Request.Headers["X-IFood-Signature"].FirstOrDefault()
                 ?? http.Request.Headers["X-Signature"].FirstOrDefault()
@@ -4121,7 +4144,7 @@ public static class PitakoOperationsEndpoints
 
             if (parsedProvider == MarketplaceProvider.IFood)
             {
-                var ifoodRes = await ifoodCoordinator.ProcessIFoodWebhookPayloadAsync(rawBody, slug, merchantId, eventId, signature, ct);
+                var ifoodRes = await ifoodCoordinator.ProcessIFoodWebhookPayloadAsync(rawBody ?? string.Empty, slug, merchantId, eventId, signature, ct);
                 if (ifoodRes.IsFailure) return ApiSecurityGuard.ProblemFromError(ifoodRes.Error);
                 return Results.Ok(new
                 {
@@ -4183,9 +4206,20 @@ public static class PitakoOperationsEndpoints
             }
 
             if (string.IsNullOrWhiteSpace(merchantId))
-                merchantId = (await bindRepo.ListAllAsync(ct)).FirstOrDefault(b => b.Provider == parsedProvider)?.ExternalMerchantId ?? string.Empty;
+            {
+                var matchingBindings = (await bindRepo.ListAllAsync(ct))
+                    .Where(b => b.TenantId == tenant.Id && b.Provider == parsedProvider)
+                    .ToList();
+                if (matchingBindings.Count > 1)
+                {
+                    return ApiSecurityGuard.ProblemFromError(Error.Conflict(
+                        "Marketplace.AmbiguousMerchantId",
+                        $"Múltiplas lojas {parsedProvider} conectadas neste estabelecimento; informe merchantId no webhook."));
+                }
+                merchantId = matchingBindings.FirstOrDefault()?.ExternalMerchantId ?? string.Empty;
+            }
 
-            var res = await hubSvc.ReceiveAndNormalizeWebhookAsync(parsedProvider, eventId, merchantId, "WEBHOOK_ORDER", rawBody, signature, ct);
+            var res = await hubSvc.ReceiveAndNormalizeWebhookAsync(parsedProvider, eventId, merchantId, "WEBHOOK_ORDER", rawBody ?? string.Empty, signature, ct);
             if (res.IsFailure) return ApiSecurityGuard.ProblemFromError(res.Error);
 
             var binding = res.Value.StoreBindingId.HasValue ? await bindRepo.FindByIdAsync(res.Value.StoreBindingId.Value, ct) : null;
@@ -4222,7 +4256,7 @@ public static class PitakoOperationsEndpoints
                 provider = parsedProvider.ToString(),
                 status = order.Status.ToString()
             });
-        });
+        }).RequireRateLimiting("webhook-ingress");
     }
 
     internal static async Task<Order> DispatchNormalizedMarketplaceOrderAsync(
@@ -4666,7 +4700,7 @@ public static class PitakoOperationsEndpoints
                 orderId = res.OrderId,
                 tabId = res.TabId
             });
-        });
+        }).RequireRateLimiting("webhook-ingress");
 
         var point = v1.MapGroup("/payments/point");
 

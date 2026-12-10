@@ -263,7 +263,17 @@ public sealed class MarketplaceHubService
         TenantGuard.EnsureOwnership(_tenantContext, account);
 
         var connector = _connectorRegistry.GetRequired(provider);
-        var secret = _secretProtector.Unprotect(account.EncryptedCredentialsBlob);
+        string secret;
+        try
+        {
+            secret = _secretProtector.Unprotect(account.EncryptedCredentialsBlob);
+        }
+        catch
+        {
+            return Result.Failure<MarketplaceInboundEvent>(Error.Unauthorized(
+                "Marketplace.InvalidWebhookSignature",
+                $"Credencial/assinatura inválida para webhook de {connector.Capabilities.DisplayName}."));
+        }
         var signatureValid = connector.VerifyWebhookSignature(rawPayloadJson, signatureHeader, secret);
 
         if (!signatureValid)

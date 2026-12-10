@@ -247,8 +247,12 @@ export default function PublicStorefrontPage() {
             ? `Atualização do pedido ${latest.orderNumber}: ${ptStatus}!`
             : `Pagamento do pedido ${latest.orderNumber} confirmado!`;
         showToast(alertText);
-        if (typeof Notification !== "undefined" && Notification.permission === "granted") {
-          new Notification(storeInfo?.tradeName || "Atualização do Pedido", { body: alertText });
+        try {
+          if (typeof Notification !== "undefined" && Notification.permission === "granted") {
+            new Notification(storeInfo?.tradeName || "Atualização do Pedido", { body: alertText });
+          }
+        } catch {
+          // Navegador/webview sem suporte a construtor Notification
         }
       }
       setTrackedOrder(latest);
@@ -407,19 +411,31 @@ export default function PublicStorefrontPage() {
             method: "PUT",
             body: JSON.stringify({ quantity: nextQty })
           });
-    if (res.ok && res.data) setCart(res.data);
+    if (res.ok && res.data) {
+      setCart(res.data);
+    } else {
+      showToast(res.errorMessage || "Não foi possível atualizar a quantidade do item.");
+    }
   }
 
   async function handleRemoveCartItem(itemId: string) {
     if (!sessionKey) return;
     const res = await apiFetch<SmartCartResponse>(`/api/v1/public/store/${slug}/cart/${sessionKey}/items/${itemId}`, { method: "DELETE" });
-    if (res.ok && res.data) setCart(res.data);
+    if (res.ok && res.data) {
+      setCart(res.data);
+    } else {
+      showToast(res.errorMessage || "Não foi possível remover o item da sacola.");
+    }
   }
 
   async function handleClearCart() {
     if (!sessionKey) return;
     const res = await apiFetch<SmartCartResponse>(`/api/v1/public/store/${slug}/cart/${sessionKey}`, { method: "DELETE" });
-    if (res.ok && res.data) setCart(res.data);
+    if (res.ok && res.data) {
+      setCart(res.data);
+    } else {
+      showToast(res.errorMessage || "Não foi possível limpar a sacola.");
+    }
   }
 
   async function handleApplyCoupon(code: string, customerPhone?: string, customerName?: string) {

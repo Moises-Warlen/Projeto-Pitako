@@ -85,4 +85,36 @@ public sealed class ReportsExportUnitTests
         Assert.Contains("11.222.333/0001-81", pdfText);
         Assert.DoesNotContain("PITAKO", pdfText, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Fact]
+    public void ReportFormatExporters_ShouldEmitMultiPagePdf_WithNewlineSanitization_WhenRowsExceedSinglePage()
+    {
+        var tenantId = Guid.NewGuid();
+        var t0 = new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero);
+        var t1 = new DateTimeOffset(2026, 11, 25, 23, 59, 59, TimeSpan.Zero);
+        var rows = Enumerable.Range(1, 60)
+            .Select(i => (IReadOnlyList<string>)[$"Linha {i}", $"{i}\r\nobs", $"{i * 10m:F2}"])
+            .ToList();
+
+        var dataset = ReportDataset.Create(
+            tenantId,
+            ReportCategory.SalesByPeriod,
+            "Relatorio Extenso",
+            "Loja Multi Pagina",
+            "11222333000181",
+            t0,
+            t1,
+            t1,
+            ["Item", "Obs", "Valor"],
+            rows).Value;
+
+        var pdf = ReportFormatExporters.Export(dataset, ReportExportFormat.Pdf);
+        var pdfText = Encoding.Latin1.GetString(pdf.ContentBytes);
+
+        Assert.StartsWith("%PDF-1.4", pdfText, StringComparison.Ordinal);
+        Assert.Contains("/Count 2", pdfText);
+        Assert.Contains("Pagina 2 de 2", pdfText);
+        Assert.Contains("Linha 60 | 60 obs", pdfText);
+        Assert.Contains("%%EOF", pdfText);
+    }
 }
